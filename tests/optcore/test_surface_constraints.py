@@ -31,10 +31,18 @@ def cylinder(factory, radius=2.0):
 
 def test_cpgeo_stl_rejects_open_control_mesh(tmp_path):
     surface = cylinder(CPGEOSurface)
-    surface.model._cp_faces = surface.model._cp_faces[:-1]
-    with pytest.raises(ValueError, match="closed control mesh"):
-        surface.write_surface(tmp_path / "open", "stl")
+    with pytest.raises(ValueError):
+        surface.model.replace_control_mesh(surface.model.control_points, surface.model.triangles[:-1])
     assert not (tmp_path / "open.stl").exists()
+
+
+def test_cpgeo_polar_parameterization_has_finite_control_coordinates():
+    points = np.array([[1., 1., 1.], [1., -1., -1.], [-1., 1., -1.], [-1., -1., 1.]])
+    faces = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])
+    model = cpgeo.CPGEO(points, faces, 3)
+    knots = model.reference_nodes
+    uv = model.reference_to_uv(knots)
+    np.testing.assert_allclose(model.uv_to_reference(uv), knots, atol=1e-12)
 
 
 def test_cpgeo_preload_uses_all_samples_in_a_closed_inward_mesh():
@@ -43,7 +51,7 @@ def test_cpgeo_preload_uses_all_samples_in_a_closed_inward_mesh():
     surface.pre_load()
     sample = surface.preload_data
     faces = sample.faces.cpu().numpy()
-    points = surface.model.curvilinear_to_reference(sample.uv.cpu().numpy())[0]
+    points = surface.model.uv_to_reference(sample.uv.cpu().numpy())
     np.testing.assert_array_equal(np.unique(faces), np.arange(len(points)))
     edges = np.sort(faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
     assert (np.unique(edges, axis=0, return_counts=True)[1] == 2).all()
@@ -56,14 +64,13 @@ def test_cpgeo_stl_retains_uniform_samples_for_fe_matching(tmp_path, monkeypatch
 
     surface = cylinder(CPGEOSurface)
     surface.initialize()
-    knots, faces = surface.model._knots, surface.model._cp_faces
+    knots, faces = surface.model.reference_nodes, surface.model.triangles
     order = np.arange(len(knots))[::-1]
     samples, triangles = knots[order], order[faces].copy()
-    monkeypatch.setattr(surface.model, "uniformly_mesh", lambda **kwargs: (samples, triangles))
+    monkeypatch.setattr(surface.model, "sample_reference_mesh", lambda **kwargs: (samples, triangles))
 
     mesh = pv.read(surface.write_surface(tmp_path / "surface", "stl"))
     np.testing.assert_array_equal(surface._output_rsphere, samples)
-    np.testing.assert_array_equal(surface._output_cpfaces, triangles)
     assert mesh.n_open_edges == 0
 
 
@@ -111,7 +118,7 @@ def test_cpgeo_cylinder_locks_planar_disks_before_first_reconstruction():
         surface.apply_constraints()
         np.testing.assert_array_equal(surface.control_points[surface._fixed_indices], anchors)
         assert len(surface._fixed_indices.unique()) == len(anchors)
-        faces = surface.model._cp_faces
+        faces = surface.model.triangles
         for z in (0, length):
             disk = np.isclose(surface.model.control_points[:, 2], z, rtol=0, atol=1e-10)
             assert np.isin(np.flatnonzero(disk), surface._fixed_indices).all()
@@ -122,10 +129,35 @@ def test_cpgeo_cylinder_locks_planar_disks_before_first_reconstruction():
             assert disk[faces[interior[faces].any(axis=1)]].all()
             edges = np.sort(disk_faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
             assert len(np.unique(disk_faces)) - len(np.unique(edges, axis=0)) + len(disk_faces) == 1
-        uv = surface.model.reference_to_curvilinear(surface.model._knots)
+        uv = surface.model.reference_to_uv(surface.model.reference_nodes)
         for end in surface.get_node_sets(surface.model.control_points, node_uv=uv).values():
             assert len(end) >= 3
             assert np.isin(end, surface._fixed_indices).all()
+
+
+def test_bending_actuator_keeps_mirrored_end_disks_during_reconstruction():
+    surface = CPGEOSurface.initialize_cylinder(8, 80, 1, perturbation_L=10)
+    surface.add_constraint(surface.mirror("xz"))
+    surface.initialize()
+    surface.reinitialize_constraints()
+
+    def fixed_triangles():
+        # Compare connectivity in anchor order; the backend renumbers the controls.
+        indices = surface._fixed_indices.numpy()
+        to_anchor = np.full(len(surface.control_points), -1)
+        to_anchor[indices] = np.arange(len(indices))
+        triangles = to_anchor[surface.model.triangles]
+        return set(map(tuple, np.sort(triangles[(triangles >= 0).all(axis=1)], axis=1)))
+
+    disks = fixed_triangles()
+    assert disks
+    surface.reinitialize(0)
+    assert fixed_triangles() == disks
+    surface.reinitialize_constraints()
+    points = surface.model.control_points
+    cap = np.isclose(points[:, 2], 0) | np.isclose(points[:, 2], 80)
+    np.testing.assert_array_equal(np.sort(surface._fixed_indices.numpy()), np.flatnonzero(cap))
+    assert len(np.unique(points[cap], axis=0)) == cap.sum()
 
 
 def test_cpgeo_reconstructed_actuator_cavity_has_no_crossing_control_faces():
@@ -145,7 +177,7 @@ def test_cpgeo_reconstructed_actuator_cavity_has_no_crossing_control_faces():
     surface.reinitialize_constraints()
     surface.apply_constraints()
 
-    faces = surface.model._cp_faces
+    faces = surface.model.triangles
     mesh = pv.PolyData.from_regular_faces(surface.model.control_points, faces)
     contacts = vtkCollisionDetectionFilter()
     contacts.SetCollisionModeToHalfContacts()
@@ -162,16 +194,16 @@ def test_cpgeo_reconstructed_actuator_cavity_has_no_crossing_control_faces():
 def test_cpgeo_mirror_reinserts_cap_centers_without_reversing_winding(reverse):
     surface = CPGEOSurface.initialize_cylinder(3, 9, 1)
     if reverse:
-        surface.model._cp_faces = surface.model._cp_faces[:, [0, 2, 1]].copy()
+        surface.model.replace_control_mesh(surface.model.control_points, surface.model.triangles[:, [0, 2, 1]])
     surface.initialize()
-    # Both cap centers lie on the mirror plane and are removed by the cut.
+    # Points on the mirror seam must survive the cut and remain fixed.
     centers = np.flatnonzero(np.all(surface.model.control_points[:, :2] == 0, axis=1))
     surface._capture_fixed_controls(centers)
     anchors = surface._fixed_points.clone()
 
     def signed_volume():
         points = surface.model.control_points
-        a, b, c = (points - points.mean(axis=0))[surface.model._cp_faces].transpose(1, 0, 2)
+        a, b, c = (points - points.mean(axis=0))[surface.model.triangles].transpose(1, 0, 2)
         return np.einsum("ij,ij->", a, np.cross(b, c)) / 6
 
     before = signed_volume()
@@ -179,7 +211,7 @@ def test_cpgeo_mirror_reinserts_cap_centers_without_reversing_winding(reverse):
     surface.add_constraint(mirror)
     surface.reinitialize_constraints()
 
-    assert len(surface.control_points) == mirror._replicated_count + 2
+    assert len(surface._fixed_indices.unique()) == len(anchors)
     torch.testing.assert_close(surface.control_points[surface._fixed_indices], anchors, rtol=0, atol=0)
     assert signed_volume() * before > 0
 
@@ -206,8 +238,8 @@ def test_cpgeo_end_controls_survive_design_updates_reconstruction_and_restart(tm
     surface.save(tmp_path / "surface")
     native = cpgeo.CPGEO.load(tmp_path / "surface.npz")
     np.testing.assert_array_equal(native.control_points, surface.control_points.detach().numpy())
-    np.testing.assert_array_equal(native._cp_faces, surface.model._cp_faces)
-    np.testing.assert_allclose(native.map3(native._knots), surface.model.map3(surface.model._knots))
+    np.testing.assert_array_equal(native.triangles, surface.model.triangles)
+    np.testing.assert_allclose(native.evaluate_reference(native.reference_nodes), surface.model.evaluate_reference(surface.model.reference_nodes))
 
     restored = cylinder(CPGEOSurface)
     restored.load(tmp_path / "surface")
@@ -220,7 +252,7 @@ def test_cpgeo_cylinder_with_free_ends_remains_closed_and_updates_after_restart(
     surface = CPGEOSurface.initialize_cylinder(2, 4, 1, fix_end_caps=False)
     fixed = cylinder(CPGEOSurface)
     np.testing.assert_array_equal(surface.model.control_points, fixed.model.control_points)
-    np.testing.assert_array_equal(surface.model._cp_faces, fixed.model._cp_faces)
+    np.testing.assert_array_equal(surface.model.triangles, fixed.model.triangles)
     surface.initialize()
     surface.reinitialize(0)
     surface.reinitialize_constraints()
@@ -276,7 +308,7 @@ def test_cpgeo_short_cylinder_end_bands_exclude_midplane_and_outside_disk():
     surface.initialize()
     nodes = np.array([[1, -2, 3.1], [1, -2, 3.4], [1, -2, 3.25], [4, -2, 3.1]])
     centers = np.flatnonzero(np.all(surface.model.control_points[:, :2] == [1, -2], axis=1))
-    uv = surface.model.reference_to_curvilinear(surface.model._knots[centers[[0, 1, 0, 0]]])
+    uv = surface.model.reference_to_uv(surface.model.reference_nodes[centers[[0, 1, 0, 0]]])
     sets = surface.get_node_sets(nodes, node_uv=uv)
     np.testing.assert_array_equal(sets["Bottom"], [0])
     np.testing.assert_array_equal(sets["Head"], [1])
@@ -301,7 +333,7 @@ def test_cpgeo_folded_side_wall_stays_out_of_both_cap_sets():
     surface.set_surface_parameters(torch.from_numpy(points))
     surface.synchronize()
     query = [side[0], caps[1], caps[0], side[1]]
-    uv = model.reference_to_curvilinear(model._knots[query])
+    uv = model.reference_to_uv(model.reference_nodes[query])
     sets = surface.get_node_sets(model.control_points[query], node_uv=uv)
     np.testing.assert_array_equal(sets["Bottom"], [2])
     np.testing.assert_array_equal(sets["Head"], [1])
@@ -388,7 +420,7 @@ def test_boundary_order_owns_surface_orientation(factory):
     surface = cylinder(factory)
     surface.initialize()
     uv = (
-        torch.as_tensor(surface.model.reference_to_curvilinear(surface.model._knots[[20, 40]]))
+        torch.as_tensor(surface.model.reference_to_uv(surface.model.reference_nodes[[20, 40]]))
         if factory is CPGEOSurface else torch.tensor([[0.2, 0.4], [0.6, 0.7]])
     )
     outer_normals = surface.get_normals(uv)
@@ -465,13 +497,14 @@ def test_cpgeo_mirror_reinitializes_coordinates_and_topology(plane, axis, offset
     surface = CPGEOSurface.initialize_Sphere(
         r0=2.0, seed_size=0.5, init_location=center,
     )
-    surface.add_constraint(surface.mirror(plane, offset))
+    mirror = surface.mirror(plane, offset)
+    surface.add_constraint(mirror)
     surface.initialize()
     surface.reinitialize_constraints()
     surface.apply_constraints()
 
     vertices = surface.model.control_points
-    faces = surface.model._cp_faces
+    faces = surface.model.triangles
     assert np.issubdtype(vertices.dtype, np.floating)
     assert np.issubdtype(faces.dtype, np.integer)
     assert faces.min() >= 0 and faces.max() < len(vertices)
@@ -479,7 +512,7 @@ def test_cpgeo_mirror_reinitializes_coordinates_and_topology(plane, axis, offset
     edges = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1)
     assert np.all(np.unique(edges, axis=0, return_counts=True)[1] == 2)
 
-    source, reflected = surface.control_points.chunk(2)
+    source, reflected = (surface.control_points[i] for i in mirror._groups.T)
     expected = source.clone()
     expected[:, axis] = 2 * offset - expected[:, axis]
     torch.testing.assert_close(reflected, expected)
@@ -501,9 +534,10 @@ def test_cpgeo_rotation_can_run_inside_torch_func():
         return surface.control_points[:, 2].sum()
 
     gradient = torch.func.grad(loss)(points)
-    count = rotation._replicated_count // rotation.order
     expected = torch.zeros_like(points)
-    expected[:count, 2] = rotation.order
+    expected[rotation._groups[:, 0], 2] = torch.where(
+        rotation._groups[:, 0] == rotation._groups[:, 1], 1.0, float(rotation.order)
+    )
     expected[surface._fixed_indices] = 0.0
     torch.testing.assert_close(gradient, expected)
     np.testing.assert_array_equal(surface.control_points[surface._fixed_indices], surface._fixed_points)

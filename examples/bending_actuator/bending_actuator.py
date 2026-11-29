@@ -10,7 +10,7 @@ class ThisController(morphopt.Controller):
 
     def __init__(self) -> None:
         super().__init__(
-            path_result_folder='.results/', opt_label='BendingActuator'
+            path_result_folder='results/', opt_label='BendingActuator'
         )
 
     class ObjectiveFunction(morphopt.ObjectiveFunction):
@@ -68,14 +68,14 @@ class ThisController(morphopt.Controller):
             class BoundaryPart(morphopt.BoundaryPart):
 
                 def define_surfaces(self) -> None:
-                    surface_0 = self.BSP.initialize_cylinder(r0=8.0, length=80.0, seed_size=1.0, num_U_ratio=1, num_V_ratio=1, degree=3, init_location=[0.0, 0.0, 0.0], perturbation_L=10.0)
+                    surface_0 = self.CPGEO.initialize_cylinder(r0=8.0, length=80.0, seed_size=1.0, fix_end_caps=True, init_location=[0.0, 0.0, 0.0], perturbation_L=10.0)
                     surface_0.is_updatable = True
                     self.add_surface_interface(surface_0)
-                    surface_1 = self.BSP.initialize_cylinder(r0=4.0, length=74.0, seed_size=1.0, num_U_ratio=1, num_V_ratio=1, degree=3, init_location=[0.0, 0.0, 3.0], perturbation_L=10.0)
+                    surface_1 = self.CPGEO.initialize_cylinder(r0=4.0, length=74.0, seed_size=1.0, fix_end_caps=False, init_location=[0.0, 0.0, 3.0], perturbation_L=10.0)
                     surface_1.is_updatable = True
                     self.add_surface_interface(surface_1)
-                    surface_0.add_constraint(surface_0.mirror(plane='xz', offset=0.0))
                     surface_1.add_constraint(surface_1.mirror(plane='xz', offset=0.0))
+                    surface_0.add_constraint(surface_0.mirror(plane='xz', offset=0.0))
 
                 def define_instance(self) -> None:
 
@@ -158,7 +158,7 @@ class ThisController(morphopt.Controller):
 
             def define_objective(self) -> None:
                 self.add_objective_function(self.objectivefuncs.QuadraticShapeDerivative(memory_size=10))
-                self.add_constraints(self.objectivefuncs.Fairness(max_curvature=2.0))
+                self.add_constraints(self.objectivefuncs.Fairness(max_curvature=1.0))
                 self.add_constraints(self.objectivefuncs.Distance(min_distance=[[2.5, 2.5], [2.5, 2.5]]))
                 self.add_constraints(self.objectivefuncs.boundarys.Cylinder(radius=10.0, height=80.0, bottom=0.0))
 

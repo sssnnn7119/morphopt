@@ -43,10 +43,8 @@ def control_net_mesh(surface: Any) -> pv.PolyData | None:
     if points.ndim != 2 or points.shape[1] != 3 or not len(points):
         return
 
-    faces = None
     model = getattr(surface, "model", None)
-    if model is not None and hasattr(model, "_cp_faces"):
-        faces = np.asarray(model._cp_faces, dtype=int)
+    faces = getattr(model, "triangles", None)
     if faces is not None and faces.ndim == 2 and faces.shape[1] == 3:
         edges = np.concatenate(
             (faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]), axis=0

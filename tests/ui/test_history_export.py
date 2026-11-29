@@ -136,7 +136,7 @@ def test_mixed_boundary_writes_step_and_stl_together(export_ui, design_archive, 
             mesh = pv.Tetrahedron()
             self.add_surface_interface(self.MeshSurface(mesh.points, mesh.regular_faces))
             for _ in range(2):
-                self.add_surface_interface(self.CPGEO.initialize_cylinder(2, 4, 1))
+                self.add_surface_interface(self.CPGEO.initialize_cylinder(2, 4, 1, fix_end_caps=False))
 
     monkeypatch.setattr(geometry, "BoundaryPart", MixedPart)
     with cpu_torch_defaults():
