@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import cpgeo
 import numpy as np
 import pyvista as pv
 import torch
+from scipy.spatial import Delaunay, cKDTree
 
 from ...constants import CONSTANT
 from .base_surface import ControlPointSurface, SurfaceExportFormat
@@ -29,11 +32,11 @@ class CPGEOSurface(ControlPointSurface):
     """Represent a closed CPGEO surface with a triangular control mesh.
 
     The PyTorch control-point tensor carries design-variable gradients. The CPGEO backend
-    supplies basis coefficients, reconstruction, and STL export. Call synchronize() before
-    operations that read backend geometry after changing live control points.
+    supplies basis coefficients, reconstruction, STL sampling, and STEP patch fitting.
+    Call synchronize() before reading backend geometry after changing live control points.
     """
 
-    export_format = SurfaceExportFormat.STL
+    export_formats = (SurfaceExportFormat.STL, SurfaceExportFormat.STEP)
 
     is_discrete = True
     mirror: type[CPGEOMirrorConstraint] = CPGEOMirrorConstraint
@@ -62,22 +65,111 @@ class CPGEOSurface(ControlPointSurface):
         )
 
         self.init_size = init_size
+        self._cap_disks: np.ndarray | None = None  # Bottom and head rows: center XYZ, radius.
+        self._fixed_indices: torch.Tensor | None = None  # Rows in the current control mesh.
+        self._fixed_points: torch.Tensor | None = None  # Reference coordinates, in the same order.
 
-        self._num_knots: int
-        """The number of knot points for the CPGEO model."""
-
+        self.reconstructed = False
         self._is_first_initialize = True
         """Flag to indicate whether it is the first initialization, used for controlling the initial volume calculation."""
 
         self._output_rsphere: np.ndarray
         """The output spherical parameterization points for visualization or debugging."""
 
-        self._output_cpfaces: np.ndarray
-        """The output control point faces for visualization or debugging."""
+    def _capture_fixed_controls(self, indices: np.ndarray | None) -> None:
+        """Capture end-cap coordinates at first selection or checkpoint load."""
+        if indices is None:
+            self._fixed_indices = self._fixed_points = None
+        else:
+            self._fixed_indices = torch.as_tensor(indices, dtype=torch.long, device=self._cps.device)
+            self._fixed_points = self._cps.detach().index_select(0, self._fixed_indices)
+
+    def set_surface_parameters(self, x: torch.Tensor) -> None:
+        """Project the design tensor onto the initial end-cap coordinates."""
+        points = x.reshape_as(self._cps)
+        if self._fixed_indices is not None:
+            points = points.index_copy(
+                0, self._fixed_indices.to(points.device), self._fixed_points.to(points)
+            )
+        self._cps = points
+
+    @property
+    def end_node_set_names(self) -> tuple[str, ...]:
+        """Node sets supported by the fixed end disks of this surface."""
+        return ("Bottom", "Head") if self._cap_disks is not None else ()
+
+    def _disk_candidates(self, nodes: np.ndarray) -> dict[str, np.ndarray]:
+        """Select points within the axial band and radius of each end disk.
+
+        The height band scales with the surface seed size. For short cylinders it
+        ends at the midplane, so the two sets always remain disjoint.
+        """
+        if self._cap_disks is None:
+            return {}
+        axis = self._cap_disks[1, :3] - self._cap_disks[0, :3]
+        length = np.linalg.norm(axis)
+        axis = axis / length
+        band = min(self.init_size * CONSTANT.KERNEL.SURFACE.CPGEO_CAP_HEIGHT_RATIO, length / 2)
+        result = {}
+        for name, disk in zip(self.end_node_set_names, self._cap_disks):
+            offsets = nodes - disk[:3]
+            axial = offsets @ axis
+            radial = np.linalg.norm(offsets - axial[:, None] * axis, axis=1)
+            in_disk = radial <= disk[3] + CONSTANT.KERNEL.BOUNDARY_PART.NODE_SET_TOLERANCE
+            result[name] = np.flatnonzero((np.abs(axial) < band) & in_disk)
+        return result
+
+    def get_node_sets(
+        self, nodes: np.ndarray, *, node_uv: np.ndarray | None = None
+    ) -> dict[str, np.ndarray]:
+        """Select FE nodes inside each disk that also belong to its control patch.
+
+        Each query inherits the label of the closest control knot on the reference
+        sphere. A folded side wall can enter an end disk in physical space while
+        its knots still belong to the side wall.
+
+        Args:
+            nodes: Cartesian coordinates of the FE surface nodes.
+            node_uv: Matched CPGEO parameters in the same node order, required
+                for a cylinder with fixed ends.
+
+        Returns:
+            Local node indices for Bottom and Head, or no sets for free ends.
+        """
+        if self._cap_disks is None:
+            return {}
+        if node_uv is None or len(node_uv) != len(nodes):
+            raise ValueError("CPGEO end sets require one matched UV coordinate per node.")
+
+        # Older cap archives may contain the disks without their control indices.
+        if self._fixed_indices is None:
+            cap_controls = self._disk_candidates(self.model.control_points)
+        else:
+            fixed = self._fixed_indices.cpu().numpy()
+            cap_controls = {
+                name: fixed[local]
+                for name, local in self._disk_candidates(self._fixed_points.cpu().numpy()).items()
+            }
+
+        knots = cKDTree(self.model.reference_nodes)
+        sets = self._disk_candidates(nodes)
+        for name, local in sets.items():
+            reference = self.model.uv_to_reference(node_uv[local])
+            _, nearest = knots.query(reference)
+            sets[name] = local[np.isin(nearest, cap_controls[name])]
+        return sets
 
     def synchronize(self):
         """Copy live geometric parameters to the external geometry representation."""
-        self.model._control_points = self._cps.detach().cpu().numpy()
+        self.model.control_points = self._cps.detach().cpu().numpy()
+
+    def _basis_indices(self, basis: cpgeo.BasisValue) -> torch.Tensor:
+        """Expand the native CSR row offsets into query and control indices for PyTorch."""
+        counts = np.diff(basis.query_point_offsets).astype(np.intp)
+        rows = np.repeat(np.arange(len(counts)), counts)
+        return torch.as_tensor(
+            np.stack((rows, basis.control_indices)), dtype=torch.long, device=self._cps.device
+        )
 
     def map(self, uv: torch.Tensor) -> torch.Tensor:
         """Map from UV space to 3D space using the CPGEO model.
@@ -90,21 +182,8 @@ class CPGEOSurface(ControlPointSurface):
                 control-point gradients.
         """
         uv_np = uv.detach().cpu().numpy().reshape(-1, 2)
-        indices_cps, indices_pts, w = self.model.get_weights2(uv_np)
-        w = torch.from_numpy(w).to(torch.get_default_device()).flatten()
-        indices_cps_t = torch.from_numpy(indices_cps).to(torch.get_default_device())
-        indices_pts_t = torch.from_numpy(indices_pts).to(torch.get_default_device())
-
-        weights_per_query = indices_pts_t[1:] - indices_pts_t[:-1]
-        indices_pts_t = torch.repeat_interleave(
-            torch.arange(
-                uv.shape[0], dtype=torch.long, device=torch.get_default_device()
-            ),
-            weights_per_query,
-        )
-
-        indices = torch.stack([indices_pts_t, indices_cps_t], dim=0).reshape(2, -1)
-        return self._map(w, indices, num_pts=uv.shape[0])
+        basis = self.model.basis_uv(uv_np)
+        return self._map(self._cps.new_tensor(basis.value), self._basis_indices(basis), len(uv_np))
 
     def get_normals(self, uv: torch.Tensor) -> torch.Tensor:
         """Compute normals at given UV coordinates using the CPGEO model.
@@ -116,24 +195,11 @@ class CPGEOSurface(ControlPointSurface):
             torch.Tensor: Oriented unit normals with shape (num_queries, 3).
         """
         uv_np = uv.detach().cpu().numpy().reshape(-1, 2)
-        indices_cps, indices_pts, _, wdu = self.model.get_weights2(uv_np, derivative=1)
-
-        wdu = torch.from_numpy(wdu).to(torch.get_default_device())
-        indices_cps_t = torch.from_numpy(indices_cps).to(torch.get_default_device())
-        indices_pts_t = torch.from_numpy(indices_pts).to(torch.get_default_device())
-
-        weights_per_query = indices_pts_t[1:] - indices_pts_t[:-1]
-        indices_pts_t = torch.repeat_interleave(
-            torch.arange(
-                uv.shape[0], dtype=torch.long, device=torch.get_default_device()
-            ),
-            weights_per_query,
-        )
-
-        indices = torch.stack([indices_pts_t, indices_cps_t], dim=0).reshape(2, -1)
-
-        rdu = self._map(wdu[0], indices, num_pts=uv.shape[0])
-        rdv = self._map(wdu[1], indices, num_pts=uv.shape[0])
+        basis = self.model.basis_uv(uv_np, derivative=1)
+        indices = self._basis_indices(basis)
+        du, dv = self._cps.new_tensor(basis.first).T
+        rdu = self._map(du, indices, len(uv_np))
+        rdv = self._map(dv, indices, len(uv_np))
 
         normals = torch.cross(rdv, rdu, dim=1)
         normals = normals / torch.norm(normals, dim=1, keepdim=True)
@@ -141,9 +207,7 @@ class CPGEOSurface(ControlPointSurface):
         return normals * (1 if self.flip else -1)
 
     def initialize(self):
-        """Initialize the CPGEO model and preload knot points for evaluation."""
-        self.model.initialize()
-
+        """Request an initial reconstruction for this optimization session."""
         self._is_first_initialize = True
 
     def _reconstruction_check(self):
@@ -154,52 +218,18 @@ class CPGEOSurface(ControlPointSurface):
                 threshold.
         """
 
-        # calculate the gaussian determinant of the first fundamental form
-        gaussian_points = self.model._knots[self.model._cp_faces].mean(axis=1)
-        gaussian_points = gaussian_points / np.linalg.norm(
-            gaussian_points, axis=1, keepdims=True
+        state = self.model.snapshot()
+        centers = state.reference_nodes[state.triangles].mean(axis=1)
+        centers /= np.linalg.norm(centers, axis=1, keepdims=True)
+        basis = self.model.basis_reference(centers)
+        points = self.model.evaluate_reference(state.reference_nodes)
+        a, b, c = points[state.triangles].transpose(1, 0, 2)
+        areas = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
+        counts = np.diff(basis.query_point_offsets).astype(np.intp)
+        influence = np.bincount(
+            basis.control_indices, weights=np.repeat(areas, counts), minlength=len(state.control_points)
         )
-
-        indices_cps, indices_pts = self.model.get_weights3(gaussian_points)[:2]
-        indices_cps_t = torch.from_numpy(indices_cps).to(torch.get_default_device())
-        indices_pts_t = torch.from_numpy(indices_pts).to(torch.get_default_device())
-
-        weights_per_query = indices_pts_t[1:] - indices_pts_t[:-1]
-        indices_pts_t = torch.repeat_interleave(
-            torch.arange(
-                gaussian_points.shape[0],
-                dtype=torch.long,
-                device=torch.get_default_device(),
-            ),
-            weights_per_query,
-        )
-
-        # the triangular areas for each face
-        r = self.model.map3(self.model._knots)
-        area = 0.5 * np.linalg.norm(
-            np.cross(
-                r[self.model._cp_faces][:, 1] - r[self.model._cp_faces][:, 0],
-                r[self.model._cp_faces][:, 2] - r[self.model._cp_faces][:, 0],
-            ),
-            axis=1,
-        )
-
-        # influence of control points
-        area_g = torch.zeros(
-            self.model.control_points.shape[0], device=torch.get_default_device()
-        )
-        area_g.index_add_(
-            0,
-            indices_cps_t,
-            torch.from_numpy(area)
-            .to(torch.get_default_device())
-            .flatten()[indices_pts_t],
-        )
-
-        return (
-            area_g.max() / area_g.min()
-            > CONSTANT.KERNEL.SURFACE.CPGEO_AREA_IMBALANCE_THRESHOLD
-        )
+        return influence.max() > CONSTANT.KERNEL.SURFACE.CPGEO_AREA_IMBALANCE_THRESHOLD * influence.min()
 
     def reinitialize(self, iteration: int, *args: object, **kwargs: object) -> None:
         """Reconstruct the CPGEO control mesh when its sampling-area distribution becomes unbalanced.
@@ -213,27 +243,26 @@ class CPGEOSurface(ControlPointSurface):
             **kwargs: Additional keyword arguments accepted by the shared interface.
         """
 
-        if_reconstruct = self._reconstruction_check()
-
-        if if_reconstruct or self._is_first_initialize:
+        self.reconstructed = self._is_first_initialize or self._reconstruction_check()
+        if self.reconstructed:
             self._reinitialize()
             self._is_first_initialize = False
 
     def _reinitialize(self):
         """Internal method to reinitialize the CPGEO model without checking."""
-        self.model.refine_surface(
+        indices = self.model.reconstruct(
             seed_size=self.init_size,
-            max_iterations=CONSTANT.KERNEL.SURFACE.CPGEO_INITIAL_REFINEMENT_ITERATIONS,
+            smoothing_sweeps=CONSTANT.KERNEL.SURFACE.CPGEO_INITIAL_REFINEMENT_ITERATIONS,
+            matching_alpha=CONSTANT.KERNEL.SURFACE.CPGEO_RECONSTRUCTION_MATCHING_ALPHA,
+            fixed_control_indices=self._fixed_indices.cpu().numpy() if self._fixed_indices is not None else None,
         )
 
         # Load control points into torch tensor
         self._cps = torch.from_numpy(self.model.control_points).to(
             torch.get_default_device()
         )
-
-        # Get knot points from the CPGEO model
-        # For CPGEO, we use knot points as evaluation points (analogous to UV grid for BSP)
-        self._num_knots = self.model._knots.shape[0]
+        if self._fixed_indices is not None:
+            self._fixed_indices = torch.as_tensor(indices, dtype=torch.long, device=self._cps.device)
 
         self.pre_load()
 
@@ -259,9 +288,19 @@ class CPGEOSurface(ControlPointSurface):
             faces_np = faces.detach().cpu().numpy()
         else:
             # Use mesh vertices directly as preload points for CPGEO.
-            uv3_0 = self.model._knots
-            faces_0 = self.model._cp_faces
-            edges = cpgeo.capi.get_mesh_edges(faces_0)
+            state = self.model.snapshot()
+            uv3_0 = state.reference_nodes
+            faces_0 = state.triangles
+            # Split each existing reference triangle into four. A fresh global
+            # triangulation is unnecessary and can stall on tightly clustered knots.
+            edge_pairs = faces_0[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+            edges, inverse = np.unique(np.sort(edge_pairs, axis=1), axis=0, return_inverse=True)
+            ab, bc, ca = (inverse.reshape(-1, 3) + len(uv3_0)).T
+            a, b, c = faces_0.T
+            # Preload triangles use inward winding for signed-volume integration.
+            faces_np = np.vstack([np.column_stack(corners) for corners in (
+                (a, ca, ab), (b, ab, bc), (c, bc, ca), (ab, ca, bc),
+            )])
 
             uv3_extra = (uv3_0[edges[:, 0]] + uv3_0[edges[:, 1]]) / 2
             uv3_extra = uv3_extra / np.linalg.norm(uv3_extra, axis=1, keepdims=True)
@@ -269,52 +308,25 @@ class CPGEOSurface(ControlPointSurface):
             preload_uv3 = np.vstack([uv3_0, uv3_extra])
 
             preload_uv = torch.from_numpy(
-                self.model.reference_to_curvilinear(preload_uv3)
+                self.model.reference_to_uv(preload_uv3)
             ).to(torch.get_default_device())
             input_points = preload_uv.cpu().numpy()
 
-            faces_np = cpgeo.capi.get_sphere_triangulation(preload_uv3)
-
         # Precompute weights for vertex evaluation points (derivative 0, 1, 2)
-        result = self.model.get_weights2(input_points, derivative=2)
-        indices_cps, indices_pts, w, wdu, wdu2 = result
-
-        indices_cps_t = torch.from_numpy(indices_cps).to(torch.get_default_device())
-        indices_pts_t = torch.from_numpy(indices_pts).to(torch.get_default_device())
-
-        weights_per_query = indices_pts_t[1:] - indices_pts_t[:-1]
-        indices_pts_t = torch.repeat_interleave(
-            torch.arange(
-                preload_uv.shape[0], dtype=torch.long, device=torch.get_default_device()
-            ),
-            weights_per_query,
-        )
-
-        indices = torch.stack([indices_pts_t, indices_cps_t], dim=0).reshape(2, -1)
-
-        preload_data = self.PreLoadData(
+        basis = self.model.basis_uv(input_points, derivative=2)
+        du, dv = self._cps.new_tensor(basis.first).T
+        second = self._cps.new_tensor(basis.second)
+        return self.PreLoadData(
             uv=preload_uv,
-            cp_weights=torch.from_numpy(w).to(torch.get_default_device()).flatten(),
-            cp_weights_du=torch.from_numpy(wdu[0])
-            .to(torch.get_default_device())
-            .flatten(),
-            cp_weights_dv=torch.from_numpy(wdu[1])
-            .to(torch.get_default_device())
-            .flatten(),
-            cp_weights_du2=torch.from_numpy(wdu2[0, 0])
-            .to(torch.get_default_device())
-            .flatten(),
-            cp_weights_dudv=torch.from_numpy(wdu2[0, 1])
-            .to(torch.get_default_device())
-            .flatten(),
-            cp_weights_dv2=torch.from_numpy(wdu2[1, 1])
-            .to(torch.get_default_device())
-            .flatten(),
-            indices=indices,
-            faces=torch.from_numpy(faces_np).to(torch.get_default_device()),
+            cp_weights=self._cps.new_tensor(basis.value),
+            cp_weights_du=du,
+            cp_weights_dv=dv,
+            cp_weights_du2=second[:, 0, 0],
+            cp_weights_dudv=second[:, 0, 1],
+            cp_weights_dv2=second[:, 1, 1],
+            indices=self._basis_indices(basis),
+            faces=torch.as_tensor(faces_np, device=self._cps.device, dtype=torch.long),
         )
-
-        return preload_data
 
     def get_points_weight(self):
         """Compute vertex-based integration weights for CPGEO preload points.
@@ -335,25 +347,21 @@ class CPGEOSurface(ControlPointSurface):
         fmt: str,
         pools: Pool | None = None,
     ) -> Path:
-        """Reconstruct the current CPGEO surface at its sampling spacing and write STL."""
+        """Write the current surface as a sampled STL or a fitted B-spline STEP solid."""
         path = self._surface_path(stem, fmt)
         self.synchronize()
-        # The native spherical remesher requires a closed control mesh.
-        control_mesh = pv.PolyData.from_regular_faces(
-            self.model.control_points, self.model._cp_faces
-        )
-        if control_mesh.n_open_edges:
-            raise ValueError(
-                "CPGEO STL export requires a closed control mesh. Check the end caps and shared edges."
-            )
-        r_sphere, cpfaces = self.model.uniformly_mesh(
+        if fmt == SurfaceExportFormat.STEP:
+            self.model.fit_spline_patches().write_step(path)
+            return path
+        # STL sampling redistributes vertices over the whole surface. Only control
+        # mesh reconstruction needs to preserve the initial cap control points.
+        r_sphere, cpfaces = self.model.sample_reference_mesh(
             seed_size=self.init_size,
-            max_iterations=CONSTANT.KERNEL.SURFACE.CPGEO_OUTPUT_REFINEMENT_ITERATIONS,
+            smoothing_sweeps=CONSTANT.KERNEL.SURFACE.CPGEO_OUTPUT_REFINEMENT_ITERATIONS,
         )
-        r = self.model.map3(r_sphere)
+        r = self.model.evaluate_reference(r_sphere)
 
         self._output_rsphere = r_sphere
-        self._output_cpfaces = cpfaces
 
         if pools is None:
             _save_triangle_stl(r, cpfaces, path)
@@ -378,28 +386,49 @@ class CPGEOSurface(ControlPointSurface):
         """
         return part.load_mesh_boundary(self._geometry_path)
 
-    def save(self, filename):
-        """Save CPGEO model to file.
+    @staticmethod
+    def _archive_path(filename: str | Path) -> Path:
+        """Accept either the checkpoint stem or the full NPZ filename."""
+        path = Path(filename)
+        return path if path.suffix == ".npz" else Path(f"{path}.npz")
+
+    def save(self, filename: str | Path) -> None:
+        """Save a native CPGEO archive with optional MorphOpt end-cap indices.
 
         Args:
-            filename: State-file path or filename prefix accepted by this component's save/load
-                pair.
+            filename: Checkpoint stem or NPZ path.
         """
-        self.model.control_points = self._cps.detach().cpu().numpy()
-        self.model.save(filename)
+        path = self._archive_path(filename)
+        self.synchronize()
+        with TemporaryDirectory(dir=path.parent) as directory:
+            archive = Path(directory) / path.name
+            self.model.save(archive)
+            if self._cap_disks is not None:
+                with ZipFile(archive, "a", compression=ZIP_DEFLATED) as npz:
+                    with npz.open("cap_disks.npy", "w") as entry:
+                        np.save(entry, self._cap_disks, allow_pickle=False)
+                    if self._fixed_indices is not None:
+                        with npz.open("cap_indices.npy", "w") as entry:
+                            np.save(entry, self._fixed_indices.cpu().numpy(), allow_pickle=False)
+            archive.replace(path)
 
-    def load(self, filename):
-        """Load CPGEO model from file.
-
-        Args:
-            filename: State-file path or filename prefix accepted by this component's save/load
-                pair.
-        """
-        self.model = cpgeo.CPGEO.load(filename + ".npz")
-        self._cps = torch.from_numpy(self.model.control_points).to(
-            torch.get_default_device()
-        )
-        self.initialize()
+    def load(self, filename: str | Path) -> None:
+        """Load native CPGEO geometry and restore end controls when the archive declares them."""
+        with self._archive_path(filename).open("rb") as archive:
+            self.model = cpgeo.CPGEO.load(archive)
+            archive.seek(0)
+            with np.load(archive, allow_pickle=False) as state:
+                self._cap_disks = state.get("cap_disks")
+                indices = state.get("cap_indices")
+        self._cps = torch.as_tensor(self.model.control_points, device=self._cps.device)
+        self._capture_fixed_controls(indices)
+        if self._cap_disks is None and indices is not None:
+            # Earlier archives stored a rim followed by its center for each end.
+            self._cap_disks = np.array([
+                [*cap[-1], np.linalg.norm(cap[0] - cap[-1])]
+                for cap in np.split(self.model.control_points[indices], 2)
+            ])
+        self._is_first_initialize = True
 
     def get_mesh(self):
         """Get the PyVista mesh from the synchronized CPGEO model.
@@ -412,8 +441,8 @@ class CPGEOSurface(ControlPointSurface):
             control points have changed since the last synchronization.
         """
         # Get current control point positions
-        vertices = self.model.map3(self.model._knots)
-        faces = self.model._cp_faces
+        vertices = self.model.evaluate_reference(self.model.reference_nodes)
+        faces = self.model.triangles
 
         # Create PyVista mesh (prepend face count for each triangle)
         faces_with_count = np.hstack([np.full((faces.shape[0], 1), 3), faces])
@@ -428,39 +457,28 @@ class CPGEOSurface(ControlPointSurface):
         r0: float,
         length: float,
         seed_size: float,
-        num_U_ratio: int = 1,
-        num_V_ratio: int = 1,
+        *,
         init_location=[0.0, 0.0, 0.0],
-        perturbation_L=-1.0,
-    ):
+        perturbation_L: float = -1.0,
+        fix_end_caps: bool = True,
+    ) -> CPGEOSurface:
         """Initialize the CPGEO surface for cylinder shape optimization.
 
         Args:
             r0 (float): The radius of the cylinder.
             length (float): The length of the cylinder.
             seed_size (float): Initial control-mesh and surface sampling spacing.
-            num_U_ratio (int): Circumferential segment-count alignment factor, combined with 12 by
-                LCM.
-            num_V_ratio (int): Axial segment-count rounding factor; the final count is even.
             init_location: The initial location of the surface. Default is [0., 0., 0.].
             perturbation_L: The perturbation length for initial shape. Default is -1. If < 0, no
                 perturbation is applied.
+            fix_end_caps: Hold both end disks fixed during shape updates and expose their
+                Bottom and Head node sets. A free-ended cylinder still forms a closed shell.
 
         Returns:
             CPGEOSurface: The initialized CPGEO surface object.
         """
-        # Estimate number of segments based on seed size
-        base_segments = CONSTANT.KERNEL.SURFACE.CYLINDER_CIRCUMFERENTIAL_BASE_SEGMENTS
-        num_segments_circ = max(base_segments, round(r0 * 2 * np.pi / seed_size))
-        circ_ratio = int(np.lcm(base_segments, num_U_ratio))
-        num_segments_circ = max(
-            circ_ratio, round(num_segments_circ / circ_ratio) * circ_ratio
-        )
-
-        num_segments_axial = max(2, round(length / seed_size))
-        num_segments_axial = round(num_segments_axial / num_V_ratio) * num_V_ratio
-        if num_segments_axial % 2:
-            num_segments_axial += 1
+        num_segments_circ = max(3, round(2 * np.pi * r0 / seed_size))
+        num_segments_axial = max(1, round(length / seed_size))
 
         # Generate cylinder vertices
         vertices = []
@@ -502,24 +520,44 @@ class CPGEOSurface(ControlPointSurface):
                 faces.append([v00, v01, v10])
                 faces.append([v01, v11, v10])
 
-        # The spherical parameterization needs a closed, consistently wound
-        # control mesh. Share the end rings with the cap triangles.
+        # Triangulate the planar disks before fitting any CPGEO surface. The outermost
+        # vertices are shared with the wall, so the pinned region includes the rim.
+        cap_indices = []
+        disks = []
         for ring, z in ((0, 0.0), (num_segments_axial, length)):
-            center = len(vertices)
-            vertices.append([init_location[0], init_location[1], init_location[2] + z])
             start = ring * num_segments_circ
-            for j in range(num_segments_circ):
-                a = start + j
-                b = start + (j + 1) % num_segments_circ
-                faces.append([center, b, a] if ring == 0 else [center, a, b])
+            rim = list(range(start, start + num_segments_circ))
+            center = np.asarray(init_location, dtype=float) + [0, 0, z]
+            radius = np.linalg.norm(np.asarray(vertices[start]) - center)
+            disks.append([*center, radius])
+            interior = len(vertices)
+            vertices.append(center.tolist())
+            layers = max(1, round(radius / seed_size))
+            for layer in range(1, layers):
+                r = radius * layer / layers
+                count = max(3, round(2 * np.pi * r / seed_size))
+                angles = -2 * np.pi * np.arange(count) / count
+                offsets = np.column_stack((r * np.cos(angles), r * np.sin(angles), np.zeros(count)))
+                vertices.extend((center + offsets).tolist())
+            ids = np.array(rim + list(range(interior, len(vertices))))
+            cap_indices.extend(ids)
+            # Qhull orders 2D simplices counterclockwise; the cylinder wall
+            # uses clockwise winding as viewed from above.
+            triangles = ids[Delaunay(np.asarray(vertices)[ids, :2]).simplices]
+            faces.extend(triangles if ring == 0 else triangles[:, ::-1])
 
         # Create CPGEO model
         cpgeo_model = cpgeo.CPGEO(
-            control_points=np.array(vertices), cp_faces=np.array(faces), knot_influence_num=20
+            control_points=np.array(vertices),
+            triangles=np.array(faces),
+            influence_count=min(CONSTANT.KERNEL.SURFACE.CPGEO_KNOT_INFLUENCE_COUNT, len(vertices) - 1),
         )
 
-        # Create interface
-        return cls(cpgeo_model, init_size=seed_size)
+        surface = cls(cpgeo_model, init_size=seed_size)
+        if fix_end_caps:
+            surface._cap_disks = np.asarray(disks)
+            surface._capture_fixed_controls(np.asarray(cap_indices))
+        return surface
 
     @classmethod
     def initialize_Sphere(
@@ -538,8 +576,6 @@ class CPGEOSurface(ControlPointSurface):
         Returns:
             CPGEOSurface: The initialized CPGEO surface object.
         """
-        import cpgeo.capi
-
         # Estimate number of points based on surface area and seed size
         area = 4 * np.pi * r0**2
         num_points = int(area / (seed_size**2))
@@ -558,15 +594,16 @@ class CPGEOSurface(ControlPointSurface):
 
         vertices = np.stack((x, y, z), axis=-1)
 
-        # Get triangulation from CAPI
-        # We pass coordinates relative to the center, as spherical triangulation
-        # typically operates on directions or convex hull of points
+        # Reference triangulation winds outward. MorphOpt's CPGEO control meshes
+        # use the opposite winding so an exterior surface has outward UV normals.
         vertices_relative = (vertices - np.array(init_location)) / r0
-        faces = cpgeo.capi.get_sphere_triangulation(vertices_relative.flatten())
+        faces = cpgeo.triangulate_reference(vertices_relative)[:, ::-1]
 
         # Create CPGEO model
         cpgeo_model = cpgeo.CPGEO(
-            control_points=vertices, cp_faces=faces, knot_influence_num=20
+            control_points=vertices,
+            triangles=faces,
+            influence_count=min(CONSTANT.KERNEL.SURFACE.CPGEO_KNOT_INFLUENCE_COUNT, len(vertices) - 1),
         )
 
         # Create interface
@@ -601,27 +638,12 @@ class CPGEOSurface(ControlPointSurface):
         N = nodes.shape[0]
 
         # evaluate surface at seed points (M x 3)
-        preuv = self.model.reference_to_curvilinear(self._output_rsphere)
+        preuv = self.model.reference_to_uv(self._output_rsphere)
 
-        r0 = self.model.map2(preuv)  # (M, 3)
+        r0 = self.model.evaluate_uv(preuv)  # (M, 3)
 
-        # --- find nearest seed for each node (memory-efficient) ---
-        try:
-            # fast & memory-friendly when scipy is available
-            import scipy.spatial as sp
-
-            tree = sp.KDTree(r0)
-            _, min_dist_uv_idx = tree.query(nodes, k=1)
-        except ImportError:
-            # fallback: chunked search over nodes to avoid creating an MxN matrix
-            min_dist_uv_idx = np.empty(N, dtype=int)
-            node_chunk = CONSTANT.KERNEL.SURFACE.PROJECTION_NODE_CHUNK_SIZE
-            for i in range(0, N, node_chunk):
-                j = min(N, i + node_chunk)
-                nb = nodes[i:j]  # (B, 3)
-                # compute squared distances in a chunk (M, B)
-                d2 = np.sum((r0[:, None, :] - nb[None, :, :]) ** 2, axis=2)
-                min_dist_uv_idx[i:j] = np.argmin(d2, axis=0)
+        # Start each projection at the nearest sampled surface point.
+        _, min_dist_uv_idx = cKDTree(r0).query(nodes)
 
         min_dist_uv = preuv[min_dist_uv_idx]  # (N, 2)
 
@@ -641,7 +663,7 @@ class CPGEOSurface(ControlPointSurface):
             pts = nodes[start:end]
 
             for it in range(max_iter):
-                r, rdot, rdot2 = self.model.map2(uv, derivative=2)
+                r, rdot, rdot2 = self.model.evaluate_uv(uv, derivative=2)
 
                 ru = rdot[:, :, 0]
                 rv = rdot[:, :, 1]
@@ -678,8 +700,8 @@ class CPGEOSurface(ControlPointSurface):
                 f_best = f.copy()
                 accept = np.zeros(f.shape, dtype=bool)
 
-                uv_step = np.clip(uv + delta, 0.0, 1.0)
-                r_step = self.model.map2(uv_step)
+                uv_step = uv + delta
+                r_step = self.model.evaluate_uv(uv_step)
                 f_step = np.einsum("ij,ij->i", (r_step - pts), (r_step - pts))
                 improved = f_step < f_best
                 if improved.any():
@@ -693,8 +715,8 @@ class CPGEOSurface(ControlPointSurface):
                         1, CONSTANT.KERNEL.SURFACE.PROJECTION_LINE_SEARCH_STEPS + 1
                     ):
                         alpha = CONSTANT.KERNEL.SURFACE.PROJECTION_LINE_SEARCH_DECAY**k
-                        uv_try = np.clip(uv + alpha * delta, 0.0, 1.0)
-                        r_try = self.model.map2(uv_try)
+                        uv_try = uv + alpha * delta
+                        r_try = self.model.evaluate_uv(uv_try)
                         f_try = np.einsum("ij,ij->i", (r_try - pts), (r_try - pts))
 
                         improved = (f_try < f_best) & remaining
@@ -712,4 +734,4 @@ class CPGEOSurface(ControlPointSurface):
             uv_out[start:end] = uv
         self.surf_node_uv = uv_out
 
-        return self.model.map2(uv_out)
+        return self.model.evaluate_uv(uv_out)

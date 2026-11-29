@@ -442,13 +442,8 @@ class _Constants:
                         DEFAULT = 1.4
                         MIN = 0.0001
 
-                    class NUM_U_RATIO:
-                        DEFAULT = 1
-                        MIN = 1
-
-                    class NUM_V_RATIO:
-                        DEFAULT = 1
-                        MIN = 1
+                    class FIX_END_CAPS:
+                        DEFAULT = True
 
                     class INIT_LOCATION:
                         DEFAULT = (0.0, 0.0, 0.0)
@@ -1089,6 +1084,7 @@ class _Constants:
             CYLINDER_EXPONENT = 3
             DISTANCE_SEARCH_RATIO = 1.5
             DISTANCE_PAIR_PRUNE_RATIO = 0.3
+            DISTANCE_PAIR_BATCH_SIZE = 262_144
             DISTANCE_BARRIER_THRESHOLD = 0.01
             DISTANCE_BARRIER_EXPONENT = 3
             NORMAL_TRANSITION_MIN = -0.7
@@ -1165,7 +1161,10 @@ class _Constants:
             CYLINDER_INITIAL_PERTURBATION_RATIO = 0.04
             FIXED_END_CONTROL_POINT_ROWS = 5
             BSP_BOUNDARY_SUBDIVISION_RATIO = 2
+            CPGEO_CAP_HEIGHT_RATIO = 0.5
             CPGEO_INITIAL_REFINEMENT_ITERATIONS = 4
+            # Balance surface fit and control displacement during reconstruction.
+            CPGEO_RECONSTRUCTION_MATCHING_ALPHA = 1.0
             CPGEO_OUTPUT_REFINEMENT_ITERATIONS = 2
             CPGEO_KNOT_INFLUENCE_COUNT = 20
             CPGEO_AREA_IMBALANCE_THRESHOLD = 5.0

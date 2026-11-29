@@ -45,6 +45,7 @@ from ..optcore.modelparams.parts import BasePart
 from ..optcore.modelparams.parts.cad_part import CADMeshingMixin
 from ..optcore.protocal import ProtocalUpdatable
 from .surfaces import BaseSurface
+from .surfaces.base_surface import SurfaceExportFormat
 
 if TYPE_CHECKING:
     from multiprocessing.pool import Pool
@@ -215,8 +216,7 @@ class BoundaryPart(CADMeshingMixin, BasePart, ProtocalUpdatable):
                         *metadata["node_sets"],
                     )
                 )
-            elif index == 0 and isinstance(surface, self.BSP):
-                names.extend((f"{prefix}_Bottom", f"{prefix}_Head"))
+            names.extend(f"{prefix}_{name}" for name in surface.end_node_set_names)
         return tuple(dict.fromkeys(names))
 
     @property
@@ -425,43 +425,57 @@ class BoundaryPart(CADMeshingMixin, BasePart, ProtocalUpdatable):
             torchfea.Part: Map designable boundary nodes before element and order processing.
         """
         nodes = part.nodes.detach().cpu().numpy()
-        outer_nodes = part.set_nodes["surface_0_All"]
-        for name, indices in (
-            self.surfaceinterfaces[0].get_node_sets(nodes[outer_nodes]).items()
-        ):
-            part.add_node_set(f"surface_0_{name}", outer_nodes[indices])
         for index, surface in enumerate(self.surfaceinterfaces):
-            if not surface.num_variables or surface.uses_facewise_binding:
-                continue
-            indices = np.sort(part.set_nodes[f"surface_{index}_All"])
-            surface.match_coordinates(indices, nodes[indices])
-            uv = torch.as_tensor(
-                surface.surf_node_uv,
-                device=part.nodes.device,
-                dtype=part.nodes.dtype,
-            )
-            part.nodes[surface.surf_node_idx] = surface.map(uv)
+            prefix = f"surface_{index}"
+            indices = np.sort(part.set_nodes[f"{prefix}_All"])
+            positions = nodes[indices]
+            node_uv = None
+            if surface.num_variables and not surface.uses_facewise_binding:
+                surface.match_coordinates(indices, positions)
+                if np.array_equal(surface.surf_node_idx, indices):
+                    node_uv = surface.surf_node_uv
+                parameters = torch.as_tensor(
+                    surface.surf_node_uv, device=part.nodes.device, dtype=part.nodes.dtype
+                )
+                part.nodes[surface.surf_node_idx] = surface.map(parameters)
+                positions = part.nodes[indices].detach().cpu().numpy()
+            for name, local in surface.get_node_sets(positions, node_uv=node_uv).items():
+                part.add_node_set(f"{prefix}_{name}", indices[local])
         part = super().postprocess_mesh(part)
         for surface in self.surfaceinterfaces:
             surface.bind_mesh(part)
         return part
 
-    def export(self, directory: Path, *, mode: str = "all_surfaces") -> None:
-        """Write every boundary in registration order, preferring STEP over STL.
+    def export(
+        self, directory: Path, *, mode: str = "all_surfaces",
+        surface_formats: Sequence[str] | None = None,
+    ) -> None:
+        """Write every boundary in registration order.
 
         Args:
             directory: Destination for surface_0, surface_1, and subsequent files.
-            mode: Component export mode. The default writes the complete boundary.
+            mode: `all_surfaces` uses native defaults. `all_surfaces_step` prefers STEP.
+            surface_formats: One file extension per surface, in registration order.
+                Explicit selections take precedence over the mode's defaults.
         """
-        if mode != "all_surfaces":
+        if mode not in ("all_surfaces", "all_surfaces_step"):
             return super().export(directory, mode=mode)
+        if surface_formats is not None and len(surface_formats) != len(self.surfaceinterfaces):
+            raise ValueError("Select one format for each boundary surface.")
         directory.mkdir(parents=True, exist_ok=True)
         for index, surface in enumerate(self.surfaceinterfaces):
-            if surface.export_format is None:
+            formats = surface.export_formats
+            if not formats:
                 raise ValueError(
                     f"surface_{index} ({type(surface).__name__}) has no export format."
                 )
-            surface.write_surface(directory / f"surface_{index}", surface.export_format)
+            if surface_formats is not None:
+                fmt = surface_formats[index]
+            elif mode == "all_surfaces_step" and SurfaceExportFormat.STEP in formats:
+                fmt = SurfaceExportFormat.STEP
+            else:
+                fmt = formats[0]
+            surface.write_surface(directory / f"surface_{index}", fmt)
 
     # -------------------------------------------------------- design variables
     def get_parameters(self) -> list[torch.Tensor]:

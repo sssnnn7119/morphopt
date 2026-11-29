@@ -40,8 +40,9 @@ class BaseSurface(BaseModelComponent):
     quadrature.
     """
 
-    # Native format used by meshing and whole-component export.
-    export_format: ClassVar[SurfaceExportFormat | None] = None
+    # The first format is used for meshing and default component export.
+    export_formats: ClassVar[tuple[SurfaceExportFormat, ...]] = ()
+    end_node_set_names: tuple[str, ...] = ()
     is_discrete: ClassVar[bool] = False
 
     def __init__(self) -> None:
@@ -131,7 +132,7 @@ class BaseSurface(BaseModelComponent):
 
     def _surface_path(self, stem: str | Path, fmt: str) -> Path:
         """Append the selected extension to the file stem after checking surface support."""
-        if fmt != self.export_format:
+        if fmt not in self.export_formats:
             raise ValueError(f"{type(self).__name__} does not support {fmt!r}.")
         return Path(f"{stem}.{fmt}")
 
@@ -166,11 +167,11 @@ class BaseSurface(BaseModelComponent):
             name_output (str): Output geometry filename stem, without the generated format suffix.
             pools (Pool | None): Optional multiprocessing pool for geometry preparation or export.
         """
-        if self.export_format is None:
+        if not self.export_formats:
             raise NotImplementedError(f"{type(self).__name__} has no meshing format.")
         self._geometry_path = self.write_surface(
             Path(path_output) / name_output,
-            self.export_format,
+            self.export_formats[0],
             pools=pools,
         )
 
@@ -201,12 +202,15 @@ class BaseSurface(BaseModelComponent):
         """
         return torch.zeros([0], dtype=torch.float32)
 
-    def get_node_sets(self, nodes: np.ndarray) -> dict[str, np.ndarray]:
+    def get_node_sets(
+        self, nodes: np.ndarray, *, node_uv: np.ndarray | None = None
+    ) -> dict[str, np.ndarray]:
         """Return surface-specific node sets as indices into ``nodes``.
 
         Args:
             nodes (np.ndarray): Cartesian node coordinates with shape (num_nodes, 3), in model
                 length units.
+            node_uv: Matched surface parameters when needed for node classification.
 
         Returns:
             dict[str, np.ndarray]: Surface-specific node sets as indices into ``nodes``.
@@ -1154,10 +1158,8 @@ class ControlPointSurface(BaseSurface):
         if num_pts is None:
             num_pts = indices[0].max().item() + 1
 
-        result = torch.zeros([num_pts, 3], dtype=self._cps.dtype)
-        for i in range(3):
-            result[:, i].scatter_add_(0, indices[0], weights * self._cps[indices[1], i])
-        return result
+        contributions = self._cps[indices[1]] * weights[:, None]
+        return self._cps.new_zeros((num_pts, 3)).index_add_(0, indices[0], contributions)
 
     def apply_preload_data(self, preload: ControlPointSurface.PreLoadData) -> None:
         """Apply a standardized preload container to the interface.
@@ -1310,21 +1312,25 @@ class ControlPointSurface(BaseSurface):
         return self._cps.flatten()
 
     def set_surface_parameters(self, x: torch.Tensor) -> None:
-        """Set the design variables of the surface.
+        """Assign absolute control-point coordinates.
+
+        Subclasses can override this method to enforce fixed coordinates on both
+        direct assignments and incremental updates.
 
         Args:
-            x (torch.Tensor): The new design variables to be set.
+            x (torch.Tensor): New coordinates in control-point order, optionally flattened.
         """
         self._cps = x.reshape(self._cps.shape)
 
     def update_variables(self, x_change: torch.Tensor) -> None:
-        """Update the surface with the new design variables.
+        """Add a displacement to the current coordinates of an updatable surface.
 
         Args:
-            x_change (torch.Tensor): The change of design variables to be applied.
+            x_change (torch.Tensor): Cartesian displacements in the same order as
+                the control points, optionally flattened.
         """
         if self.is_updatable:
-            self._cps = self._cps + x_change.reshape(self._cps.shape)
+            self.set_surface_parameters(self._cps + x_change.reshape_as(self._cps))
 
     def get_geometry_values(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Evaluate the current surface position and first and second parameter derivatives.

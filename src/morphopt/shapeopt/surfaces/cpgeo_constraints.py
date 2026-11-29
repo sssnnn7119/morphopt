@@ -5,8 +5,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+import cpgeo
 import numpy as np
+import pyvista as pv
 import torch
+from scipy.spatial import cKDTree
 
 from .base_constraints import (
     BaseSurfaceConstraints,
@@ -22,6 +25,7 @@ class _CPGEOSymmetryConstraint(BaseSurfaceConstraints["CPGEOSurface"]):
     """Share CPGEO control-mesh reconstruction and tensor-assignment helpers between symmetry
     projections.
     """
+
     def validate_surface(self, surface: CPGEOSurface) -> None:
         """Validate surface.
 
@@ -33,11 +37,14 @@ class _CPGEOSymmetryConstraint(BaseSurfaceConstraints["CPGEOSurface"]):
         if not isinstance(surface, CPGEOSurface):
             raise TypeError("CPGEO symmetry constraints require a CPGEO surface.")
 
-    @staticmethod
+    _groups: torch.Tensor
+
     def _finish_reinitialize(
+        self,
         surface: CPGEOSurface,
         vertices: np.ndarray,
         faces: np.ndarray,
+        groups: np.ndarray,
     ) -> None:
         """Install the reconstructed control mesh and rebuild the backend and preload caches.
 
@@ -46,24 +53,61 @@ class _CPGEOSymmetryConstraint(BaseSurfaceConstraints["CPGEOSurface"]):
             vertices (np.ndarray): Cartesian vertex coordinates with shape (num_vertices, 3).
             faces (np.ndarray): Face selection or mesh connectivity required by the selected surface
                 operation.
+            groups: Rows of equivalent controls in successive symmetry sectors.
         """
+        device = surface.control_points.device
+        self._groups = torch.as_tensor(groups, device=device, dtype=torch.long)
+        indices = None
+        if surface._fixed_points is not None:
+            anchors = surface._fixed_points.cpu().numpy()
+            # Sector replication drops controls on symmetry seams and poles.
+            # Reinsert those anchors in the spherical chart of the rebuilt mesh.
+            distances, indices = cKDTree(vertices).query(anchors)
+            missing = distances > 1e-8
+            vertices[indices[~missing]] = anchors[~missing]
+            if missing.any():
+                with cpgeo.CPGEO(vertices, faces, surface.model.snapshot().influence_count) as mesh_model:
+                    knots = mesh_model.reference_nodes
+                mesh = pv.PolyData.from_regular_faces(vertices, faces)
+                cells, hits = mesh.find_closest_cell(anchors[missing], return_closest_point=True)
+                triangles = faces[np.atleast_1d(cells)]
+                a, b, c = vertices[triangles].transpose(1, 0, 2)
+                normal = np.cross(b - a, c - a)
+                denom = np.einsum("ij,ij->i", normal, normal)
+                offsets = np.asarray(hits) - a
+                u = np.einsum("ij,ij->i", np.cross(offsets, c - a), normal) / denom
+                v = np.einsum("ij,ij->i", np.cross(b - a, offsets), normal) / denom
+                weights = np.column_stack((1 - u - v, u, v))
+                new_knots = np.einsum("ij,ijk->ik", weights, knots[triangles])
+                new_knots /= np.linalg.norm(new_knots, axis=1, keepdims=True)
+                faces = cpgeo.triangulate_reference(np.vstack((knots, new_knots)))
+                indices[missing] = len(vertices) + np.arange(missing.sum())
+                vertices = np.vstack((vertices, anchors[missing]))
+            # A replicated cap control and its symmetry copies belong to the
+            # same fixed region, including when ring counts and sector counts differ.
+            fixed = np.zeros(len(vertices), dtype=bool)
+            fixed[indices[~missing]] = True
+            # Clipping a triangle on a fixed cap creates new seam vertices.
+            # Transfer the fixed region from its source faces before replication.
+            state = surface.model.snapshot()
+            old_fixed = surface._fixed_indices.cpu().numpy()
+            cap_faces = state.triangles[np.isin(state.triangles, old_fixed).all(axis=1)]
+            if len(cap_faces):
+                source = groups[:, 0]
+                distance, _ = cKDTree(state.control_points).query(vertices[source])
+                cut = source[distance > 1e-8]
+                if len(cut):
+                    caps = pv.PolyData.from_regular_faces(state.control_points, cap_faces)
+                    _, closest = caps.find_closest_cell(vertices[cut], return_closest_point=True)
+                    fixed[cut] = np.linalg.norm(vertices[cut] - closest, axis=1) <= 1e-8
+            copies = groups[fixed[groups].any(axis=1)].ravel()
+            extra = np.setdiff1d(copies, indices)
+            indices = np.concatenate((indices, extra))
         surface.control_points = vertices
-        surface.model._control_points = vertices
-        surface.model._cp_faces = faces
-        surface.model.initialize()
-        surface._num_knots = surface.model._knots.shape[0]
+        surface._capture_fixed_controls(indices)
+        surface.model.replace_control_mesh(vertices, faces)
         surface.pre_load()
-
-    @staticmethod
-    def _set_control_points(surface: CPGEOSurface, points: torch.Tensor) -> None:
-        """Set control points.
-
-        Args:
-            surface (CPGEOSurface): Surface interface to register, evaluate, or constrain.
-            points (torch.Tensor): Point coordinates in the representation expected by this
-                operation.
-        """
-        surface.control_points = points.reshape(-1, 3)
+        surface.reconstructed = True
 
 
 class CPGEOMirrorConstraint(_CPGEOSymmetryConstraint):
@@ -88,10 +132,12 @@ class CPGEOMirrorConstraint(_CPGEOSymmetryConstraint):
             surface (CPGEOSurface): Surface interface to register, evaluate, or constrain.
         """
         axis = {"yz": 0, "xz": 1, "xy": 2}[self.plane]
-        points = surface.control_points.reshape(2, -1, 3)[0]
+        source, target = self._groups.T
+        points = surface.control_points[source]
         reflected = points.clone()
-        reflected[:, axis] = 2.0 * self.offset - reflected[:, axis]
-        self._set_control_points(surface, torch.cat((points, reflected), dim=0))
+        # A seam vertex maps to itself and can move only within the mirror plane.
+        reflected[:, axis] = torch.where(source == target, self.offset, 2 * self.offset - points[:, axis])
+        surface.set_surface_parameters(surface.control_points.index_copy(0, target, reflected))
 
     def reinitialize(self, surface: CPGEOSurface) -> None:
         """Reinitialize the CPGEOMirrorConstraint state.
@@ -99,18 +145,9 @@ class CPGEOMirrorConstraint(_CPGEOSymmetryConstraint):
         Args:
             surface (CPGEOSurface): Surface interface to register, evaluate, or constrain.
         """
-        import cpgeo
-
-        axis = {"yz": 0, "xz": 1, "xy": 2}[self.plane]
-        vertices = surface.control_points.detach().cpu().numpy().copy()
-        vertices[:, axis] -= self.offset
-        vertices, faces = cpgeo.utils.enforce_axial_symmetry(
-            vertices,
-            surface.model._cp_faces.copy(),
-            plane=self.plane,
-        )
-        vertices[:, axis] += self.offset
-        self._finish_reinitialize(surface, vertices, faces)
+        surface.synchronize()
+        vertices, faces, groups = surface.model.symmetry_mirror(self.plane, self.offset)
+        self._finish_reinitialize(surface, vertices, faces, groups)
 
 
 class CPGEORotationalSymmetryConstraint(_CPGEOSymmetryConstraint):
@@ -158,18 +195,19 @@ class CPGEORotationalSymmetryConstraint(_CPGEOSymmetryConstraint):
         Args:
             surface (CPGEOSurface): Surface interface to register, evaluate, or constrain.
         """
-        points = surface.control_points.reshape(self.order, -1, 3)[0]
-        center = torch.as_tensor(self.center, dtype=points.dtype, device=points.device)
-        sectors = []
-        for step in range(self.order):
-            angle = 2.0 * np.pi * step / self.order
-            rotation = torch.as_tensor(
-                axis_rotation(self.axis, angle),
-                dtype=points.dtype,
-                device=points.device,
-            )
-            sectors.append((points - center) @ rotation.T + center)
-        self._set_control_points(surface, torch.cat(sectors, dim=0))
+        source = self._groups[:, 0]
+        points = surface.control_points[source]
+        center = points.new_tensor(self.center)
+        axis = points.new_tensor(self.axis)
+        on_axis = source == self._groups[:, 1]
+        relative = points - center
+        relative = torch.where(on_axis[:, None], (relative @ axis)[:, None] * axis, relative)
+        updated = surface.control_points.index_copy(0, source, relative + center)
+        for step in range(1, self.order):
+            rotation = points.new_tensor(axis_rotation(self.axis, 2.0 * np.pi * step / self.order))
+            target = self._groups[:, step]
+            updated = updated.index_copy(0, target[~on_axis], relative[~on_axis] @ rotation.T + center)
+        surface.set_surface_parameters(updated)
 
     def reinitialize(self, surface: CPGEOSurface) -> None:
         """Reinitialize the CPGEORotationalSymmetryConstraint state.
@@ -177,18 +215,14 @@ class CPGEORotationalSymmetryConstraint(_CPGEOSymmetryConstraint):
         Args:
             surface (CPGEOSurface): Surface interface to register, evaluate, or constrain.
         """
-        import cpgeo
-
         vertices = surface.control_points.detach().cpu().numpy().copy()
         align = self._align_axis_to_z(self.axis)
         vertices = (vertices - self.center) @ align.T
-        vertices, faces = cpgeo.utils.enforce_rotational_symmetry_z(
-            vertices,
-            surface.model._cp_faces.copy(),
-            periods=self.order,
-        )
+        state = surface.model.snapshot()
+        with cpgeo.CPGEO(vertices, state.triangles, state.influence_count) as aligned:
+            vertices, faces, groups = aligned.symmetry_rotational(self.order)
         vertices = vertices @ align + self.center
-        self._finish_reinitialize(surface, vertices, faces)
+        self._finish_reinitialize(surface, vertices, faces, groups)
 
     @staticmethod
     def _align_axis_to_z(axis: np.ndarray) -> np.ndarray:
@@ -214,6 +248,7 @@ class CPGEORotationalSymmetryConstraint(_CPGEOSymmetryConstraint):
         )
         return np.eye(3) + skew + skew @ skew / (1.0 + cosine)
 
+
 class CPGEOSurfaceRelationConstraint(SurfaceRelationConstraint["CPGEOSurface"]):
     """Copy CPGEO topology and transformed control points to another surface."""
 
@@ -236,19 +271,23 @@ class CPGEOSurfaceRelationConstraint(SurfaceRelationConstraint["CPGEOSurface"]):
             surface (CPGEOSurface): Surface interface to register, evaluate, or constrain.
         """
         source = surface.model
-        target = self.related.model
-        target._cp_faces = source._cp_faces.copy()
-        target._knot_influence_num = source._knot_influence_num
-        match = source._symmetry_points_match
-        target._symmetry_points_match = None if match is None else match.copy()
+        rotation, shift = self._pose_transform()
+        self.related._cap_disks = None
+        if surface._cap_disks is not None:
+            self.related._cap_disks = surface._cap_disks.copy()
+            self.related._cap_disks[:, :3] = surface._cap_disks[:, :3] @ rotation.T + shift
+        self.related._fixed_indices = surface._fixed_indices
+        self.related._fixed_points = None
+        if surface._fixed_points is not None:
+            points = surface._fixed_points
+            self.related._fixed_points = points @ points.new_tensor(rotation.T) + points.new_tensor(shift)
+        state = source.snapshot()
+        self.related.model = cpgeo.CPGEO(state.control_points, state.triangles, state.influence_count)
         self.related._is_first_initialize = surface._is_first_initialize
         if hasattr(surface, "_output_rsphere"):
             self.related._output_rsphere = surface._output_rsphere.copy()
-        if hasattr(surface, "_output_cpfaces"):
-            self.related._output_cpfaces = surface._output_cpfaces.copy()
 
     def _reinitialize_related(self) -> None:
         """Reinitialize related."""
-        self.related.initialize()
-        self.related._num_knots = self.related.model._knots.shape[0]
         self.related.pre_load()
+        self.related.reconstructed = True

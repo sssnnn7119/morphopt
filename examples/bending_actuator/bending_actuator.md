@@ -13,7 +13,7 @@
 
 本例采用 `AdaptiveShapeUpdate`，控制点位移上限为 0.5 mm，单次子问题最多迭代 50 次。距离放宽比例由 0.05 逐步降至 0，每次收紧量为 0.0002。参考违反程度为 0.1，权重变化倍数上限为 10。
 
-脚本默认使用 CPU 和一个有限元求解进程，重启周期为 20。
+内外圆柱均采用 CPGEO 曲面。外圆柱两端的控制点在形状更新与曲面重建过程中保持固定，内腔端盖随形状优化更新。脚本与 UI 定义均配置一个有限元求解进程，使用 `cuda:0`，重启周期为 20。仅使用 CPU 时，可在 UI 中将计算设备和求解进程设备均设为 `cpu`。
 
 ## 运行
 
@@ -23,4 +23,4 @@
 python examples/bending_actuator/bending_actuator.py
 ```
 
-运行结果保存在脚本所在目录的 `.results/`。UI 运行方式为打开 `bending_actuator.morph` 后选择“开始优化”。
+运行结果保存在脚本所在目录的 `results/`。UI 运行方式为打开 `bending_actuator.morph` 后选择“开始优化”。
