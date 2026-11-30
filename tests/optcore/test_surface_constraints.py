@@ -1,6 +1,7 @@
 """Surface projections preserve derivatives throughout shape subproblems."""
 
 import math
+from unittest.mock import Mock
 
 import cpgeo
 import numpy as np
@@ -109,7 +110,9 @@ def test_cpgeo_cylinder_locks_planar_disks_before_first_reconstruction():
         assert np.isclose(radii, radius).any()
     assert np.isin(anchors[:, 2], [0, length]).all()
 
-    surface.add_constraint(surface.mirror("xz"))
+    # The end disks retain their fixed controls away from the cutting plane.
+    anchors = anchors[np.abs(anchors[:, 1]) > spacing * 1e-8]
+    surface.add_constraint(surface.mirror("xz", replicate_primary=False))
     surface.initialize()
     surface.reinitialize_constraints()
     for _ in range(2):
@@ -160,11 +163,25 @@ def test_bending_actuator_keeps_mirrored_end_disks_during_reconstruction():
     assert len(np.unique(points[cap], axis=0)) == cap.sum()
 
 
-def test_cpgeo_reconstructed_actuator_cavity_has_no_crossing_control_faces():
-    import pyvista as pv
+def assert_no_crossing_faces(mesh):
     from vtkmodules.util.numpy_support import vtk_to_numpy
     from vtkmodules.vtkCommonTransforms import vtkTransform
     from vtkmodules.vtkFiltersModeling import vtkCollisionDetectionFilter
+
+    faces = mesh.regular_faces
+    contacts = vtkCollisionDetectionFilter()
+    contacts.SetCollisionModeToHalfContacts()
+    for side in (0, 1):
+        contacts.SetInputData(side, mesh)
+        contacts.SetTransform(side, vtkTransform())
+    contacts.Update()
+    left, right = (vtk_to_numpy(contacts.GetContactCells(side)) for side in (0, 1))
+    # Adjacent triangles on a closed shell share a vertex or edge.
+    assert (faces[left, :, None] == faces[right, None, :]).any(axis=(1, 2)).all()
+
+
+def test_cpgeo_reconstructed_actuator_cavity_has_no_crossing_control_faces():
+    import pyvista as pv
 
     surface = CPGEOSurface.initialize_cylinder(
         4, 74, 1, init_location=[0, 0, 3], perturbation_L=10, fix_end_caps=False,
@@ -179,27 +196,37 @@ def test_cpgeo_reconstructed_actuator_cavity_has_no_crossing_control_faces():
 
     faces = surface.model.triangles
     mesh = pv.PolyData.from_regular_faces(surface.model.control_points, faces)
-    contacts = vtkCollisionDetectionFilter()
-    contacts.SetCollisionModeToHalfContacts()
-    for side in (0, 1):
-        contacts.SetInputData(side, mesh)
-        contacts.SetTransform(side, vtkTransform())
-    contacts.Update()
-    left, right = (vtk_to_numpy(contacts.GetContactCells(side)) for side in (0, 1))
-    # Contact between cells sharing a control vertex is expected on a closed shell.
-    assert (faces[left, :, None] == faces[right, None, :]).any(axis=(1, 2)).all()
+    assert_no_crossing_faces(mesh)
+
+
+def test_extension_actuator_combined_symmetry_produces_meshable_inner_stl(tmp_path):
+    import pyvista as pv
+
+    cavity = CPGEOSurface.initialize_cylinder(
+        4, 74, 1, init_location=[0, 0, 3], perturbation_L=10, fix_end_caps=True,
+    )
+    cavity.add_constraint(cavity.mirror("xz"))
+    cavity.add_constraint(cavity.mirror("xy", 40))
+    cavity.add_constraint(cavity.rotate("z", 6))
+    part = BoundaryPart(part_name="actuator")
+    part.add_surface_interface(cavity)
+    part.initialize()
+    part.reinitialize(0)
+    mesh = pv.read(cavity.write_surface(tmp_path / "cavity", "stl"))
+    assert mesh.n_open_edges == 0
+    assert_no_crossing_faces(mesh)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_cpgeo_mirror_reinserts_cap_centers_without_reversing_winding(reverse):
+def test_cpgeo_mirror_removes_cap_centers_without_reversing_winding(reverse):
     surface = CPGEOSurface.initialize_cylinder(3, 9, 1)
     if reverse:
         surface.model.replace_control_mesh(surface.model.control_points, surface.model.triangles[:, [0, 2, 1]])
     surface.initialize()
-    # Points on the mirror seam must survive the cut and remain fixed.
+    # Both cap centers lie on the cut and are the only prescribed controls.
     centers = np.flatnonzero(np.all(surface.model.control_points[:, :2] == 0, axis=1))
+    assert len(centers) == 2
     surface._capture_fixed_controls(centers)
-    anchors = surface._fixed_points.clone()
 
     def signed_volume():
         points = surface.model.control_points
@@ -207,12 +234,12 @@ def test_cpgeo_mirror_reinserts_cap_centers_without_reversing_winding(reverse):
         return np.einsum("ij,ij->", a, np.cross(b, c)) / 6
 
     before = signed_volume()
-    mirror = surface.mirror("xz")
+    mirror = surface.mirror("xz", replicate_primary=False)
     surface.add_constraint(mirror)
     surface.reinitialize_constraints()
 
-    assert len(surface._fixed_indices.unique()) == len(anchors)
-    torch.testing.assert_close(surface.control_points[surface._fixed_indices], anchors, rtol=0, atol=0)
+    assert surface._fixed_indices.numel() == 0
+    assert np.abs(surface.model.control_points[:, 1]).min() > surface.init_size * 1e-8
     assert signed_volume() * before > 0
 
 
@@ -512,10 +539,10 @@ def test_cpgeo_mirror_reinitializes_coordinates_and_topology(plane, axis, offset
     edges = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1)
     assert np.all(np.unique(edges, axis=0, return_counts=True)[1] == 2)
 
-    source, reflected = (surface.control_points[i] for i in mirror._groups.T)
-    expected = source.clone()
-    expected[:, axis] = 2 * offset - expected[:, axis]
-    torch.testing.assert_close(reflected, expected)
+    from scipy.spatial import cKDTree
+    reflected = vertices.copy()
+    reflected[:, axis] = 2 * offset - reflected[:, axis]
+    assert cKDTree(vertices).query(reflected)[0].max() < 1e-8
     assert torch.isfinite(surface.get_r()).all()
 
 
@@ -535,9 +562,8 @@ def test_cpgeo_rotation_can_run_inside_torch_func():
 
     gradient = torch.func.grad(loss)(points)
     expected = torch.zeros_like(points)
-    expected[rotation._groups[:, 0], 2] = torch.where(
-        rotation._groups[:, 0] == rotation._groups[:, 1], 1.0, float(rotation.order)
-    )
+    # A Z translation of a primary moves every distinct control in its orbit once.
+    expected[:, 2] = torch.bincount(rotation._primary, minlength=len(points)).to(expected)
     expected[surface._fixed_indices] = 0.0
     torch.testing.assert_close(gradient, expected)
     np.testing.assert_array_equal(surface.control_points[surface._fixed_indices], surface._fixed_points)
@@ -823,3 +849,58 @@ def test_shape_update_enforces_relations_and_inner_solver_is_differentiable(adap
     # This is the later, non-differentiable geometry-export phase.
     source.synchronize()
     target.synchronize()
+
+
+@pytest.mark.parametrize("radial_mirror", [True, False])
+def test_cpgeo_replicates_primary_cap_with_axial_mirror_and_rotation(radial_mirror, monkeypatch):
+    """A perturbed cavity with unequal end radii must inherit the positive half's cap."""
+    from scipy.spatial import cKDTree
+
+    surface = CPGEOSurface.initialize_cylinder(3, 12, 0.9, perturbation_L=5)
+    bottom, head = surface._cap_disks[:, 3]
+    assert not np.isclose(bottom, head)
+    generators = [surface.mirror("xy", 6), surface.rotate(order=6)]
+    if radial_mirror:
+        generators.insert(0, surface.mirror("xz"))
+    for generator in generators:
+        surface.add_constraint(generator)
+    replicate = Mock(wraps=surface.model.symmetry)
+    monkeypatch.setattr(surface.model, "symmetry", replicate)
+    surface.initialize()
+    for stage in range(2):
+        if stage:
+            surface.synchronize()
+            surface.reinitialize(0)
+        surface.reinitialize_constraints()
+        assert replicate.call_count == stage + 1
+        anchors = surface._fixed_points.clone()
+        for height in (0, 12):
+            disk = anchors[torch.isclose(anchors[:, 2], anchors.new_tensor(height))]
+            np.testing.assert_allclose(disk[:, :2].norm(dim=1).max(), head, atol=1e-6)
+        origin = surface.control_points.detach().clone()
+
+        def project(delta):
+            surface.set_surface_parameters(origin + delta)
+            surface.apply_constraints()
+            return surface.control_points
+
+        delta = torch.randn_like(origin) * 0.015
+        def loss(change):
+            return project(change).square().sum()
+
+        gradient = torch.func.grad(loss)(delta)
+        assert torch.isfinite(gradient).all() and gradient.abs().max() > 0
+        direction = torch.randn_like(origin)
+        direction /= direction.norm()
+        difference = (loss(delta + 1e-5 * direction) - loss(delta - 1e-5 * direction)) / 2e-5
+        torch.testing.assert_close((gradient * direction).sum(), difference, atol=1e-6, rtol=1e-5)
+        points = project(delta).detach().numpy()
+        torch.testing.assert_close(surface.control_points[surface._fixed_indices], anchors, atol=0, rtol=0)
+        tree = cKDTree(points)
+        for generator in generators:
+            transform = generator.transform()
+            distance, _ = tree.query(points @ transform[:3, :3].T + transform[:3, 3])
+            assert distance.max() < 1e-7
+        faces = surface.model.triangles
+        edges = np.sort(faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+        assert (np.unique(edges, axis=0, return_counts=True)[1] == 2).all()

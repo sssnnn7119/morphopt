@@ -1783,7 +1783,7 @@ class ProblemDefinition:
 
     @staticmethod
     def _square_matrix(value: object) -> list[list[float | str]] | None:
-        if not isinstance(value, (list, tuple)) or not value:
+        if not isinstance(value, (list, tuple)):
             return None
         rows: list[list[float | str]] = []
         for row in value:

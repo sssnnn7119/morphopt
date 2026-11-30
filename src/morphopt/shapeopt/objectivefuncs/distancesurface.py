@@ -38,8 +38,11 @@ class Distance(BaseConstraints):
             [i, j] the minimum distance between surface i and surface j.
         """
 
+        shape = self.min_distance.shape
+        if len(shape) != 2 or shape[0] == 0 or shape[0] != shape[1]:
+            raise ValueError("min_distance must be a nonempty square matrix with one row and column per surface.")
         self.distance_threshold = (
-            max(self.min_distance.flatten()).item()
+            self.min_distance.max().item()
             * CONSTANT.KERNEL.SHAPE_CONSTRAINTS.DISTANCE_SEARCH_RATIO
         )
         """

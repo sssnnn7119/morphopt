@@ -1,4 +1,5 @@
 {
+  "ui.schema.fields.replicate_primary": "Replicate fixed controls from the primary region",
   "ui.common.close": "Close",
   "ui.element_choices.no_blocks": "Complete the Part geometry or mesh import to select an element block",
   "ui.element_choices.select_part": "Select the material's Part first",

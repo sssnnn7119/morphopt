@@ -59,6 +59,26 @@ def load_definition_file(tmp_path, data):
     return ProblemLibrary.load(path, issues=issues), issues
 
 
+@pytest.mark.parametrize("stored", [[], [[1.75]]])
+def test_import_and_export_fill_missing_surface_distances(tmp_path, stored):
+    data = ProblemLibrary.create("shapeopt").to_dict()
+    updater = next(node for node in data["root"]["children"] if node["kind"] == "updater")
+    config = updater["params"]["geometry"][0]
+    config["constraints"] = [{"type": "Distance", "params": {"min_distance": stored}}]
+
+    problem, _ = load_definition_file(tmp_path, data)
+    count = len(problem.surfaces())
+    default = CONSTANT.UI.UPDATER_EDITOR.DEFAULT_INTER_SURFACE_DISTANCE
+    expected = [[default] * count for _ in range(count)]
+    if stored:
+        expected[0][0] = stored[0][0]
+    term = problem.updater.geometry[0]["constraints"][0]
+    assert term["params"]["min_distance"] == expected
+    path = tmp_path / "task.py"
+    ProblemLibrary.export_python(problem, path)
+    assert f"Distance(min_distance={expected!r})" in path.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("item_type", ["BspRelation", "CPGEORelation"])
 def test_file_import_preserves_related_surface_index(tmp_path, item_type):
     data = ProblemLibrary.create("shapeopt").to_dict()
