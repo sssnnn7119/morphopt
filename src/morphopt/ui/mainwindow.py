@@ -107,13 +107,6 @@ class MainWindow(QMainWindow):
         self.analysis_header = QWidget()
         header = QHBoxLayout(self.analysis_header)
         header.setContentsMargins(*theme_manager.palette.layout.zero_margins)
-        self.analysis_navigation = QTabBar()
-        self.analysis_navigation.setProperty("analysisNavigation", True)
-        self.analysis_navigation.setExpanding(False)
-        for key in ("observation", "finite_element"):
-            self.analysis_navigation.addTab(tr("ui.workspace." + key))
-        self.analysis_navigation.setTabEnabled(1, False)
-        header.addWidget(self.analysis_navigation)
         self.result_context = ResultPathLabel()
         self.result_context.setProperty("textRole", "muted")
         self.result_context.setProperty("toolbarContext", True)
@@ -140,9 +133,7 @@ class MainWindow(QMainWindow):
         self.resize(*deepcopy(theme_manager.palette.layout.main_window_size))
         self.set_problem(ProblemLibrary.create_blank())
         self.stack.addWidget(QWidget())
-        self.stack.addWidget(QWidget())
         self.navigation.currentChanged.connect(self._switch_workspace)
-        self.analysis_navigation.currentChanged.connect(self._switch_analysis_page)
 
     # ------------------------------------------------------------------ api
     def current_problem(self) -> ProblemDefinition | None:
@@ -295,38 +286,20 @@ class MainWindow(QMainWindow):
         if index == 0:
             self.stack.setCurrentIndex(0)
         else:
-            self._switch_analysis_page(self.analysis_navigation.currentIndex())
+            self.stack.setCurrentIndex(1)
         self._set_titles()
         self._update_analysis_actions()
-
-    def _switch_analysis_page(self, index: int) -> None:
-        if not self._analysis_ready or self.navigation.currentIndex() != 1:
-            return
-        if index == 1:
-            if not self._has_analysis_model or self._result_selection is None:
-                self.analysis_navigation.setCurrentIndex(0)
-                return
-            selection = self._result_selection
-            self._observer.panel.select_iteration(selection.iteration)
-            self._ensure_finite_element()
-            self._finite_element.synchronize_result(
-                selection.folder, selection.iteration
-            )
-        self.stack.setCurrentIndex(index + 1)
-        self._set_titles()
 
     def _show_analysis(self, *, finite_element: bool = False) -> None:
         self._analysis_ready = True
         self.navigation.setTabEnabled(1, True)
-        # Block intermediate switches so a previous finite-element selection
-        # cannot import stale data while a new task is being opened.
-        self.analysis_navigation.blockSignals(True)
-        self.analysis_navigation.setCurrentIndex(1 if finite_element else 0)
-        self.analysis_navigation.blockSignals(False)
         if self.navigation.currentIndex() == 1:
             self._switch_workspace(1)
         else:
             self.navigation.setCurrentIndex(1)
+        if finite_element:
+            self._ensure_observer()
+            self._observer.panel.show_cases()
         self._update_analysis_actions()
 
     def _apply_theme(self, _theme: str | None = None) -> None:
@@ -339,8 +312,6 @@ class MainWindow(QMainWindow):
             self._workbench.apply_theme()
         if self._observer is not None:
             self._observer.apply_theme()
-        if self._finite_element is not None:
-            self._finite_element.apply_theme()
         self._refresh_menu_text()
 
     def _apply_language(self, _locale: str | None = None) -> None:
@@ -353,12 +324,8 @@ class MainWindow(QMainWindow):
             self._observer.apply_language()
         if self._workbench is not None:
             self._workbench.apply_language()
-        if self._finite_element is not None:
-            self._finite_element.apply_language()
         for index, key in enumerate(("definition", "results")):
             self.navigation.setTabText(index, tr("ui.workspace." + key))
-        for index, key in enumerate(("observation", "finite_element")):
-            self.analysis_navigation.setTabText(index, tr("ui.workspace." + key))
         self._update_result_context()
         self._refresh_menu_text()
         self._set_titles()
@@ -368,7 +335,7 @@ class MainWindow(QMainWindow):
         )
 
     def _set_titles(self) -> None:
-        page = ("definition", "observation", "finite_element")[
+        page = ("definition", "observation")[
             max(0, self.stack.currentIndex())
         ]
         name = (
@@ -774,22 +741,15 @@ class MainWindow(QMainWindow):
         self._observer.runStateChanged.connect(self._update_analysis_actions)
         self._observer.panel.selectionChanged.connect(self._select_result)
         self._replace_page(1, self._observer)
+        self._finite_element = self._observer.panel.finite_element
+        self._finite_element.selectionChanged.connect(self._select_result)
+        self._finite_element.busyChanged.connect(self._finite_element_busy_changed)
 
     def _replace_page(self, index: int, page: QWidget) -> None:
         old = self.stack.widget(index)
         self.stack.removeWidget(old)
         old.deleteLater()
         self.stack.insertWidget(index, page)
-
-    def _ensure_finite_element(self) -> None:
-        if self._finite_element is not None:
-            return
-        from .widgets.finite_element import FiniteElementPage
-
-        self._finite_element = FiniteElementPage()
-        self._finite_element.selectionChanged.connect(self._select_result)
-        self._finite_element.busyChanged.connect(self._finite_element_busy_changed)
-        self._replace_page(2, self._finite_element)
 
     def _select_result(self, folder: str, iteration: int) -> None:
         """Share a single folder/iteration selection between both result views.
@@ -806,8 +766,6 @@ class MainWindow(QMainWindow):
             if self.sender() is self._finite_element:
                 self._observer.panel.select_iteration(iteration)
             self._refresh_analysis_model()
-            if self.stack.currentIndex() == 2 and self._finite_element is not None:
-                self._finite_element.synchronize_result(folder, iteration)
             self._update_result_context()
             self._update_analysis_actions()
         finally:
@@ -824,7 +782,6 @@ class MainWindow(QMainWindow):
                 selection.folder, selection.iteration
             ).model_path.is_file()
         )
-        self.analysis_navigation.setTabEnabled(1, self._has_analysis_model)
         self._show_finite_element_action.setEnabled(self._has_analysis_model)
 
     def _set_result_folder(self, folder: str) -> None:
@@ -886,8 +843,6 @@ class MainWindow(QMainWindow):
         self._show_finite_element_action.setEnabled(self._has_analysis_model)
 
     def _finite_element_busy_changed(self, busy: bool) -> None:
-        if self._observer is not None:
-            self._observer.panel.lock_selection(busy)
         self._update_analysis_actions()
 
     def show_finite_element(self) -> None:

@@ -114,6 +114,7 @@ def add_design_component(
     specular_power: float,
     boundary_shell_opacity: float,
     view: DesignView | None = None,
+    layers: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """Draw one design component with explicit visual properties.
 
@@ -131,8 +132,26 @@ def add_design_component(
             multi-surface component.
         view (DesignView | None): Requested design-component view, including an optional surface
             or control-point net.
+        layers: Independently styled mesh layers; overrides the exclusive view when supplied.
     """
     from pyvista import Actor
+
+    if component is not None and layers is not None:
+        for name, layer in layers.items():
+            if layer['visible'] and layer['mesh_key'] in component.files:
+                mesh = component.mesh(layer['mesh_key'])
+                if "density_max" in mesh.field_data and "density" in mesh.point_data:
+                    from ..simp.simpmaterial import plot_density
+                    existing = set(plotter.actors)
+                    plot_density(plotter, mesh, float(mesh.field_data["density_max"][0]))
+                    for key in set(plotter.actors) - existing:
+                        actor = plotter.actors[key]
+                        if isinstance(actor, Actor):
+                            actor.prop.opacity = layer['opacity']
+                            actor.prop.lighting = layer['lighting']
+                else:
+                    add_scene_layer(plotter, mesh, layer, name=name)
+        return
 
     if component is not None:
         existing = set(plotter.actors)
@@ -199,6 +218,25 @@ def _draw_control_net(plotter, net, component_id: int, index: int) -> None:
     )
 
 
+def add_scene_layer(plotter: BasePlotter, mesh: pv.DataSet, layer: dict[str, Any], *, name: str) -> None:
+    """Render one independently styled mesh layer for history viewing and export."""
+    if not mesh.n_points:
+        return
+    representation = layer['representation']
+    plotter.add_mesh(
+        mesh, name=name, color=layer['color'], opacity=layer['opacity'],
+        style='wireframe' if representation == 'wireframe' else 'surface',
+        smooth_shading=representation == 'surface',
+        lighting=layer['lighting'] and representation == 'surface',
+        show_edges=layer['edges'],
+        line_width=layer['line_width'], point_size=layer['point_size'],
+    )
+    if representation == 'control-net':
+        plotter.add_points(mesh.points, name=name + ':points', color=layer['color'],
+                          opacity=layer['opacity'], point_size=layer['point_size'],
+                          render_points_as_spheres=True)
+
+
 def add_deformation_mesh(plotter: BasePlotter, mesh: pv.DataSet, color: str) -> None:
     """Draw one archived deformation mesh.
 
@@ -214,6 +252,65 @@ def add_deformation_mesh(plotter: BasePlotter, mesh: pv.DataSet, color: str) -> 
         show_edges=True,
         name="deformation-mesh",
     )
+
+
+def finite_element_scene(
+    controller: Any, result: Any, field: str | None, *, deformed: bool = True,
+) -> tuple[dict[str, pv.DataSet], dict[str, np.ndarray]]:
+    """Extract geometry and optional nodal contour values from one solved model.
+
+    Args:
+        controller: Loaded TorchFEA controller containing the assembly.
+        result: Solved state, or None while editing an unsolved model.
+        field: Contour field key; None requests geometry without field projection.
+        deformed: Use solved coordinates instead of reference coordinates.
+
+    Returns:
+        Instance meshes and matching nodal arrays, keyed by instance name.
+    """
+    from .fields import FiniteElementResults
+    gc = result.GC if result is not None and deformed else None
+    meshes = {name: mesh for name, mesh in controller.assembly.get_meshes(GC=gc).items()
+              if controller.assembly._instances[name].enabled is not False}
+    values = {}
+    if result is not None and field is not None:
+        fields = FiniteElementResults(controller, result)
+        descriptor = next((item for item in fields.contour_fields if item.key == field), None)
+        if descriptor is not None:
+            values = fields.contour_values(descriptor)
+    return meshes, values
+
+
+def add_result_layers(plotter: BasePlotter,
+                      scene: list[tuple[str, dict[str, pv.DataSet], dict[str, np.ndarray], dict[str, Any]]],
+                      field: str, *, colormap: str,
+                      text_color: str, nan_color: str, minimum_span: float) -> None:
+    """Overlay load-case meshes with one common contour range and independent appearance."""
+    import numpy as np
+    finite = [array[np.isfinite(array)] for _, _, values, _ in scene
+              for array in values.values() if np.isfinite(array).any()]
+    scalar_range = None
+    if finite:
+        lower, upper = min(a.min() for a in finite), max(a.max() for a in finite)
+        scalar_range = (lower, max(upper, lower + minimum_span))
+    scalar_bar_added = False
+    for case, meshes, values, layer in scene:
+        for name, mesh in meshes.items():
+            if not mesh.n_points:
+                continue
+            kwargs = dict(name=case + '/' + name, color=layer['color'],
+                          opacity=layer['opacity'], lighting=layer['lighting'],
+                          line_width=layer['line_width'], point_size=layer['point_size'],
+                          show_edges=layer['edges'],
+                          smooth_shading=True)
+            if name in values and len(values[name]) == mesh.n_points and np.isfinite(values[name]).any():
+                mesh.point_data[field] = values[name]
+                kwargs.pop('color')
+                kwargs.update(scalars=field, cmap=colormap, clim=scalar_range, nan_color=nan_color,
+                              show_scalar_bar=not scalar_bar_added,
+                              scalar_bar_args={'title': field, 'color': text_color})
+                scalar_bar_added = True
+            plotter.add_mesh(mesh, **kwargs)
 
 
 def camera_state(plotter: pv.Plotter) -> dict[str, Any]:
@@ -247,7 +344,7 @@ def draw_history_scene(
             target["category"], target["name"], iteration
         )
         views = {v.key: v for v in design_view_options(component)}
-        view = views[target["view"]] if "view" in target else None
+        view = views.get(target.get("view"))
         add_design_component(
             plotter,
             component,
@@ -258,12 +355,42 @@ def draw_history_scene(
             specular=style["mesh_specular"],
             specular_power=style["mesh_specular_power"],
             boundary_shell_opacity=style["boundary_shell_opacity"],
+            layers=style.get("design_layers") if target.get("view") == "layers" else None,
         )
     else:
-        mesh = archive.deformation_mesh(target["case"], iteration)
-        if mesh is None:
-            return False
-        add_deformation_mesh(plotter, mesh, style["deformation_color"])
+        if target.get('layers') and style.get('case_layers'):
+            from .archive import IterationModel, load_solved_model
+            scene = []
+            field = style.get('result_field')
+            for key, layer in style['case_layers'].items():
+                if not layer['visible'] or (layer.get('case') is None and not layer.get('analysis')):
+                    continue
+                if layer.get('analysis'):
+                    if layer['iteration'] != iteration or not layer['result_path']:
+                        continue
+                    model_path, result_path = layer['model_path'], layer['result_path']
+                else:
+                    source = IterationModel(str(archive.folder), iteration, layer['case'])
+                    model_path, result_path = source.model_path, source.result_path
+                if result_path is None:
+                    continue
+                from pathlib import Path
+                if not Path(result_path).is_file():
+                    continue
+                controller, result = load_solved_model(model_path, result_path)
+                meshes, values = finite_element_scene(controller, result, field if layer['scalars'] else None,
+                                                       deformed=style.get('deformed', True))
+                scene.append((key, meshes, values if layer['scalars'] else {}, layer))
+            if not scene:
+                return False
+            add_result_layers(plotter, scene, field, colormap=style['result_colormap'],
+                              text_color=style['text_color'], nan_color=style['nan_color'],
+                              minimum_span=style['minimum_scalar_span'])
+        else:
+            mesh = archive.deformation_mesh(target["case"], iteration)
+            if mesh is None:
+                return False
+            add_deformation_mesh(plotter, mesh, style["deformation_color"])
     apply_mesh_style(
         plotter,
         ambient=style["mesh_ambient"],

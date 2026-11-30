@@ -182,11 +182,11 @@ def test_test_morph_keeps_both_surface_actors_across_result_switches(tmp_path, m
         for result in results * 2:
             page.build(result, 1)
             actors = {name: actor for name, actor in page.viewport.plotter.actors.items()
-                      if str(name).startswith("surface-")}
+                      if str(name).rsplit('/', 1)[-1].startswith("surface_")}
             assert len(actors) == 2
-            assert {str(name).rsplit("surface-", 1)[1] for name in actors} == {"0", "1"}
+            assert {str(name).rsplit("surface_", 1)[1] for name in actors} == {"0", "1"}
             assert all(actor.visibility and actor.mapper.dataset.n_points > 0 for actor in actors.values())
-            outer = next(actor for name, actor in actors.items() if name.endswith("surface-0"))
+            outer = next(actor for name, actor in actors.items() if name.endswith("surface_0"))
             assert 0 < outer.prop.opacity < 1
             assert not page.viewport.plotter.renderer.GetUseDepthPeeling()
             assert page.viewport.plotter.renderer.GetUseOIT()

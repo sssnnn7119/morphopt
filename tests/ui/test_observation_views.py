@@ -218,38 +218,145 @@ def test_history_cache_revisits_frames_and_evicts_by_mesh_size(monkeypatch):
         second.plotter.close()
 
 
-def test_deformation_history_retries_missing_cases_and_reuses_available_meshes(monkeypatch):
-    from types import SimpleNamespace
-    from PySide6.QtWidgets import QWidget
-    from morphopt.ui.widgets import observation_pages as pages
+def test_layers_keep_visibility_and_appearance_but_refresh_result_metadata():
+    from PySide6.QtCore import Qt
+    from morphopt.ui.widgets.scene_layers import SceneLayers, layer_style
 
     app = QApplication.instance() or QApplication([])
-    loaded = []
+    controls = SceneLayers()
+    original = layer_style("case_a", "surface", "#567890")
+    controls.set_layers([("case_a", "A", original | {"iteration": 1})])
+    controls.opacity.setValue(.4)
+    controls.tree.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
+    controls.set_layers([("case_b", "B", layer_style("case_b", "surface", "#112233"))])
+    controls.set_layers([("case_a", "A", original | {"iteration": 2})])
+    assert controls.styles["case_a"]["opacity"] == .4
+    assert not controls.styles["case_a"]["visible"]
+    assert controls.styles["case_a"]["iteration"] == 2
+    controls.reset()
+    assert controls.styles == {}
+    controls.deleteLater()
 
-    class Viewport(QWidget):
-        def __init__(self, parent):
-            super().__init__(parent)
-            self.plotter = pv.Plotter(off_screen=True)
 
-        def rebuild(self, draw):
-            self.plotter.clear()
-            draw(self.plotter)
-
-    def mesh(case, step):
-        loaded.append((case, step))
-        return pv.Cube(center=(step, 0, 0)) if len(loaded) > 1 else None
-
-    monkeypatch.setattr(pages, "PlotViewport", Viewport)
-    results = SimpleNamespace(folder="archive", deformation_mesh=mesh)
-    page = pages.DeformationCasePage()
+def test_boundary_layers_draw_independent_surface_mesh_and_controls(saved_boundary):
+    from morphopt.ui.widgets.scene_layers import layer_style
+    plotter = pv.Plotter(off_screen=True)
+    layers = {
+        "outer": layer_style("surface_0", "surface", "#567890", opacity=.3),
+        "mesh": layer_style("surface_1", "wireframe", "#ff0000"),
+        "controls": layer_style("net_1", "control-net", "#00ff00"),
+        "hidden": layer_style("surface_1", "surface", "#112233", visible=False),
+    }
     try:
-        for step, case in [(1, "a"), (1, "a"), (1, "b"), (2, "a"), (1, "a")]:
-            page.build(results, step, case)
-        assert loaded == [("a", 1), ("a", 1), ("b", 1), ("a", 2)]
-        assert page.viewport.plotter.actors["deformation-mesh"].mapper.dataset.center[0] == 1
-        page.clear_view()
-        page.build(results, 1, "a")
-        assert len(loaded) == 5
+        add_design_component(plotter, saved_boundary, geometry_color="white", ambient=.2,
+                             diffuse=.8, specular=.1, specular_power=20.,
+                             boundary_shell_opacity=.3, layers=layers)
+        assert set(plotter.actors) == {"outer", "mesh", "controls", "controls:points"}
+        assert plotter.actors["outer"].prop.opacity == pytest.approx(.3)
+        assert plotter.actors["mesh"].prop.style == "Wireframe"
+        assert plotter.actors["controls:points"].mapper.dataset.n_points > 0
     finally:
-        page.viewport.plotter.close()
+        plotter.close()
+
+
+def test_load_cases_overlay_with_shared_contour_range_and_independent_opacity():
+    from morphopt.postprocess.visualization import add_result_layers
+    from morphopt.ui.widgets.scene_layers import layer_style
+    plotter = pv.Plotter(off_screen=True)
+    first, second = pv.Sphere(), pv.Sphere(center=(2, 0, 0))
+    scene = [("a", {"part": first}, {"part": np.full(first.n_points, 1.)},
+              layer_style("a", "surface", "blue", opacity=.4)),
+             ("b", {"part": second}, {"part": np.full(second.n_points, 3.)},
+              layer_style("b", "surface", "red", opacity=.8))]
+    try:
+        add_result_layers(plotter, scene, "U", colormap="viridis", text_color="white",
+                          nan_color="gray", minimum_span=1e-12)
+        assert plotter.actors["a/part"].prop.opacity == pytest.approx(.4)
+        assert plotter.actors["b/part"].prop.opacity == pytest.approx(.8)
+        for key in ("a/part", "b/part"):
+            assert plotter.actors[key].mapper.scalar_range == (1., 3.)
+        assert sum(actor.IsA("vtkScalarBarActor") for actor in plotter.actors.values()) == 1
+    finally:
+        plotter.close()
+
+
+def test_boundary_presets_update_layers_and_manual_edits_select_custom(saved_boundary, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor
+    from morphopt.ui.widgets import scene_layers
+    from morphopt.ui.widgets.observation_pages import UpdatableStructurePage
+
+    app = QApplication.instance() or QApplication([])
+    page = UpdatableStructurePage()
+    try:
+        page._component = saved_boundary
+        page._sync_layers()
+        controls = page.controls
+        combo = controls.preset
+        assert [combo.itemData(index) for index in range(combo.count())] == [
+            'all', 'surface:0', 'surface:0:control-net', 'surface:1', 'surface:1:control-net', 'custom',
+        ]
+        assert combo.currentData() == 'all'
+        assert {style['mesh_key'] for style in controls.styles.values() if style['visible']} == {'surface_0', 'surface_1'}
+        combo.setCurrentIndex(combo.findData('surface:1'))
+        visible = [style for style in controls.styles.values() if style['visible']]
+        assert len(visible) == 1 and visible[0]['mesh_key'] == 'surface_1'
+        assert visible[0]['opacity'] == 1. and visible[0]['edges']
+        assert controls.tree.currentItem() is controls.tree.topLevelItem(3)
+        controls.opacity.setValue(.6)
+        assert combo.currentData() == 'custom'
+        page._sync_layers()  # Refreshing the same component must retain custom state.
+        assert combo.currentData() == 'custom'
+        assert controls.styles['Part/boundary/surface_1']['opacity'] == .6
+        combo.setCurrentIndex(combo.findData('surface:0:control-net'))
+        assert {key for key, style in controls.styles.items() if style['visible']} == {
+            'Part/boundary/surface_0', 'Part/boundary/net_0',
+        }
+        assert controls.tree.currentItem() is controls.tree.topLevelItem(2)
+        monkeypatch.setattr(scene_layers.QColorDialog, 'getColor', lambda *args: QColor('#ff0000'))
+        controls.color.click()
+        assert combo.currentData() == 'custom'
+        assert controls.styles['Part/boundary/net_0']['color'] == '#ff0000'
+        combo.setCurrentIndex(combo.findData('all'))
+        controls.tree.topLevelItem(1).setCheckState(0, Qt.CheckState.Checked)
+        assert combo.currentData() == 'custom'
+        page.apply_language()
+        assert combo.currentData() == 'custom'
+        assert controls.tree.topLevelItem(1).checkState(0) == Qt.CheckState.Checked
+    finally:
+        page.viewport.close()
         page.close()
+        page.deleteLater()
+        app.processEvents()
+
+
+def test_preset_and_custom_settings_are_retained_per_component(saved_boundary):
+    from dataclasses import replace
+    from morphopt.ui.widgets.observation_pages import UpdatableStructurePage
+
+    app = QApplication.instance() or QApplication([])
+    page = UpdatableStructurePage()
+    try:
+        page._component = saved_boundary
+        page._sync_layers()
+        controls = page.controls
+        controls.preset.setCurrentIndex(controls.preset.findData('surface:1'))
+        controls.opacity.setValue(.4)
+        page._component = replace(saved_boundary, name='second')
+        page._sync_layers()
+        assert controls.preset.currentData() == 'all'
+        controls.preset.setCurrentIndex(controls.preset.findData('surface:0:control-net'))
+        page._component = saved_boundary
+        page._sync_layers()
+        assert controls.preset.currentData() == 'custom'
+        assert controls.styles['Part/boundary/surface_1']['opacity'] == .4
+        page._component = replace(saved_boundary, name='second')
+        page._sync_layers()
+        assert controls.preset.currentData() == 'surface:0:control-net'
+        controls.reset()
+        assert controls.preset.isHidden()
+    finally:
+        page.viewport.close()
+        page.close()
+        page.deleteLater()
+        app.processEvents()

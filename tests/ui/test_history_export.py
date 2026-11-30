@@ -345,7 +345,7 @@ def test_cancelling_gif_removes_partial_file_and_preserves_existing_output(
         history_export, "start_worker",
         lambda process, request: process.start(sys.executable, ["-c", "import time; time.sleep(30)"]),
     )
-    dialog = export_dialog(deformation_archive)
+    dialog = export_dialog(deformation_archive, {"case": "case"})
     dialog.export.click()
     directory = dialog._directory
     assert dialog._process.waitForStarted(1000)
@@ -393,3 +393,24 @@ def test_mesh_export_without_case_result(export_ui, deformation_archive, tmp_pat
     deck = output.read_text().lower()
     assert "*part" in deck and "*node" in deck and "*element" in deck and "*end part" in deck
     assert "*step" not in deck
+
+
+@pytest.mark.parametrize('kind', ['design', 'deformation'])
+def test_gif_uses_the_supplied_current_view_without_target_selectors(
+    export_ui, design_archive, deformation_archive, kind
+):
+    target = ({'category': 'Part', 'name': 'body', 'view': 'all'} if kind == 'design'
+              else {'case': 'case'})
+    dialog = export_dialog(design_archive if kind == 'design' else deformation_archive, target)
+    try:
+        gif = dialog.gif
+        assert not hasattr(gif, 'source')
+        assert not hasattr(gif, 'view')
+        assert gif.mode == kind
+        assert gif.target == target
+        assert gif.target is not target
+        request = gif.options()
+        assert request['mode'] == kind
+        assert request['target'] == target
+    finally:
+        dialog.reject()

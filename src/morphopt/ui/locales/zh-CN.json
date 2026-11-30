@@ -1489,5 +1489,22 @@
   "ui.strategies.violation_tolerance.label": "局部超限参考值",
   "ui.strategies.violation_tolerance.help": "控制过渡带继续收窄时允许的超限幅度。以惩罚宽度为单位，z 从激活点起算。",
   "ui.strategies.weight_change_limit.label": "局部罚值增强倍数上限",
-  "ui.strategies.weight_change_limit.help": "局部超限时，按本次子求解的预测收益标定下次求解的局部附加罚值。此参数限定标定所用的安全倍数。"
+  "ui.strategies.weight_change_limit.help": "局部超限时，按本次子求解的预测收益标定下次求解的局部附加罚值。此参数限定标定所用的安全倍数。",
+  "ui.scene_layers.color": "颜色",
+  "ui.scene_layers.opacity": "透明度",
+  "ui.scene_layers.line_width": "线宽",
+  "ui.scene_layers.point_size": "点大小",
+  "ui.scene_layers.lighting": "光照",
+  "ui.scene_layers.scalars": "显示结果云图",
+  "ui.scene_layers.surface": "曲面 {index}",
+  "ui.scene_layers.surface_mesh": "曲面 {index} 网格",
+  "ui.scene_layers.control_net": "曲面 {index} 控制点网格",
+  "ui.scene_layers.iteration": "迭代步",
+  "ui.scene_layers.cases": "工况与有限元",
+  "ui.scene_layers.current_layers": "当前图层组合",
+  "ui.scene_layers.solve_log": "求解日志",
+  "ui.scene_layers.edges": "显示网格边线",
+  "ui.history_export.current_view": "导出当前视图中的可见对象，沿用图层设置。",
+  "ui.scene_layers.preset": "视图预设",
+  "ui.scene_layers.custom": "自定义"
 }
