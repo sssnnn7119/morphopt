@@ -17,6 +17,15 @@ from morphopt.shapeopt.surfaces.cpgeo_surface import CPGEOSurface
 FAIRNESS = CONSTANT.KERNEL.SHAPE_CONSTRAINTS.FAIRNESS
 
 
+class AnalyticCPGEOSurface(CPGEOSurface):
+    """Supply prescribed patch derivatives for the analytic penalty tests."""
+
+
+@Fairness.visit.register(AnalyticCPGEOSurface)
+def visit_analytic_cpgeo(self, surface, rdu, rdu2):
+    return self._cpgeo_penalty
+
+
 @pytest.fixture(autouse=True)
 def geometry_dtype():
     previous = torch.get_default_dtype()
@@ -28,7 +37,7 @@ def geometry_dtype():
 @pytest.fixture
 def surfaces():
     return [factory.initialize_cylinder(r0=2, length=12, seed_size=1.5)
-            for factory in (BspSurface, CPGEOSurface)]
+            for factory in (BspSurface, AnalyticCPGEOSurface)]
 
 
 def patch_geometry(count=2):
@@ -304,3 +313,54 @@ def test_public_fairness_constructor_only_exposes_curvature():
     import inspect
     assert set(inspect.signature(Fairness).parameters) == {"max_curvature"}
     assert Fairness().max_curvature == FAIRNESS.CURVATURE_LIMIT
+
+
+def test_cpgeo_quadrature_area_and_pointwise_weights(monkeypatch):
+    import numpy as np
+
+    surface = CPGEOSurface.initialize_Sphere(r0=2, seed_size=0.7)
+    surface.pre_load()
+    penalty = Fairness()
+    points, du, second = surface.get_r(), surface.get_rdu(), surface.get_rdu2()
+    weights = surface.get_points_weight()
+    penalty.initialize([points], [du], [second], [weights], surfaces=[surface])
+    captured = []
+
+    def integrate(weight, rdu, rdu2):
+        captured.append(weight)
+        return weight.sum()
+
+    monkeypatch.setattr(penalty, "_cpgeo_penalty", integrate)
+    area = penalty([points], [du], [second])
+    assert len(captured[-1]) == 3 * len(surface.preload_data.faces)
+    assert (captured[-1] > 0).all()
+    reference, faces = surface.model.sample_reference_mesh(seed_size=0.15, smoothing_sweeps=1)
+    positions = surface.model.evaluate_reference(reference)
+    triangles = positions[faces]
+    sampled_area = .5 * np.linalg.norm(np.cross(
+        triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0],
+    ), axis=1).sum()
+    torch.testing.assert_close(area, area.new_tensor(sampled_area), rtol=.03, atol=0)
+    penalty.set_sample_weights([torch.full_like(weights, 2)])
+    torch.testing.assert_close(penalty([points], [du], [second]), 2 * area)
+
+
+def test_cpgeo_quadrature_retains_control_gradients():
+    surface = CPGEOSurface.initialize_cylinder(r0=2, length=8, seed_size=1)
+    surface.pre_load()
+    penalty = Fairness(max_curvature=.1)
+    points, du, second = surface.get_r(), surface.get_rdu(), surface.get_rdu2()
+    penalty.initialize(
+        [points], [du], [second], [surface.get_points_weight()], surfaces=[surface],
+    )
+    origin = surface.control_points.detach().clone()
+
+    def evaluate(scale):
+        surface.set_surface_parameters(origin * scale)
+        return penalty([points], [du], [second])
+
+    scale = torch.tensor(1., requires_grad=True)
+    gradient = torch.autograd.grad(evaluate(scale), scale)[0]
+    difference = (evaluate(scale.detach() + 1e-5) - evaluate(scale.detach() - 1e-5)) / 2e-5
+    torch.testing.assert_close(gradient, difference, rtol=1e-5, atol=1e-5)
+    assert gradient.abs() > 0

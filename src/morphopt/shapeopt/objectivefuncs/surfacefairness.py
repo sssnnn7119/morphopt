@@ -13,7 +13,7 @@ import torch
 
 from ...constants import CONSTANT
 from ...optcore.protocal import ProtocalSavable
-from ..surfaces.base_surface import BaseSurface
+from ..surfaces.base_surface import BaseSurface, ControlPointSurface
 from ..surfaces.bsp_surface import BspSurface
 from ..surfaces.cpgeo_surface import CPGEOSurface
 from .basefuncs import BaseConstraints
@@ -229,7 +229,12 @@ class Fairness(BaseConstraints, ProtocalSavable):
     def _visit_cpgeo(
         self, surface: CPGEOSurface, rdu: torch.Tensor, rdu2: torch.Tensor,
     ) -> PenaltyEvaluator:
-        """Select the curvature and conformal distortion evaluator for a CPGEO surface.
+        """Cache three interior quadrature points on each CPGEO sampling triangle.
+
+        Barycentric points are normalized onto the reference sphere. Their area weights
+        include both the spherical projection and the physical surface Jacobian, evaluated
+        at binding and held fixed throughout the subproblem. Live control tensors provide
+        first and second derivatives at these same points during every evaluation.
 
         Args:
             surface (CPGEOSurface): Surface interface to register, evaluate, or constrain.
@@ -239,10 +244,85 @@ class Fairness(BaseConstraints, ProtocalSavable):
                 (num_points, 3, 2, 2).
 
         Returns:
-            PenaltyEvaluator: Callable accepting sample weights, first derivatives, and second
-                derivatives for this CPGEO surface.
+            PenaltyEvaluator: Curvature and stretch integral using the cached interior samples.
         """
-        return self._cpgeo_penalty
+        triangles = surface.preload_data.faces
+        reference = surface.model.uv_to_reference(
+            surface.preload_data.uv.detach().cpu().numpy()
+        )[triangles.cpu().numpy()]
+        barycentric = np.array([
+            [2 / 3, 1 / 6, 1 / 6],
+            [1 / 6, 2 / 3, 1 / 6],
+            [1 / 6, 1 / 6, 2 / 3],
+        ])
+        projected = np.einsum("qv,tvi->tqi", barycentric, reference)
+        lengths = np.linalg.norm(projected, axis=2)
+        points = (projected / lengths[:, :, None]).reshape(-1, 3)
+        uv = surface.model.reference_to_uv(points)
+        preload = surface.get_preloaddata(
+            torch.as_tensor(uv, dtype=rdu.dtype, device=rdu.device),
+            torch.empty((0, 3), dtype=torch.long, device=rdu.device),
+        )
+
+        # Map the planar rule to the reference sphere, then to physical area.
+        # Each rule weight is 1/6 because the unit reference triangle has area 1/2.
+        a, b, c = reference.transpose(1, 0, 2)
+        determinant = np.abs(np.einsum("ij,ij->i", a, np.cross(b - a, c - a)))
+        reference_weights = (determinant[:, None] / (6 * lengths**3)).reshape(-1)
+        _, sphere_derivatives = surface.model.uv_to_reference(uv, derivative=1)
+        sphere_area = np.linalg.norm(
+            np.cross(sphere_derivatives[:, :, 0], sphere_derivatives[:, :, 1]), axis=1
+        )
+        derivatives = surface.get_rdu(preload)
+        physical_area = torch.linalg.cross(
+            derivatives[:, :, 0], derivatives[:, :, 1], dim=1
+        ).norm(dim=1)
+        quadrature_weights = physical_area * rdu.new_tensor(reference_weights / sphere_area)
+        index = self.surfaces.index(surface)
+        return partial(
+            self._cpgeo_quadrature_penalty,
+            surface=surface, preload=preload, triangles=triangles,
+            barycentric=rdu.new_tensor(barycentric),
+            area_weights=self.area_weights[index],
+            quadrature_weights=quadrature_weights.detach(),
+        )
+
+    def _cpgeo_quadrature_penalty(
+        self,
+        weight: torch.Tensor,
+        rdu: torch.Tensor,
+        rdu2: torch.Tensor,
+        *,
+        surface: CPGEOSurface,
+        preload: ControlPointSurface.PreLoadData,
+        triangles: torch.Tensor,
+        barycentric: torch.Tensor,
+        area_weights: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+    ) -> torch.Tensor:
+        """Evaluate three interior samples per triangle with frozen reference-area weights.
+
+        Args:
+            weight: Existing vertex area weights multiplied by the strategy's pointwise factors.
+            rdu: Shared surface derivatives. This evaluator uses its own quadrature stencil.
+            rdu2: Shared second derivatives, supplied by the visitor interface.
+            surface: Live CPGEO surface carrying differentiable control coordinates.
+            preload: Cached basis stencils at the interior quadrature points.
+            triangles: Connectivity of the original reference sampling mesh.
+            barycentric: Three barycentric quadrature positions.
+            area_weights: Original vertex area weights, frozen for this subproblem.
+            quadrature_weights: Physical area contributions at the interior points, frozen at binding.
+
+        Returns:
+            Integrated curvature and stretch penalties with the strategy's interpolated factors.
+        """
+        factors = weight / area_weights.clamp_min(torch.finfo(weight.dtype).tiny)
+        factors = (factors[triangles] @ barycentric.T).reshape(-1)
+        return self._cpgeo_penalty(
+            quadrature_weights * factors,
+            surface.get_rdu(preload),
+            surface.get_rdu2(preload),
+        )
 
     @staticmethod
     def _zero(weight: torch.Tensor, rdu: torch.Tensor, rdu2: torch.Tensor) -> torch.Tensor:

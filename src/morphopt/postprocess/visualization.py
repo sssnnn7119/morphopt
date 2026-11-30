@@ -154,6 +154,7 @@ def add_design_component(
                     name=key.replace("surface_", "surface-"),
                     color=geometry_color if surface_count else None,
                     smooth_shading=bool(surface_count),
+                    show_edges=bool(surface_count) and not (view and view.control_net),
                 )
         if view and view.control_net:
             _draw_control_net(
