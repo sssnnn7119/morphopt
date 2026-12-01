@@ -24,7 +24,7 @@ class SceneLayers(QWidget):
         super().__init__(parent)
         self._styles: dict[str, dict] = {}
         self._keys: tuple[str, ...] = ()
-        self._presets: dict[str, tuple[str, dict[str, dict]]] = {}
+        self._presets: dict[str, tuple[str, set[str]]] = {}
         self._preset_choices: dict[str, str] = {}
         self._preset_group: str | None = None
         layout = QVBoxLayout(self)
@@ -116,12 +116,13 @@ class SceneLayers(QWidget):
         """Return independent render descriptions for the currently listed layers."""
         return {key: deepcopy(self._styles[key]) for key in self._keys}
 
-    def set_presets(self, group: str, presets: dict[str, tuple[str, dict[str, dict]]]) -> None:
-        """Offer named layer configurations followed by an editable custom mode.
+    def set_presets(self, group: str, presets: dict[str, tuple[str, set[str]]]) -> None:
+        """Offer visibility presets followed by an editable custom mode.
 
         Args:
             group: Stable component identifier used to retain its selected preset.
-            presets: Preset keys mapped to display labels and complete layer settings.
+            presets: Preset keys mapped to display labels and checked layer identifiers.
+                Appearance settings remain unchanged when selecting a preset.
                 Empty presets hide the selector, as for finite-element result layers.
         """
         self._presets = presets
@@ -145,11 +146,11 @@ class SceneLayers(QWidget):
         key = self.preset.currentData()
         if key not in self._presets:
             return
-        _label, layers = self._presets[key]
+        _label, checked = self._presets[key]
         self.tree.blockSignals(True)
         try:
             for index, name in enumerate(self._keys):
-                self._styles[name].update(layers[name])
+                self._styles[name]['visible'] = name in checked
                 self.tree.topLevelItem(index).setCheckState(
                     0, Qt.CheckState.Checked if self._styles[name]['visible'] else Qt.CheckState.Unchecked,
                 )
@@ -203,7 +204,7 @@ class SceneLayers(QWidget):
         self.form.setRowVisible(self.point_size, representation == 'control-net')
         self.form.setRowVisible(self.lighting, representation == 'surface')
         self.form.setRowVisible(self.scalars, 'case' in style)
-        self.form.setRowVisible(self.edges, representation == 'surface')
+        self.form.setRowVisible(self.edges, representation == 'surface' and 'case' in style)
         for key, widget in (("opacity", self.opacity), ("line_width", self.line_width),
                             ("point_size", self.point_size), ("lighting", self.lighting),
                             ("scalars", self.scalars), ("edges", self.edges)):

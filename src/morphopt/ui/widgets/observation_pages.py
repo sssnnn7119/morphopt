@@ -504,27 +504,23 @@ class UpdatableStructurePage(QWidget):
                 net = f'net_{index}'
                 if net in self._component.files:
                     entries.append((prefix + '/' + net, tr('ui.scene_layers.control_net', index=index),
-                                    layer_style(net, 'control-net', color, visible=False)))
+                                    layer_style(net, 'control-net', geometry.control_net_color, visible=False)
+                                    | {'line_width': geometry.control_net_line_width}))
             for key in self._component.files:
                 if key.startswith('mesh_'):
                     entries.append((prefix + '/' + key, self._component.name,
                                     layer_style(key, 'surface', geometry.uninstanced_color)))
             if surfaces:
                 for view in design_view_options(self._component):
-                    layers = {name: dict(style, visible=False) for name, _label, style in entries}
+                    visible = set()
                     for index, key in enumerate(surfaces):
                         if view.surface_index is not None and view.surface_index != index:
                             continue
-                        surface = layers[prefix + '/' + key]
-                        surface.update(visible=True, color=colors[0] if colors else geometry.uninstanced_color,
-                                       edges=not view.control_net)
-                        if view.surface_index is not None:
-                            surface['opacity'] = 1.
+                        visible.add(prefix + '/' + key)
                         net = prefix + f'/net_{index}'
-                        if view.control_net and net in layers:
-                            layers[net].update(visible=True, color=geometry.control_net_color,
-                                               line_width=geometry.control_net_line_width)
-                    presets[view.key] = (design_view_title(view), layers)
+                        if view.control_net:
+                            visible.add(net)
+                    presets[view.key] = (design_view_title(view), visible)
         self.controls.set_layers(entries)
         self.controls.set_presets(prefix, presets)
 

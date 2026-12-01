@@ -1164,7 +1164,7 @@ class _Constants:
             CPGEO_CAP_HEIGHT_RATIO = 0.5
             CPGEO_INITIAL_REFINEMENT_ITERATIONS = 4
             # Balance surface fit and control displacement during reconstruction.
-            CPGEO_RECONSTRUCTION_MATCHING_ALPHA = 1.0
+            CPGEO_RECONSTRUCTION_MATCHING_ALPHA = 0.1
             CPGEO_OUTPUT_REFINEMENT_ITERATIONS = 2
             CPGEO_KNOT_INFLUENCE_COUNT = 20
             CPGEO_AREA_IMBALANCE_THRESHOLD = 5.0

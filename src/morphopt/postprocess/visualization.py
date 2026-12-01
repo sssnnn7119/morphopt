@@ -228,7 +228,6 @@ def add_scene_layer(plotter: BasePlotter, mesh: pv.DataSet, layer: dict[str, Any
         style='wireframe' if representation == 'wireframe' else 'surface',
         smooth_shading=representation == 'surface',
         lighting=layer['lighting'] and representation == 'surface',
-        show_edges=layer['edges'],
         line_width=layer['line_width'], point_size=layer['point_size'],
     )
     if representation == 'control-net':

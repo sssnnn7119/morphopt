@@ -253,6 +253,7 @@ def test_boundary_layers_draw_independent_surface_mesh_and_controls(saved_bounda
                              boundary_shell_opacity=.3, layers=layers)
         assert set(plotter.actors) == {"outer", "mesh", "controls", "controls:points"}
         assert plotter.actors["outer"].prop.opacity == pytest.approx(.3)
+        assert not plotter.actors["outer"].prop.show_edges
         assert plotter.actors["mesh"].prop.style == "Wireframe"
         assert plotter.actors["controls:points"].mapper.dataset.n_points > 0
     finally:
@@ -301,7 +302,7 @@ def test_boundary_presets_update_layers_and_manual_edits_select_custom(saved_bou
         combo.setCurrentIndex(combo.findData('surface:1'))
         visible = [style for style in controls.styles.values() if style['visible']]
         assert len(visible) == 1 and visible[0]['mesh_key'] == 'surface_1'
-        assert visible[0]['opacity'] == 1. and visible[0]['edges']
+        assert visible[0]['opacity'] == 1. and not visible[0]['edges']
         assert controls.tree.currentItem() is controls.tree.topLevelItem(3)
         controls.opacity.setValue(.6)
         assert combo.currentData() == 'custom'
@@ -318,6 +319,19 @@ def test_boundary_presets_update_layers_and_manual_edits_select_custom(saved_bou
         assert combo.currentData() == 'custom'
         assert controls.styles['Part/boundary/net_0']['color'] == '#ff0000'
         combo.setCurrentIndex(combo.findData('all'))
+        assert controls.styles['Part/boundary/surface_1']['opacity'] == .6
+        combo.setCurrentIndex(combo.findData('surface:0:control-net'))
+        assert controls.styles['Part/boundary/net_0']['color'] == '#ff0000'
+        combo.setCurrentIndex(combo.findData('surface:0'))
+        assert {key for key, style in controls.styles.items() if style['visible']} == {
+            'Part/boundary/surface_0',
+        }
+        plotter = page.viewport.plotter
+        add_design_component(plotter, saved_boundary, geometry_color='white', ambient=.2,
+                             diffuse=.8, specular=.1, specular_power=20.,
+                             boundary_shell_opacity=.3, layers=controls.styles)
+        assert set(plotter.actors) == {'Part/boundary/surface_0'}
+        assert not plotter.actors['Part/boundary/surface_0'].prop.show_edges
         controls.tree.topLevelItem(1).setCheckState(0, Qt.CheckState.Checked)
         assert combo.currentData() == 'custom'
         page.apply_language()
