@@ -33,7 +33,6 @@ class _CPGEOSymmetryConstraint(BaseSurfaceConstraints["CPGEOSurface"]):
         if not isinstance(surface, CPGEOSurface):
             raise TypeError("CPGEO symmetry constraints require a CPGEO surface.")
 
-    replicate_primary: bool
 
     def __init__(self) -> None:
         self._additional_symmetries: list[_CPGEOSymmetryConstraint] = []
@@ -63,7 +62,6 @@ class _CPGEOSymmetryConstraint(BaseSurfaceConstraints["CPGEOSurface"]):
             apply=True,
             seed_size=surface.init_size,
             fixed_control_indices=None if fixed is None else fixed.cpu().numpy(),
-            replicate_primary=all(generator.replicate_primary for generator in generators),
         )
         surface.control_points = plan.control_points
         if fixed is not None:
@@ -90,16 +88,14 @@ class _CPGEOSymmetryConstraint(BaseSurfaceConstraints["CPGEOSurface"]):
 class CPGEOMirrorConstraint(_CPGEOSymmetryConstraint):
     """Mirror a CPGEO control mesh across a coordinate plane."""
 
-    def __init__(self, plane: str = "yz", offset: float = 0.0, *, replicate_primary: bool = True) -> None:
+    def __init__(self, plane: str = "yz", offset: float = 0.0) -> None:
         """Initialize CPGEOMirrorConstraint and its configuration state.
 
         Args:
             plane (str): Coordinate plane used for mirror symmetry. The positive side is retained.
-            replicate_primary: Copy fixed controls from the primary half to the other half.
             offset (float): Signed plane or surface offset in model length units.
         """
         super().__init__()
-        self.replicate_primary = replicate_primary
         self.plane = plane.lower()
         if self.plane not in {"xy", "xz", "yz"}:
             raise ValueError("plane must be one of 'xy', 'xz' or 'yz'.")
@@ -118,8 +114,6 @@ class CPGEORotationalSymmetryConstraint(_CPGEOSymmetryConstraint):
         axis: str | Sequence[float] = "z",
         order: int = 2,
         center: Sequence[float] = (0.0, 0.0, 0.0),
-        *,
-        replicate_primary: bool = True,
     ) -> None:
         """Initialize CPGEORotationalSymmetryConstraint and its configuration state.
 
@@ -129,10 +123,8 @@ class CPGEORotationalSymmetryConstraint(_CPGEOSymmetryConstraint):
             order (int): Rotational repetition count, or interpolation order for the selected
                 operation.
             center (Sequence[float]): Cartesian center of the rotation or geometric construction.
-            replicate_primary: Copy fixed controls from the primary angular sector to every period.
         """
         super().__init__()
-        self.replicate_primary = replicate_primary
         if isinstance(axis, str):
             axes = {
                 "x": (1.0, 0.0, 0.0),

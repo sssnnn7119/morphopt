@@ -1,5 +1,4 @@
 {
-  "ui.schema.fields.replicate_primary": "从主区域复制固定控制点",
   "ui.common.close": "关闭",
   "ui.element_choices.no_blocks": "所选部件尚无可用单元块，请先完成几何定义或网格导入",
   "ui.element_choices.select_part": "请先选择材料所属部件",

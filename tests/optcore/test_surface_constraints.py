@@ -111,16 +111,20 @@ def test_cpgeo_cylinder_locks_planar_disks_before_first_reconstruction():
     assert np.isin(anchors[:, 2], [0, length]).all()
 
     # The end disks retain their fixed controls away from the cutting plane.
-    anchors = anchors[np.abs(anchors[:, 1]) > spacing * 1e-8]
-    surface.add_constraint(surface.mirror("xz", replicate_primary=False))
+    primary = anchors[anchors[:, 1] > spacing * 1e-8]
+    anchors = np.vstack([primary, primary * [1., -1., 1.]])
+    surface.add_constraint(surface.mirror("xz"))
     surface.initialize()
     surface.reinitialize_constraints()
     for _ in range(2):
         surface._reinitialize()
         surface.reinitialize_constraints()
         surface.apply_constraints()
-        np.testing.assert_array_equal(surface.control_points[surface._fixed_indices], anchors)
-        assert len(surface._fixed_indices.unique()) == len(anchors)
+        from scipy.spatial import cKDTree
+        fixed = surface.control_points[surface._fixed_indices].detach().cpu().numpy()
+        distances, indices = cKDTree(fixed).query(anchors)
+        assert distances.max() < 1e-10
+        assert len(np.unique(indices)) == len(fixed) == len(anchors)
         faces = surface.model.triangles
         for z in (0, length):
             disk = np.isclose(surface.model.control_points[:, 2], z, rtol=0, atol=1e-10)
@@ -144,19 +148,19 @@ def test_bending_actuator_keeps_mirrored_end_disks_during_reconstruction():
     surface.initialize()
     surface.reinitialize_constraints()
 
-    def fixed_triangles():
-        # Compare connectivity in anchor order; the backend renumbers the controls.
-        indices = surface._fixed_indices.numpy()
-        to_anchor = np.full(len(surface.control_points), -1)
-        to_anchor[indices] = np.arange(len(indices))
-        triangles = to_anchor[surface.model.triangles]
-        return set(map(tuple, np.sort(triangles[(triangles >= 0).all(axis=1)], axis=1)))
+    def check_mirrored_disks():
+        points = surface.model.control_points
+        cap_faces = surface.model.triangles[np.isin(surface.model.triangles, surface._fixed_indices.numpy()).all(axis=1)]
+        upper = points[cap_faces[(points[cap_faces, 1] > 0).all(axis=1)]]
+        lower = points[cap_faces[(points[cap_faces, 1] < 0).all(axis=1)]]
+        def face_set(triangles):
+            return {tuple(sorted(map(tuple, triangle))) for triangle in np.round(triangles, 10)}
+        assert len(upper) and face_set(upper * [1., -1., 1.]) == face_set(lower)
 
-    disks = fixed_triangles()
-    assert disks
+    check_mirrored_disks()
     surface.reinitialize(0)
-    assert fixed_triangles() == disks
     surface.reinitialize_constraints()
+    check_mirrored_disks()
     points = surface.model.control_points
     cap = np.isclose(points[:, 2], 0) | np.isclose(points[:, 2], 80)
     np.testing.assert_array_equal(np.sort(surface._fixed_indices.numpy()), np.flatnonzero(cap))
@@ -234,7 +238,7 @@ def test_cpgeo_mirror_removes_cap_centers_without_reversing_winding(reverse):
         return np.einsum("ij,ij->", a, np.cross(b, c)) / 6
 
     before = signed_volume()
-    mirror = surface.mirror("xz", replicate_primary=False)
+    mirror = surface.mirror("xz")
     surface.add_constraint(mirror)
     surface.reinitialize_constraints()
 
