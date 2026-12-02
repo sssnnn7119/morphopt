@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
 
 from ...constants import CONSTANT
 from ...postprocess.visualization import (
-    add_deformation_mesh,
     add_design_component,
     design_view_options,
 )
@@ -42,6 +41,7 @@ from ..presentation.labels import design_view_title
 from ..theme import theme_manager
 from ..theme.fonts import chart_font, font_manager
 from .viewport import PlotViewport
+from .scene_layers import SceneLayers, layer_style
 
 
 class LogsPage(QWidget):
@@ -440,7 +440,7 @@ class HistorySceneCache:
 
 
 class UpdatableStructurePage(QWidget):
-    """Render one updateable component and one of its available views."""
+    """Render a component with independently selected surface and control-mesh layers."""
 
     def __init__(self, parent=None, *, cache: HistorySceneCache | None = None):
         """Initialize UpdatableStructurePage and its configuration state.
@@ -453,20 +453,14 @@ class UpdatableStructurePage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*theme_manager.palette.layout.zero_margins)
 
-        controls = QHBoxLayout()
-        self.view_label = QLabel(tr("ui.widgets.observation_pages.display_view"))
-        controls.addWidget(self.view_label)
-        self.view_selector = QComboBox()
-        self.view_selector.currentIndexChanged.connect(self._view_changed)
-        controls.addWidget(self.view_selector, 1)
-        layout.addLayout(controls)
+        self.controls = SceneLayers()
+        self.controls.changed.connect(self._render_selected)
 
         self.viewport = PlotViewport(self)
         layout.addWidget(self.viewport)
         self._results: ResultSession | None = None
         self._iteration = 0
         self._component = None
-        self._views = ()
         self._scenes = cache if cache is not None else HistorySceneCache()
         self._theme_pending = False
 
@@ -484,56 +478,62 @@ class UpdatableStructurePage(QWidget):
             components = results.fea_components()
             component = components[0][1] if components else None
         self._component = component
-        self._sync_view_selector()
-        self._render_selected()
-
-    def _view_changed(self, _index: int) -> None:
+        self._sync_layers()
         self._render_selected()
 
     @property
     def component(self):
-        """Return the component currently shown in the viewport."""
         return self._component
 
-    @property
-    def current_view(self):
-        """Return the selected design view descriptor, if any."""
-        return self._selected_view()
-
-    def _sync_view_selector(self) -> None:
-        current = self.view_selector.currentData()
-        self._views = design_view_options(self._component)
-        self.view_selector.blockSignals(True)
-        try:
-            self.view_selector.clear()
-            for view in self._views:
-                self.view_selector.addItem(design_view_title(view), view.key)
-            if not self._views:
-                self.view_selector.addItem(
-                    tr("ui.widgets.observation_pages.no_updateable_components"), None
-                )
-                self.view_selector.setEnabled(False)
-            else:
-                self.view_selector.setEnabled(True)
-                index = self.view_selector.findData(current)
-                self.view_selector.setCurrentIndex(max(index, 0))
-        finally:
-            self.view_selector.blockSignals(False)
-
-    def _selected_view(self):
-        key = self.view_selector.currentData()
-        return next((view for view in self._views if view.key == key), None)
+    def _sync_layers(self) -> None:
+        entries = []
+        presets = {}
+        prefix = ''
+        if self._component is not None:
+            geometry = theme_manager.palette.viewer.geometry
+            colors = geometry.instance_colors
+            prefix = f'{self._component.category}/{self._component.name}'
+            surfaces = [key for key in self._component.files if key.startswith('surface_')]
+            for index, key in enumerate(surfaces):
+                color = colors[index % len(colors)] if colors else geometry.uninstanced_color
+                opacity = geometry.boundary_shell_opacity if index == 0 and len(surfaces) > 1 else 1.
+                label = tr('ui.scene_layers.surface', index=index)
+                entries.append((prefix + '/' + key, label, layer_style(key, 'surface', color, opacity=opacity)))
+                entries.append((prefix + '/' + key + '/mesh', tr('ui.scene_layers.surface_mesh', index=index),
+                                layer_style(key, 'wireframe', theme_manager.palette.text, visible=False)))
+                net = f'net_{index}'
+                if net in self._component.files:
+                    entries.append((prefix + '/' + net, tr('ui.scene_layers.control_net', index=index),
+                                    layer_style(net, 'control-net', geometry.control_net_color, visible=False)
+                                    | {'line_width': geometry.control_net_line_width}))
+            for key in self._component.files:
+                if key.startswith('mesh_'):
+                    entries.append((prefix + '/' + key, self._component.name,
+                                    layer_style(key, 'surface', geometry.uninstanced_color)))
+            if surfaces:
+                for view in design_view_options(self._component):
+                    visible = set()
+                    for index, key in enumerate(surfaces):
+                        if view.surface_index is not None and view.surface_index != index:
+                            continue
+                        visible.add(prefix + '/' + key)
+                        net = prefix + f'/net_{index}'
+                        if view.control_net:
+                            visible.add(net)
+                    presets[view.key] = (design_view_title(view), visible)
+        self.controls.set_layers(entries)
+        self.controls.set_presets(prefix, presets)
 
     def _render_selected(self) -> None:
         if self._results is None or self._results.folder is None:
             return
         selected = self._component
-        view = self._selected_view()
+        layers = self.controls.styles
         marker = (
             self._results.folder,
             self._iteration,
             (selected.category, selected.name) if selected is not None else None,
-            view.key if view is not None else None,
+            tuple((key, tuple(style.values())) for key, style in layers.items()),
         )
         results = self._results
         iteration = self._iteration
@@ -558,7 +558,7 @@ class UpdatableStructurePage(QWidget):
                 specular=style.render.mesh_specular,
                 specular_power=style.render.mesh_specular_power,
                 boundary_shell_opacity=style.geometry.boundary_shell_opacity,
-                view=view,
+                layers=layers,
             )
 
             return True
@@ -569,26 +569,16 @@ class UpdatableStructurePage(QWidget):
         """Empty the viewport and forget the previous render marker."""
         self._results = None
         self._component = None
-        self._views = ()
         self._scenes.clear(self.viewport)
-        self.view_selector.blockSignals(True)
-        try:
-            self.view_selector.clear()
-            self.view_selector.addItem(
-                tr("ui.widgets.observation_pages.no_updatable_components"), None
-            )
-            self.view_selector.setEnabled(False)
-        finally:
-            self.view_selector.blockSignals(False)
         try:
             self.viewport.rebuild(lambda _plotter: None)
         except Exception as exc:  # pragma: no cover - best-effort rendering
             print(tr("ui.messages.structure_preview_clear_failed", error=exc))
 
     def apply_language(self) -> None:
-        """Refresh the view selector without rebuilding the scene."""
-        self.view_label.setText(tr("ui.widgets.observation_pages.display_view"))
-        self._sync_view_selector()
+        """Refresh layer labels while retaining the selected appearance."""
+        self.controls.apply_language()
+        self._sync_layers()
 
     def apply_theme(self) -> None:
         """Apply the active theme to this view and its visualization resources."""
@@ -609,57 +599,3 @@ class UpdatableStructurePage(QWidget):
         if self._theme_pending:
             self._theme_pending = False
             self._render_selected()
-
-
-class DeformationCasePage(QWidget):
-    """One persistent viewport shared by all load cases and result tasks."""
-
-    def __init__(self, parent=None, *, cache: HistorySceneCache | None = None):
-        """Initialize DeformationCasePage and its configuration state.
-
-        Args:
-            parent: Parent Qt widget; None creates a top-level widget.
-            cache: Scene cache shared by the optimization history pages.
-        """
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(*theme_manager.palette.layout.zero_margins)
-        self.viewport = PlotViewport(self)
-        layout.addWidget(self.viewport)
-        self._scenes = cache if cache is not None else HistorySceneCache()
-
-    def build(self, results: ResultSession, iteration: int, case_name: str) -> None:
-        """Build the DeformationCasePage state.
-
-        Args:
-            results (ResultSession): Results retained in their registered load-case or export order.
-            iteration (int): Iteration index associated with the saved or current model state.
-            case_name (str): Registered string load-case name.
-        """
-        marker = (results.folder, iteration, case_name)
-
-        def build_scene(plotter) -> bool:
-            mesh = results.deformation_mesh(case_name, iteration)
-            if mesh is None:
-                return False
-            add_deformation_mesh(
-                plotter, mesh, theme_manager.palette.deformation_mesh_color
-            )
-            return True
-
-        self._scenes.show(self.viewport, marker, build_scene)
-
-    def clear_view(self) -> None:
-        """Drop old task data without destroying the native rendering window."""
-        self._scenes.clear(self.viewport)
-        self.viewport.rebuild(lambda _plotter: None)
-
-    def apply_theme(self) -> None:
-        """Apply the active theme to this view and its visualization resources."""
-        self.viewport.apply_theme()
-        self._scenes.clear(self.viewport)
-        actor = self.viewport.plotter.actors.get("deformation-mesh")
-        if actor is not None:
-            actor.prop.color = theme_manager.palette.deformation_mesh_color
-            if self.viewport.isVisible():
-                self.viewport.plotter.render()

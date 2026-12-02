@@ -5,6 +5,7 @@ import multiprocessing
 import sys
 import time
 from pathlib import Path
+from PySide6.QtCore import Qt
 
 from morphopt.ui.application import ProblemLibrary
 
@@ -96,9 +97,11 @@ def capture_result(window, folder, save, settle):
     shot("initial-design", "First archived design")
     panel.select_iteration(count)
     shot("saved-design", "Last archived design")
-    selector = panel._updatable_structure_page.view_selector
-    index = next(i for i in range(selector.count()) if "control" in str(selector.itemData(i)))
-    selector.setCurrentIndex(index)
+    tree = panel._updatable_structure_page.controls.tree
+    for row in range(tree.topLevelItemCount()):
+        item = tree.topLevelItem(row)
+        if str(item.data(0, Qt.ItemDataRole.UserRole)).endswith('/net_0'):
+            item.setCheckState(0, Qt.CheckState.Checked)
     shot("surface-control-net", "Surface and control net")
     dialog = panel.history_export_dialog()
     dialog.show()
@@ -139,18 +142,22 @@ def capture_result(window, folder, save, settle):
         combo.setCurrentIndex(index)
 
     fe_shot("displacement", "Displacement magnitude on the deformed model")
-    menu(fe.iterations, "design-iteration-menu")
+    panel.select_iteration(1)
+    fe_shot("design-iteration-menu", "Shared iteration selection in the left column")
+    panel.select_iteration(count)
     menu(fe.display_field, "field-menu")
     fe.deformed.setChecked(False)
     fe_shot("undeformed-configuration", "Displacement on the undeformed model")
     fe.deformed.setChecked(True)
     choose(fe.display_field, "S_Mises")
     fe_shot("mises-stress", "Mises stress")
+    fe.analysis_tabs.setCurrentIndex(1)
     menu(fe.export_location, "export-location-menu")
     for location, name in [("elements", "gauss-point-export"), ("reference_points", "reference-point-export")]:
         choose(fe.export_location, location)
         fe_shot(name, "Export " + location)
 
+    fe.analysis_tabs.setCurrentIndex(0)
     pressure_row = next(i for i in range(fe.loads.rowCount()) if fe.loads.item(i, 0).text() == "pressure_1")
     field = fe.loads.cellWidget(pressure_row, 3)
     field.edits[0].setText("0.04")
@@ -163,7 +170,7 @@ def capture_result(window, folder, save, settle):
         raise RuntimeError("Finite-element recomputation failed: " + fe.output.toPlainText())
     fe.display_field.setCurrentIndex(0)
     fe_shot("recomputed-displacement", "Displacement after recomputing pressure 0.04")
-    menu(fe.cases, "analysis-result-menu")
+    fe_shot("analysis-result-menu", "Original cases and reanalysis results in the layer list")
     return count
 
 

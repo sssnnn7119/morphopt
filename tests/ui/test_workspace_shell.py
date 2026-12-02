@@ -186,12 +186,12 @@ def test_history_controls_belong_only_to_visualization_pages(monkeypatch):
     try:
         window._ensure_observer()
         panel = window._observer.panel
-        assert panel.history_controls.parentWidget() is panel.stack.parentWidget()
-        assert panel.history_controls.isHidden()
+        assert panel.history_controls.parentWidget() is panel.history_box
+        assert panel.history_box.isHidden()
         from morphopt.postprocess.snapshots import SavedComponent
 
         component = SavedComponent("Part", "part1", "BoundaryPart", {})
-        for data in (("component", "Part", component), ("case", "load_case_1")):
+        for data in (("component", "Part", component), ("cases", None)):
             panel.options.addItem(data[0])
             panel.options.item(panel.options.count() - 1).setData(
                 Qt.ItemDataRole.UserRole, data,
@@ -201,17 +201,18 @@ def test_history_controls_belong_only_to_visualization_pages(monkeypatch):
         for row, page, visible in (
             (2, panel._updatable_structure_page, True),
             (0, panel._metrics_page, False),
-            (3, panel._deformation_page, True),
+            (3, panel.finite_element.view, True),
             (1, panel._logs_page, False),
             (2, panel._updatable_structure_page, True),
         ):
             panel.options.setCurrentRow(row)
             assert panel.stack.currentWidget() is page
-            assert panel.history_controls.isHidden() is not visible
+            assert panel.history_box.isHidden() is not visible
+            assert panel.middle.isHidden() is not visible
             assert panel.slider.value() == 2
             assert not panel.chk_follow.isChecked()
         panel.reset()
-        assert panel.history_controls.isHidden()
+        assert panel.history_box.isHidden()
     finally:
         window.deleteLater()
         app.processEvents()
@@ -228,6 +229,8 @@ def test_history_export_button_opens_one_dialog(monkeypatch):
         window._ensure_observer()
         panel = window._observer.panel
         panel.apply_language()
+        assert panel.btn_export_history.parentWidget() is panel.history_box
+        assert panel.history_box.layout().itemAt(panel.history_box.layout().count() - 1).widget() is panel.btn_export_history
         assert not panel.btn_export_history.isEnabled()
         panel.btn_export_history.setEnabled(True)
         panel.btn_export_history.click()
@@ -338,7 +341,7 @@ def test_result_menu_shares_folder_and_iteration_with_fea_without_launching(monk
     assert window._result_selection == ResultSelection(folder, 2)
     assert observer.btn_start.isEnabled()
     assert not observer.is_running()
-    assert window.analysis_navigation.isTabEnabled(1)
+    assert not hasattr(window, 'analysis_navigation')
     assert window.result_context.folder == folder
     assert window.result_context.toolTip() == folder
     assert not hasattr(window, 'result_path')
@@ -365,25 +368,27 @@ def test_result_menu_shares_folder_and_iteration_with_fea_without_launching(monk
     finally:
         clipboard.setText(previous_clipboard)
 
-    window._ensure_finite_element()
+    window._ensure_observer()
     page = window._finite_element
     imports = []
     monkeypatch.setattr(page, 'synchronize_result', lambda *selection: imports.append(selection))
-    window.analysis_navigation.setCurrentIndex(1)
+    window._show_analysis(finite_element=True)
     assert imports[-1] == (folder, 2)
-    assert window.stack.currentWidget() is page
-    assert not observer.panel.chk_follow.isChecked()
+    assert window.stack.currentWidget() is observer
+    assert observer.panel.stack.currentWidget() is page.view
+    assert observer.panel.chk_follow.isChecked()
     page.selectionChanged.emit(folder, 1)
     assert observer.panel.slider.value() == 1
     assert window._result_selection == ResultSelection(folder, 1)
-    window.analysis_navigation.setCurrentIndex(0)
+    observer.panel.options.setCurrentRow(0)
     observer.panel.slider.setValue(2)
     assert window._result_selection == ResultSelection(folder, 2)
-    window.analysis_navigation.setCurrentIndex(1)
+    observer.panel.show_cases()
     assert imports[-1] == (folder, 2)
     window.show_definition()
     window.navigation.setCurrentIndex(1)
-    assert window.stack.currentWidget() is page
+    assert window.stack.currentWidget() is observer
+    assert observer.panel.stack.currentWidget() is page.view
     assert window._finite_element is page
     assert window.result_context.toolTip() == folder
     page.close_cleanup()
@@ -652,7 +657,7 @@ def test_fea_page_constructs_and_can_be_left_during_worker_start(monkeypatch):
     window = shell(monkeypatch)
     window._ensure_observer()
     window._show_analysis()
-    window._ensure_finite_element()
+    window._ensure_observer()
     page = window._finite_element
     assert page.loads.columnCount() == 4
     assert all(not page.loads.horizontalHeaderItem(column).text().startswith('ui.') for column in range(4))

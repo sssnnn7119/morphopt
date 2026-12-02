@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMessageBox,
     QPlainTextEdit,
+    QScrollArea,
+    QGroupBox,
     QPushButton,
     QSlider,
     QSplitter,
@@ -41,13 +43,13 @@ from .presentation.labels import component_selection_title
 from .theme import theme_manager
 from .widgets.labels import ElidedLabel
 from .widgets.observation_pages import (
-    DeformationCasePage,
     HistorySceneCache,
     LogsPage,
     MetricsPage,
     UpdatableStructurePage,
 )
 from .widgets.run_dialogs import ContinueDialog
+from .widgets.finite_element import FiniteElementPage
 
 # ---------------------------------------------------------------------------
 # observer content (slider + left options + stacked pages)
@@ -67,7 +69,6 @@ class ObserverPanel(QWidget):
         """
         super().__init__(parent)
         self._results = ResultSession()
-        self._case_names: list[str] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(*theme_manager.palette.layout.zero_margins)
@@ -99,13 +100,16 @@ class ObserverPanel(QWidget):
         top.addWidget(self.btn_prev)
         top.addWidget(self.slider, 1)
         top.addWidget(self.btn_next)
-        top.addWidget(self.iter_label)
-        top.addWidget(self.chk_follow)
-        self.history_controls.hide()
+        history_box = self.history_box = QGroupBox(tr('ui.scene_layers.iteration'))
+        history_layout = QVBoxLayout(history_box)
+        history_layout.addWidget(self.history_controls)
+        history_layout.addWidget(self.iter_label)
+        history_layout.addWidget(self.chk_follow)
+        history_box.hide()
 
         split = QSplitter(Qt.Orientation.Horizontal)
         self.options = QListWidget()
-        self.options.setFixedWidth(
+        self.options.setMinimumWidth(
             theme_manager.palette.layout.observer.option_panel_width
         )
         self.options.currentRowChanged.connect(self._on_option)
@@ -116,34 +120,51 @@ class ObserverPanel(QWidget):
         self.btn_export_history = QPushButton(tr("ui.observe_panel.export_history"))
         self.btn_export_history.clicked.connect(self._open_history_export)
         self.btn_export_history.setEnabled(False)
-        sidebar_layout.addWidget(self.btn_export_history)
+        sidebar_layout.addWidget(history_box)
+        history_layout.addWidget(self.btn_export_history)
         split.addWidget(sidebar)
+        self.controls_stack = QStackedWidget()
+        middle = QWidget()
+        middle_layout = QVBoxLayout(middle)
+        middle_layout.setContentsMargins(*theme_manager.palette.layout.zero_margins)
+        middle_layout.addWidget(self.controls_stack, 1)
+        split.addWidget(middle)
+        self.middle = middle
 
         self.stack = QStackedWidget()
         self._metrics_page = MetricsPage()
         self._logs_page = LogsPage()
         scene_cache = HistorySceneCache()
         self._updatable_structure_page = UpdatableStructurePage(cache=scene_cache)
-        self._deformation_page = DeformationCasePage(cache=scene_cache)
+        self.finite_element = FiniteElementPage(self)
+        self.finite_element.hide()
+        self.finite_element.iteration_title.hide()
+        self.finite_element.iterations.hide()
+        self.finite_element.busyChanged.connect(self.lock_selection)
+        design_controls = QScrollArea()
+        design_controls.setWidgetResizable(True)
+        design_controls.setWidget(self._updatable_structure_page.controls)
+        self.controls_stack.addWidget(design_controls)
+        self.controls_stack.addWidget(self.finite_element.controls_scroll)
         self._last_3d_page: str | None = None
         self.stack.addWidget(self._metrics_page)
         self.stack.addWidget(self._logs_page)
         self.stack.addWidget(self._updatable_structure_page)
-        self.stack.addWidget(self._deformation_page)
+        self.stack.addWidget(self.finite_element.view)
         self.stack.currentChanged.connect(
-            lambda _index: self.history_controls.setVisible(
+            lambda _index: self.history_box.setVisible(
                 self.stack.currentWidget()
-                in (self._updatable_structure_page, self._deformation_page)
+                in (self._updatable_structure_page, self.finite_element.view)
             )
         )
         content = QWidget()
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(*theme_manager.palette.layout.zero_margins)
-        content_layout.addWidget(self.history_controls)
         content_layout.addWidget(self.stack, 1)
         split.addWidget(content)
         split.setStretchFactor(0, 0)
-        split.setStretchFactor(1, 1)
+        split.setStretchFactor(1, 0)
+        split.setStretchFactor(2, 1)
         split.setSizes(list(theme_manager.palette.layout.observer.option_split_sizes))
         outer.addWidget(split, 1)
         self._sync_design_options()
@@ -195,7 +216,7 @@ class ObserverPanel(QWidget):
         """
         if iteration < self.iteration:
             self._updatable_structure_page.clear_view()
-            self._deformation_page.clear_view()
+            self.finite_element.viewport.rebuild(lambda _plotter: None)
             self._results.reset()
         try:
             history = self._results.load_iteration(folder, iteration)
@@ -252,12 +273,10 @@ class ObserverPanel(QWidget):
         data = self.options.currentItem().data(Qt.ItemDataRole.UserRole)
         target = {}
         if data[0] == "component":
-            view = self._updatable_structure_page.current_view
-            target = {"category": data[1], "name": data[2].name}
-            if view is not None:
-                target["view"] = view.key
-        elif data[0] == "case":
-            target = {"case": data[1]}
+            target = {"category": data[1], "name": data[2].name, "view": "layers"}
+        elif data[0] == "cases":
+            entry = self.finite_element.current_result
+            target = {"case": entry.source.case, "layers": True} if entry else {}
         return HistoryExportDialog(
             self._results,
             self.slider.value(),
@@ -276,7 +295,7 @@ class ObserverPanel(QWidget):
                 viewport size, and visual palette.
         """
         page = (
-            self._deformation_page
+            self.finite_element
             if self._last_3d_page == "deformation"
             else self._updatable_structure_page
         )
@@ -300,7 +319,17 @@ class ObserverPanel(QWidget):
             "light_intensity": settings.light_intensity,
             "smooth_shading": settings.smooth_shading,
             "boundary_shell_opacity": geometry.boundary_shell_opacity,
+            "result_colormap": viewer.render.result_colormap,
+            "text_color": palette.text,
+            "nan_color": palette.neutral,
+            "minimum_scalar_span": viewer.render.minimum_scalar_span,
         }
+        if self._last_3d_page == 'design':
+            style['design_layers'] = self._updatable_structure_page.controls.styles
+        elif self._last_3d_page == 'deformation':
+            style['case_layers'] = self.finite_element.layers.styles
+            style['result_field'] = self.finite_element.display_field.currentData()
+            style['deformed'] = self.finite_element.deformed.isChecked()
         if not self._last_3d_page:
             return {}, (640, 480), style
         plotter = viewport.plotter
@@ -317,7 +346,6 @@ class ObserverPanel(QWidget):
         self.btn_export_history.setEnabled(False)
         self._last_3d_page = None
         # Keep native GL windows alive across tasks; only their scenes change.
-        self._case_names.clear()
         self._sync_design_options()
         self.options.setCurrentRow(0)
         self.stack.setCurrentWidget(self._metrics_page)
@@ -329,11 +357,13 @@ class ObserverPanel(QWidget):
         self._metrics_page.clear()
         self._logs_page.clear()
         self._updatable_structure_page.clear_view()
-        self._deformation_page.clear_view()
+        self._updatable_structure_page.controls.reset()
+        self.finite_element.clear_result()
 
     # ------------------------------------------------------------ language
     def apply_language(self) -> None:
         """Re-apply the current language to the panel's static texts."""
+        self.history_box.setTitle(tr("ui.scene_layers.iteration"))
         self.chk_follow.setText(tr("ui.observe_panel.follow_latest"))
         self.btn_export_history.setText(tr("ui.observe_panel.export_history"))
         self.btn_export_history.setToolTip(tr("ui.observe_panel.export_history_hint"))
@@ -341,13 +371,14 @@ class ObserverPanel(QWidget):
         self._metrics_page.apply_language()
         self._logs_page.apply_language()
         self._updatable_structure_page.apply_language()
+        self.finite_element.apply_language()
         self._refresh_current_option()
 
     def apply_theme(self) -> None:
         """Refresh chart and viewport palettes while retaining loaded results."""
         self._metrics_page.apply_theme()
         self._updatable_structure_page.apply_theme()
-        self._deformation_page.apply_theme()
+        self.finite_element.apply_theme()
 
     # -------------------------------------------------------------- options
     def _on_option(self, row: int) -> None:
@@ -360,11 +391,14 @@ class ObserverPanel(QWidget):
             self.stack.setCurrentWidget(self._logs_page)
             self.refresh_logs()
         elif data[0] == "component":
+            self.controls_stack.setCurrentIndex(0)
             self.stack.setCurrentWidget(self._updatable_structure_page)
             self._refresh_updatable_structure(data[2])
-        elif data[0] == "case":
-            self.stack.setCurrentWidget(self._deformation_page)
-            self._refresh_case(data[1])
+        elif data[0] == "cases":
+            self.controls_stack.setCurrentIndex(1)
+            self.stack.setCurrentWidget(self.finite_element.view)
+            self._refresh_cases()
+        self.middle.setVisible(data and data[0] in ('component', 'cases'))
 
     def showEvent(self, event) -> None:
         """Refresh deferred content when the widget becomes visible.
@@ -387,10 +421,18 @@ class ObserverPanel(QWidget):
                 self._results, self.slider.value(), component
             )
 
-    def _refresh_case(self, case: str) -> None:
-        if self.isVisible() and self.path_result and case in self._case_names:
-            self._last_3d_page = "deformation"
-            self._deformation_page.build(self._results, self.slider.value(), case)
+    def show_cases(self) -> None:
+        """Open the combined work-condition and finite-element tools."""
+        for row in range(self.options.count()):
+            if self.options.item(row).data(Qt.ItemDataRole.UserRole)[0] == 'cases':
+                self.options.setCurrentRow(row)
+                return
+
+    def _refresh_cases(self) -> None:
+        if self.path_result:
+            self._last_3d_page = 'deformation'
+            self.finite_element.synchronize_result(self.path_result, self.slider.value())
+            self.finite_element._render()
 
     def _nudge(self, delta: int) -> None:
         self.slider.setValue(self.slider.value() + delta)
@@ -412,15 +454,12 @@ class ObserverPanel(QWidget):
             return None
         if data[0] == "component":
             return ("component", data[1], data[2].name)
-        if data[0] == "case":
-            return ("case", data[1])
         return (data[0],)
 
     def _sync_design_options(self) -> None:
         """Flatten components and load cases into one stable left-side list."""
         selected_key = self._option_key(self.options.currentItem())
         components = self._results.fea_components()
-        self._case_names = list(self._results.deformation_cases())
         self.options.blockSignals(True)
         try:
             self.options.clear()
@@ -434,10 +473,10 @@ class ObserverPanel(QWidget):
                 self.options.item(self.options.count() - 1).setData(
                     Qt.ItemDataRole.UserRole, ("component", category, component)
                 )
-            for case in self._case_names:
-                self.options.addItem(tr("ui.observe_panel.case_value", case=case))
+            if self.path_result:
+                self.options.addItem(tr('ui.scene_layers.cases'))
                 self.options.item(self.options.count() - 1).setData(
-                    Qt.ItemDataRole.UserRole, ("case", case)
+                    Qt.ItemDataRole.UserRole, ('cases', None)
                 )
             row = 0
             if selected_key is not None:

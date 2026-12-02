@@ -12,16 +12,20 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QGroupBox,
+    QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
+    QScrollArea,
     QPushButton,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -54,6 +58,9 @@ from ..visualization.rendering import add_orientation_axes
 from .file_dialogs import choose_directory, choose_save_file
 from .sequence_input import SequenceInput
 from .viewport import PlotViewport
+from .scene_layers import SceneLayers, layer_style
+from ...postprocess.archive import load_solved_model
+from ...postprocess.visualization import finite_element_scene, add_result_layers
 
 
 class FiniteElementPage(QWidget):
@@ -78,6 +85,7 @@ class FiniteElementPage(QWidget):
         self._render_pending = False
         self._loading = False
         self._folder = ""
+        self.cases: tuple[FiniteElementResult, ...] = ()
         self._result_fields = None
         self._process = QProcess(self)
         self._output_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -88,8 +96,9 @@ class FiniteElementPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*theme_manager.palette.layout.zero_margins)
         self._texts = []
-        row = QHBoxLayout()
-        row.addWidget(self._label("ui.fea.iteration"))
+        self.selection_controls = QWidget()
+        row = QFormLayout(self.selection_controls)
+        self.iteration_title = self._label("ui.fea.iteration")
         self.iterations = QComboBox()
         self.iterations.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.iterations.setMinimumContentsLength(5)
@@ -97,22 +106,23 @@ class FiniteElementPage(QWidget):
             theme_manager.palette.layout.finite_element.iteration_selector_minimum_width
         )
         self.iterations.currentIndexChanged.connect(self._iteration_changed)
-        row.addWidget(self.iterations)
-        row.addWidget(self._label("ui.fea.result_selection"))
-        self.cases = QComboBox()
-        self.cases.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.cases.currentIndexChanged.connect(self._load_selected)
-        row.addWidget(self.cases)
-        row.addStretch(1)
+        row.addRow(self.iteration_title, self.iterations)
         self.status = QLabel()
         self.status.setProperty("textRole", "muted")
-        row.addWidget(self.status)
-        layout.addLayout(row)
+        self.status.setWordWrap(True)
+        row.addRow(self.status)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         controls = QWidget()
+        self.controls = controls
+        self._layer_data = {}
         col = QVBoxLayout(controls)
         col.setContentsMargins(*theme_manager.palette.layout.zero_margins)
+        col.addWidget(self.selection_controls)
+        self.layers = SceneLayers()
+        self.layers.changed.connect(self._render)
+        self.layers.tree.currentItemChanged.connect(self._layer_selected)
+        col.addWidget(self.layers, 2)
         self.loads_group = QGroupBox()
         self._texts.append((self.loads_group, "ui.fea.loads"))
         loads_layout = QVBoxLayout(self.loads_group)
@@ -140,7 +150,7 @@ class FiniteElementPage(QWidget):
         self.stop.setProperty("actionRole", "danger")
         for button in (self.solve, self.stop):
             row.addWidget(button)
-        loads_layout.addLayout(row)
+        loads_layout.insertLayout(1, row)
         col.addWidget(self.loads_group, 2)
 
         self.exports_group = QGroupBox()
@@ -187,27 +197,36 @@ class FiniteElementPage(QWidget):
         self.output.setMaximumBlockCount(
             theme_manager.palette.layout.finite_element.output_maximum_blocks
         )
-        col.addWidget(self.output, 1)
-        split.addWidget(controls)
+        self.analysis_tabs = QTabWidget()
+        col.removeWidget(self.loads_group)
+        col.removeWidget(self.exports_group)
+        self.analysis_tabs.addTab(self.loads_group, tr('ui.fea.loads'))
+        self.analysis_tabs.addTab(self.exports_group, tr('ui.fea.export'))
+        self.analysis_tabs.addTab(self.output, tr('ui.scene_layers.solve_log'))
+        col.addWidget(self.analysis_tabs, 2)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(controls)
+        self.controls_scroll = scroll
+        split.addWidget(scroll)
 
         view = QWidget()
+        self.view = view
         view_layout = QVBoxLayout(view)
         view_layout.setContentsMargins(*theme_manager.palette.layout.zero_margins)
-        row = QHBoxLayout()
-        row.addWidget(self._label("ui.fea.display"))
+        row = QFormLayout()
         self.display_field = QComboBox()
         self.display_field.currentIndexChanged.connect(self._render)
-        row.addWidget(self.display_field)
+        row.addRow(self._label("ui.fea.display"), self.display_field)
         self.contour_hint = self._label("ui.fea.contour_averaged")
         self.contour_hint.setProperty("textRole", "muted")
-        row.addWidget(self.contour_hint)
+        row.addRow(self.contour_hint)
         self.deformed = QCheckBox()
         self._texts.append((self.deformed, "ui.fea.deformed"))
         self.deformed.setChecked(True)
         self.deformed.toggled.connect(self._render)
-        row.addWidget(self.deformed)
-        row.addStretch(1)
-        view_layout.addLayout(row)
+        row.addRow(self.deformed)
+        col.insertLayout(2, row)
         self.viewport = PlotViewport(self)
         view_layout.addWidget(self.viewport, 1)
         split.addWidget(view)
@@ -255,7 +274,12 @@ class FiniteElementPage(QWidget):
             self.import_iteration(folder, iteration)
 
     def _set_folder(self, folder: str, iteration: int | None = None) -> None:
-        self._folder = str(Path(folder).resolve())
+        normalized = str(Path(folder).resolve())
+        if normalized != self._folder:
+            self.layers.reset()
+        if normalized != self._folder or iteration != self.iterations.currentData():
+            self._layer_data.clear()
+        self._folder = normalized
         self.iterations.blockSignals(True)
         self.iterations.clear()
         for value in IterationModel.iterations(folder):
@@ -276,53 +300,18 @@ class FiniteElementPage(QWidget):
         if self._has_selected_model():
             self.selectionChanged.emit(self._folder, self.iterations.currentData())
 
-    def _update_cases(self, selected: FiniteElementResult | None = None) -> None:
-        selected = selected or self.cases.currentData()
-        iteration = self.iterations.currentData()
-        self.cases.blockSignals(True)
-        try:
-            self.cases.clear()
-            if iteration is not None:
-                for entry in self.session.result_options(self._folder, iteration):
-                    if entry.is_original:
-                        label = (
-                            tr("ui.fea.original_case", case=entry.source.case)
-                            if entry.source.case is not None
-                            else tr("ui.fea.model_loads")
-                        )
-                    else:
-                        label = tr(
-                            "ui.fea.analysis_result",
-                            number=entry.number,
-                            time=entry.created_at.strftime("%H:%M:%S"),
-                        )
-                    self.cases.addItem(label, entry)
-                    self.cases.setItemData(
-                        self.cases.count() - 1,
-                        tr(
-                            "ui.fea.result_hint",
-                            iteration=entry.source.iteration,
-                            case=entry.source.case
-                            if entry.source.case is not None
-                            else "—",
-                        ),
-                        Qt.ItemDataRole.ToolTipRole,
-                    )
-            index = self._result_index(selected)
-            if index >= 0:
-                self.cases.setCurrentIndex(index)
-        finally:
-            self.cases.blockSignals(False)
+    @property
+    def current_result(self) -> FiniteElementResult | None:
+        """Return the result selected in the shared layer list."""
+        item = self.layers.tree.currentItem()
+        key = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        return next((entry for entry in self.cases if entry.key == key), None)
 
-    def _result_index(self, entry: FiniteElementResult | None) -> int:
-        return next(
-            (
-                index
-                for index in range(self.cases.count())
-                if self.cases.itemData(index) == entry
-            ),
-            -1,
-        )
+    def _update_cases(self, selected: FiniteElementResult | None = None) -> None:
+        selected = selected or self.current_result
+        iteration = self.iterations.currentData()
+        self.cases = self.session.result_options(self._folder, iteration) if iteration is not None else ()
+        self._sync_layers(selected)
 
     def import_iteration(self, folder: str, iteration: int) -> None:
         """Return import iteration.
@@ -349,7 +338,7 @@ class FiniteElementPage(QWidget):
     def _load_selected(self, *_args) -> None:
         if self.is_running() or self.iterations.currentData() is None:
             return
-        entry = self.cases.currentData()
+        entry = self.current_result
         if entry is None:
             return
         try:
@@ -358,15 +347,14 @@ class FiniteElementPage(QWidget):
             if self.session.source is not None:
                 source = self.session.source
                 self._set_folder(source.folder, source.iteration)
-            self.cases.blockSignals(True)
-            self.cases.setCurrentIndex(self._result_index(self.session.selected_result))
-            self.cases.blockSignals(False)
+            self._sync_layers(self.session.selected_result)
             QMessageBox.warning(self, tr("ui.fea.import_failed"), str(exc))
             self._update_buttons()
             return
         self.output.setPlainText(
             entry.log_path.read_text(encoding="utf-8") if entry.log_path else ""
         )
+        self._layer_data.clear()
         self._populate_loads()
         if entry.is_original:
             self._set_status("imported", iteration=entry.source.iteration)
@@ -376,6 +364,7 @@ class FiniteElementPage(QWidget):
                 number=entry.number,
                 iteration=entry.source.iteration,
             )
+        self._sync_layers()
         self._render()
         self._update_buttons()
 
@@ -410,6 +399,7 @@ class FiniteElementPage(QWidget):
         if self._loading:
             return
         self.session.result = None
+        self._layer_data.clear()
         self._set_status("loads_modified")
         self._update_buttons()
         self._render()
@@ -467,6 +457,7 @@ class FiniteElementPage(QWidget):
                 entry = self.session.accept_solution(self.output.toPlainText())
                 self._update_cases(selected=entry)
                 self._populate_loads()
+                self._layer_data.clear()
                 self._set_status("solved")
                 self._render()
             elif self._job == "export_native":
@@ -491,7 +482,7 @@ class FiniteElementPage(QWidget):
     def _update_buttons(self) -> None:
         busy = self.is_running()
         has_model = self._has_selected_model()
-        for widget in (self.iterations, self.cases):
+        for widget in (self.iterations, self.layers.tree):
             widget.setEnabled(not busy)
         self.loads.setEnabled(not busy and has_model)
         self.solve.setEnabled(not busy and has_model)
@@ -601,7 +592,7 @@ class FiniteElementPage(QWidget):
     def _has_selected_model(self) -> bool:
         return (
             self.session.controller is not None
-            and self.cases.currentData() == self.session.selected_result
+            and self.current_result == self.session.selected_result
         )
 
     def export_fields(self) -> None:
@@ -678,91 +669,78 @@ class FiniteElementPage(QWidget):
             return
         self._start_worker("export_native", request)
 
+    def _sync_layers(self, selected: FiniteElementResult | None = None) -> None:
+        selected = selected or self.current_result
+        selected_key = selected.key if selected is not None else None
+        if not any(entry.key == selected_key for entry in self.cases):
+            selected_key = self.cases[0].key if self.cases else None
+        entries = []
+        colors = theme_manager.palette.viewer.geometry.instance_colors
+        for index, entry in enumerate(self.cases):
+            if entry.is_original:
+                label = (tr("ui.fea.original_case", case=entry.source.case)
+                         if entry.source.case is not None else tr("ui.fea.model_loads"))
+            else:
+                label = tr("ui.fea.analysis_result", number=entry.number,
+                           time=entry.created_at.strftime("%H:%M:%S"))
+            style = layer_style(entry.key, 'surface', colors[index % len(colors)],
+                                visible=entry.key == selected_key)
+            style.update(scalars=True, case=entry.source.case, analysis=not entry.is_original,
+                         iteration=entry.source.iteration, model_path=str(entry.model_path),
+                         result_path=str(entry.result_path) if entry.result_path else None)
+            entries.append((entry.key, label, style))
+        self.layers.set_layers(entries, selected_key=selected_key)
+        self.layers.tree.blockSignals(True)
+        try:
+            for index, entry in enumerate(self.cases):
+                item = self.layers.tree.topLevelItem(index)
+                item.setToolTip(0, tr("ui.fea.result_hint", iteration=entry.source.iteration,
+                                     case=entry.source.case if entry.source.case is not None else "—"))
+        finally:
+            self.layers.tree.blockSignals(False)
+
+    def _layer_selected(self, item: QTreeWidgetItem | None) -> None:
+        """Load the layer selected for editing without changing visibility checkboxes."""
+        if item is not None and self.current_result != self.session.selected_result:
+            self._load_selected()
+
+    def _case_geometry(self, entry: FiniteElementResult, field: str | None) -> tuple[dict, dict]:
+        """Cache immutable meshes and field arrays for overlays in the current iteration."""
+        key = (entry, field, self.deformed.isChecked())
+        if key in self._layer_data:
+            return self._layer_data[key]
+        if entry == self.session.selected_result:
+            controller, result = self.session.controller, self.session.result
+        elif entry.result_path is not None:
+            controller, result = load_solved_model(entry.model_path, entry.result_path)
+        else:
+            return {}, {}
+        meshes, values = finite_element_scene(controller, result, field, deformed=self.deformed.isChecked())
+        self._layer_data[key] = meshes, values
+        return meshes, values
+
     def _render(self, *_args) -> None:
         self._render_pending = True
         self._update_display_fields()
-        if not self.isVisible() or self.session.controller is None:
+        if not self.view.isVisible() or self.session.controller is None:
             return
         try:
             with cpu_torch_defaults():
-                controller, result = self.session.controller, self.session.result
-                gc = (
-                    result.GC
-                    if result is not None and self.deformed.isChecked()
-                    else None
-                )
-                meshes = controller.assembly.get_meshes(GC=gc)
                 field = self.display_field.currentData()
+                layers = self.layers.styles
+                scene = []
+                for entry in self.cases:
+                    layer = layers.get(entry.key)
+                    if layer and layer['visible']:
+                        meshes, values = self._case_geometry(entry, field if layer['scalars'] else None)
+                        scene.append((entry.key, meshes, values if layer['scalars'] else {}, layer))
                 render_style = theme_manager.palette.viewer.render
-                values_by_instance = {}
-                if self._result_fields is not None:
-                    descriptor = next(
-                        item
-                        for item in self._result_fields.contour_fields
-                        if item.key == field
-                    )
-                    values_by_instance = self._result_fields.contour_values(descriptor)
-                scalar_range = None
-                finite_values = [
-                    values[np.isfinite(values)]
-                    for values in values_by_instance.values()
-                    if np.isfinite(values).any()
-                ]
-                if finite_values:
-                    lower = min(float(values.min()) for values in finite_values)
-                    upper = max(float(values.max()) for values in finite_values)
-                    scalar_range = (
-                        lower,
-                        upper
-                        if upper > lower
-                        else lower + render_style.minimum_scalar_span,
-                    )
-
                 def build(plotter):
-                    scalar_bar_added = False
-                    for index, (name, mesh) in enumerate(meshes.items()):
-                        if (
-                            not mesh.n_points
-                            or controller.assembly._instances[name].enabled is False
-                        ):
-                            continue
-                        kwargs = {
-                            "color": theme_manager.palette.viewer.geometry.instance_colors[
-                                index
-                                % len(
-                                    theme_manager.palette.viewer.geometry.instance_colors
-                                )
-                            ],
-                            "smooth_shading": True,
-                            "label": name,
-                            "ambient": render_style.mesh_ambient,
-                            "diffuse": render_style.mesh_diffuse,
-                            "specular": render_style.mesh_specular,
-                            "specular_power": render_style.mesh_specular_power,
-                        }
-                        if name in values_by_instance:
-                            scalar = values_by_instance[name]
-                            if (
-                                len(scalar) == mesh.n_points
-                                and np.isfinite(scalar).any()
-                            ):
-                                mesh.point_data[field] = scalar
-                                kwargs.pop("color")
-                                kwargs.update(
-                                    scalars=field,
-                                    cmap=render_style.result_colormap,
-                                    clim=scalar_range,
-                                    nan_color=theme_manager.palette.neutral,
-                                    show_scalar_bar=not scalar_bar_added,
-                                    scalar_bar_args={
-                                        "title": field,
-                                        "color": theme_manager.palette.text,
-                                    },
-                                )
-                                scalar_bar_added = True
-                        plotter.add_mesh(mesh, **kwargs)
+                    add_result_layers(plotter, scene, field, colormap=render_style.result_colormap,
+                                      text_color=theme_manager.palette.text,
+                                      nan_color=theme_manager.palette.neutral,
+                                      minimum_span=render_style.minimum_scalar_span)
                     add_orientation_axes(plotter)
-
                 self.viewport.rebuild(build)
             self._render_pending = False
         except Exception as exc:
@@ -784,6 +762,9 @@ class FiniteElementPage(QWidget):
 
     def apply_language(self) -> None:
         """Update visible labels using the active application locale."""
+        self.layers.apply_language()
+        for index, key in enumerate(('ui.fea.loads', 'ui.fea.export', 'ui.scene_layers.solve_log')):
+            self.analysis_tabs.setTabText(index, tr(key))
         for widget, key in self._texts:
             if isinstance(widget, QGroupBox):
                 widget.setTitle(tr(key))
@@ -816,3 +797,24 @@ class FiniteElementPage(QWidget):
             self._process.kill()
             self._process.waitForFinished()
         self.session.close()
+
+    def clear_result(self) -> None:
+        """Release the previous task's models, layers, edits and output."""
+        self.session.close()
+        self.session = FiniteElementSession()
+        self._folder = ''
+        self._layer_data.clear()
+        self.layers.reset()
+        self.cases = ()
+        self.iterations.blockSignals(True)
+        self.iterations.clear()
+        self.iterations.blockSignals(False)
+        self._loading = True
+        self.loads.setRowCount(0)
+        self._loading = False
+        self.output.clear()
+        self.status.clear()
+        self._status_key = ''
+        self._result_fields = None
+        self.viewport.rebuild(lambda _plotter: None)
+        self._update_buttons()

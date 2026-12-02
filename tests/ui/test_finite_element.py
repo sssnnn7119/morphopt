@@ -174,8 +174,8 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
     page = finite_element.FiniteElementPage()
     try:
         page.import_iteration(source.folder, source.iteration)
-        assert page.cases.count() == 1
-        original_entry = page.cases.currentData()
+        assert len(page.cases) == 1
+        original_entry = page.current_result
         assert original_entry.is_original
         assert page.loads.rowCount() == 1
         assert page.loads.item(0, 2).text() == "body-1 · C3D8"
@@ -200,34 +200,34 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
         wait_for_job()
         assert page.session.result is not None, page.output.toPlainText()
         assert page.session.result.GC.abs().max() > original_result.GC.abs().max()
-        assert page.cases.count() == 2
-        first_entry = page.cases.currentData()
+        assert len(page.cases) == 2
+        first_entry = page.current_result
         assert first_entry.number == 1
         first_gc = page.session.result.GC.clone()
         assert "FEA completed." in first_entry.log_path.read_text()
         page.synchronize_result(source.folder, source.iteration)
-        assert page.cases.currentData() == first_entry
+        assert page.current_result == first_entry
         assert torch.allclose(page.session.result.GC, first_gc)
         edit_load_value(page, 0, 0, 0.006)
         page.start_analysis()
         wait_for_job()
-        assert page.cases.count() == 3
-        second_entry = page.cases.currentData()
+        assert len(page.cases) == 3
+        second_entry = page.current_result
         assert second_entry.number == 2
         second_gc = page.session.result.GC.clone()
         assert second_gc.abs().max() > first_gc.abs().max()
 
         # Selecting a case restores its model, loads, solution, and own solver log.
-        page.cases.setCurrentIndex(page._result_index(original_entry))
+        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(page.cases.index(original_entry)))
         assert page.session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.002)
         assert torch.allclose(page.session.result.GC, original_result.GC)
-        page.cases.setCurrentIndex(page._result_index(first_entry))
+        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(page.cases.index(first_entry)))
         assert page.session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.004)
         assert torch.allclose(page.session.result.GC, first_gc)
         assert "FEA completed." in page.output.toPlainText()
         page.apply_language()
-        assert page.cases.count() == 3
-        assert page.cases.currentData() == first_entry
+        assert len(page.cases) == 3
+        assert page.current_result == first_entry
         assert torch.allclose(page.session.result.GC, first_gc)
         from morphopt.ui.widgets.file_dialogs import SaveFileSelection
 
@@ -284,8 +284,8 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
         assert native_manifest['iteration'] == 3
         assert [entry['key'] for entry in native_manifest['results']] == [
             original_entry.key, first_entry.key, second_entry.key]
-        assert page.cases.count() == 3
-        assert page.cases.currentData() == first_entry
+        assert len(page.cases) == 3
+        assert page.current_result == first_entry
         expected_results = (original_result.GC, first_gc, second_gc)
         with cpu_torch_defaults():
             for entry, expected in zip(native_manifest['results'], expected_results, strict=True):
@@ -297,7 +297,7 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
         assert str(archive) in page.output.toPlainText()
 
         # Editing or restoring an original must not mutate previously completed analyses.
-        page.cases.setCurrentIndex(page._result_index(second_entry))
+        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(page.cases.index(second_entry)))
         assert torch.allclose(page.session.result.GC, second_gc)
         edit_load_value(page, 0, 0, 0.009)
         assert page.session.result is None
@@ -313,15 +313,15 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
         page.apply_language()
         assert page.loads.cellWidget(0, 3).value() == [0.009, 0.0, 0.0]
         assert page.session.result is None
-        page.cases.setCurrentIndex(page._result_index(original_entry))
-        assert page.cases.currentData().is_original
+        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(page.cases.index(original_entry)))
+        assert page.current_result.is_original
         assert page.session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.002)
-        page.cases.setCurrentIndex(page._result_index(second_entry))
+        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(page.cases.index(second_entry)))
         assert page.session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.006)
         assert torch.allclose(page.session.result.GC, second_gc)
         page.import_iteration(source.folder, source.iteration)
-        assert page.cases.count() == 3
-        assert page.cases.currentData() == second_entry
+        assert len(page.cases) == 3
+        assert page.current_result == second_entry
     finally:
         page.close_cleanup()
         page.deleteLater()
@@ -549,14 +549,15 @@ def test_analysis_views_share_selection_and_keep_fea_edits_during_navigation(
     try:
         window._menu_actions['open_result'].trigger()
         observer = window._observer
-        window.analysis_navigation.setCurrentIndex(1)
+        window._show_analysis(finite_element=True)
         page = window._finite_element
         assert page.session.source.iteration == observer.panel.slider.value() == 3
         edit_load_value(page, 0, 0, 0.004)
         private_model = page.session.controller
         window.show_definition()
         window.navigation.setCurrentIndex(1)
-        assert window.stack.currentWidget() is page
+        assert window.stack.currentWidget() is observer
+        assert observer.panel.stack.currentWidget() is page.view
         assert page.session.controller is private_model
         assert page.loads.cellWidget(0, 3).value() == [0.004, 0.0, 0.0]
         page.iterations.setCurrentIndex(page.iterations.findData(2))
@@ -709,3 +710,39 @@ def test_native_export_failure_cleans_new_directory_and_preserves_existing(
         assert sorted(path.name for path in first.parent.iterdir()) == [first.name]
     finally:
         session.close()
+
+
+def test_case_layer_selection_and_reanalysis_source_stay_synchronized(iteration_model, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QWidget
+    from morphopt.ui.widgets import finite_element
+
+    app = QApplication.instance() or QApplication([])
+
+    class Viewport(QWidget):
+        def rebuild(self, draw): pass
+        def apply_theme(self): pass
+
+    monkeypatch.setattr(finite_element, 'PlotViewport', Viewport)
+    source, _, _ = iteration_model
+    original = source.model_path.parent / 'result_0_iter_3.npz'
+    shutil.copyfile(original, original.with_name('result_7_iter_3.npz'))
+    page = finite_element.FiniteElementPage()
+    try:
+        page.import_iteration(source.folder, 3)
+        assert page.layers.tree.topLevelItemCount() == 2
+        assert isinstance(page.cases, tuple)
+        assert not any(key == "ui.fea.result_selection" for _, key in page._texts)
+        page.layers.tree.topLevelItem(1).setCheckState(0, Qt.CheckState.Checked)
+        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(1))
+        assert page.current_result == page.cases[1]
+        assert page.session.selected_result.source.case == '7'
+        page.layers.opacity.setValue(.4)
+        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(0))
+        assert page.layers.tree.currentItem() is page.layers.tree.topLevelItem(0)
+        assert page.layers.styles['original_7']['opacity'] == .4
+        assert all(layer['visible'] for layer in page.layers.styles.values())
+    finally:
+        page.close_cleanup()
+        page.deleteLater()
+        app.processEvents()

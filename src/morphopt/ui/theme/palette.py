@@ -99,8 +99,9 @@ class ObserverLayout:
     """Collect panel dimensions and navigation sizes for optimization observation."""
     step_button_width: int = 30
     iteration_label_minimum_width: int = 70
-    option_panel_width: int = 160
-    option_split_sizes: tuple[int, int] = (160, 1100)
+    option_panel_width: int = 210
+    option_split_sizes: tuple[int, int, int] = (230, 360, 850)
+    layer_list_maximum_height: int = 240
     content_stretch_factors: tuple[int, int] = (5, 1)
     content_split_sizes: tuple[int, int] = (700, 180)
 
@@ -217,6 +218,10 @@ class ViewerGeometryStyle:
     material_region_fill_opacity: float = 0.03
     material_region_opacity: float = 0.6
     boundary_shell_opacity: float = 0.28
+    result_line_width: float = 1.0
+    control_point_size: float = 4.5
+    control_net_color: str = "#F2B84B"
+    control_net_line_width: float = 1.5
     picked_face_color: str = "#ffb347"
     pick_drag_distance: int = 5
 

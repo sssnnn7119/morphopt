@@ -1,4 +1,5 @@
 {
+  "ui.schema.fields.replicate_primary": "Replicate fixed controls from the primary region",
   "ui.common.close": "Close",
   "ui.element_choices.no_blocks": "Complete the Part geometry or mesh import to select an element block",
   "ui.element_choices.select_part": "Select the material's Part first",
@@ -1488,5 +1489,22 @@
   "ui.strategies.violation_tolerance.label": "Local excess scale",
   "ui.strategies.violation_tolerance.help": "Tolerance above z = 1 for continuing the gradual narrowing of the barrier. z is measured from activation in transition widths.",
   "ui.strategies.weight_change_limit.label": "Local penalty gain limit",
-  "ui.strategies.weight_change_limit.help": "Caps the safety factor applied to the predicted gain when setting a local surcharge for the next solve."
+  "ui.strategies.weight_change_limit.help": "Caps the safety factor applied to the predicted gain when setting a local surcharge for the next solve.",
+  "ui.scene_layers.color": "Color",
+  "ui.scene_layers.opacity": "Opacity",
+  "ui.scene_layers.line_width": "Line width",
+  "ui.scene_layers.point_size": "Point size",
+  "ui.scene_layers.lighting": "Lighting",
+  "ui.scene_layers.scalars": "Result contours",
+  "ui.scene_layers.surface": "Surface {index}",
+  "ui.scene_layers.surface_mesh": "Surface {index} mesh",
+  "ui.scene_layers.control_net": "Surface {index} control net",
+  "ui.scene_layers.iteration": "Iteration",
+  "ui.scene_layers.cases": "Load cases and FEA",
+  "ui.scene_layers.current_layers": "Current layer selection",
+  "ui.scene_layers.solve_log": "Solver log",
+  "ui.scene_layers.edges": "Mesh edges",
+  "ui.history_export.current_view": "Export the visible objects in the current view using its layer settings.",
+  "ui.scene_layers.preset": "View preset",
+  "ui.scene_layers.custom": "Custom"
 }

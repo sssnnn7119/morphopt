@@ -33,13 +33,13 @@ from PySide6.QtWidgets import (
 )
 
 from ...constants import CONSTANT
-from ...postprocess import IterationModel, OptimizationArchive, design_view_options
+from ...postprocess import IterationModel, OptimizationArchive
 from ...postprocess.visualization import camera_state, draw_history_scene, set_camera
 from ...shapeopt.boundary_part import BoundaryPart
 from ...utils.paths import sanitize_name
 from ..application.results import ResultSession
 from ..i18n import tr, translated_or
-from ..presentation.labels import component_selection_title, design_view_title
+from ..presentation.labels import component_selection_title
 from ..processes import start_worker
 from .file_dialogs import choose_save_directory, choose_save_file, confirm_overwrite
 from .viewport import VIEWS, PlotViewport
@@ -91,33 +91,26 @@ class ExportViewport(QWidget):
 
 
 class GifOptions(QWidget):
-    """Choose an archived scene, frame range, and camera for rendering and playback."""
+    """Export the current scene with a chosen frame range, resolution and camera."""
 
     def __init__(self, results, camera, size, style, initial_target):
         super().__init__()
         self.style = dict(style)
+        self.target = dict(initial_target)
+        self.mode = 'deformation' if 'case' in self.target else 'design'
         self.archive = OptimizationArchive(results.folder)
         self._has_camera = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._draw)
         self.camera = camera
-        self.components = results.fea_components()
-        self.cases = results.deformation_cases()
         layout = QHBoxLayout(self)
         form = self.form = QFormLayout()
         layout.addLayout(form)
-        self.source = QComboBox()
-        self.source.addItem(label("design"), "design")
-        self.source.addItem(label("deformation"), "deformation")
-        self.source.setCurrentIndex(
-            int("case" in initial_target or not self.components)
-        )
-        form.addRow(label("source"), self.source)
-        self.target = QComboBox()
-        form.addRow(tr("ui.history_gif.target"), self.target)
-        self.view = QComboBox()
-        form.addRow(label("design_view"), self.view)
+        context = QLabel(label("current_view"))
+        context.setWordWrap(True)
+        context.setProperty("textRole", "muted")
+        form.addRow(context)
         self.first = spin(1, results.iteration, 1)
         self.last = spin(1, results.iteration, results.iteration)
         self.first.valueChanged.connect(self.last.setMinimum)
@@ -198,25 +191,12 @@ class GifOptions(QWidget):
         self.error.hide()
         preview.addWidget(self.error)
 
-        self.source.currentIndexChanged.connect(self._targets)
-        self.target.currentIndexChanged.connect(self._views)
-        self._targets()
-        for i in range(self.target.count()):
-            data = self.target.itemData(i)
-            if all(initial_target.get(k) == v for k, v in data.items()):
-                self.target.setCurrentIndex(i)
-                break
-        index = self.view.findData(initial_target.get("view", ""))
-        if index >= 0:
-            self.view.setCurrentIndex(index)
         self.preset.activated.connect(self._apply_preset)
         for field in self.position:
             field.valueChanged.connect(self._set_position)
         for field in self.angles:
             field.valueChanged.connect(self._set_angles)
         self.projection.currentIndexChanged.connect(self._set_projection)
-        for combo in (self.source, self.target, self.view):
-            combo.currentIndexChanged.connect(self._queue_scene)
         self.first.valueChanged.connect(self._queue_scene)
         self.last.valueChanged.connect(self._queue_scene)
         self.resolution_preset.currentIndexChanged.connect(self._resize_frame)
@@ -251,28 +231,6 @@ class GifOptions(QWidget):
             fields.append(box)
         self.form.addRow(label(key), row)
         return fields
-
-    def _targets(self):
-        self.target.clear()
-        design = self.source.currentData() == "design"
-        if design:
-            for category, component in self.components:
-                self.target.addItem(
-                    component_selection_title(category, component),
-                    {"category": category, "name": component.name},
-                )
-        else:
-            for case in self.cases:
-                self.target.addItem(case, {"case": case})
-        self.form.setRowVisible(self.view, design)
-        self._views()
-
-    def _views(self):
-        self.view.clear()
-        index = self.target.currentIndex()
-        if self.source.currentData() == "design" and index >= 0:
-            for view in design_view_options(self.components[index][1]):
-                self.view.addItem(design_view_title(view), view.key)
 
     def _resize_frame(self):
         preset = self.resolution_preset.currentData()
@@ -356,12 +314,6 @@ class GifOptions(QWidget):
         self._sync_pose()
         plotter.render()
 
-    def _target(self):
-        target = dict(self.target.currentData() or {})
-        if self.source.currentData() == "design" and self.view.currentData():
-            target["view"] = self.view.currentData()
-        return target
-
     def _queue_scene(self):
         self._timer.start(0)
 
@@ -371,7 +323,7 @@ class GifOptions(QWidget):
         plotter = self.viewport.plotter
         pose = camera_state(plotter) if self._has_camera else None
         try:
-            target = self._target()
+            target = self.target
             if not target:
                 raise ValueError(tr("ui.history_gif.target_unavailable"))
             # As in the GIF writer, skip steps without a saved deformation.
@@ -380,7 +332,7 @@ class GifOptions(QWidget):
                     plotter,
                     self.archive,
                     step,
-                    self.source.currentData(),
+                    self.mode,
                     target,
                     self.style,
                 ):
@@ -410,8 +362,8 @@ class GifOptions(QWidget):
             raise ValueError(self.error.text())
         return dict(
             action="export_gif",
-            mode=self.source.currentData(),
-            target=self._target(),
+            mode=self.mode,
+            target=dict(self.target),
             first_iteration=self.first.value(),
             last_iteration=self.last.value(),
             fps=self.fps.value(),
@@ -552,7 +504,6 @@ class HistoryExportDialog(QDialog):
         self._component_session = results
         self._initial_target = initial_target
         self.tabs.currentChanged.connect(self._select_tab)
-        self.gif.target.currentIndexChanged.connect(self._availability)
         self.inp_step.currentIndexChanged.connect(self._cases)
         self.inp_kind.currentIndexChanged.connect(self._cases)
         self.component.currentIndexChanged.connect(self._component_modes)
@@ -634,7 +585,7 @@ class HistoryExportDialog(QDialog):
 
     def _availability(self):
         enabled = (
-            self.gif.target.count(),
+            bool(self.gif.target),
             self.component_mode.count() and all(choice.count() for choice in self.surface_choices),
             self._inp_available(),
         )

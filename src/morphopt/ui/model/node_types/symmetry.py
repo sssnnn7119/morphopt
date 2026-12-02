@@ -102,6 +102,9 @@ class BspZPeriodicConstraintNode(SurfaceConstraintNode):
     )
 
 
+_REPLICATE_PRIMARY = FieldSpec("replicate_primary", "ui.schema.fields.replicate_primary", "bool", True)
+
+
 class CPGEOMirrorConstraintNode(SurfaceConstraintNode):
     """UI definition of CPGEOMirrorConstraint."""
 
@@ -113,6 +116,7 @@ class CPGEOMirrorConstraintNode(SurfaceConstraintNode):
     Defaults = CONSTANT.UI.SCHEMA_FIELDS.SURFACE_CONSTRAINTS.CPGEOMIRROR
     plane: str
     offset: float | str
+    replicate_primary: bool
     fields: ClassVar[tuple[FieldSpec, ...]] = (
         FieldSpec(
             "plane",
@@ -128,6 +132,7 @@ class CPGEOMirrorConstraintNode(SurfaceConstraintNode):
             "float",
             Defaults.OFFSET.DEFAULT,
         ),
+        _REPLICATE_PRIMARY,
     )
 
 
@@ -145,6 +150,7 @@ class CPGEORotationConstraintNode(SurfaceConstraintNode):
     axis: str
     order: int | str
     center: list[float] | str
+    replicate_primary: bool
     fields: ClassVar[tuple[FieldSpec, ...]] = (
         FieldSpec(
             "axis",
@@ -168,6 +174,7 @@ class CPGEORotationConstraintNode(SurfaceConstraintNode):
             Defaults.CENTER.DEFAULT,
             components=("ui.parameters.x", "ui.parameters.y", "ui.parameters.z"),
         ),
+        _REPLICATE_PRIMARY,
     )
 
 
