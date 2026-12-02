@@ -284,6 +284,7 @@ def test_load_cases_overlay_with_shared_contour_range_and_independent_opacity():
 def test_boundary_presets_update_layers_and_manual_edits_select_custom(saved_boundary, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor
+    from morphopt.ui.theme import theme_manager
     from morphopt.ui.widgets import scene_layers
     from morphopt.ui.widgets.observation_pages import UpdatableStructurePage
 
@@ -298,6 +299,8 @@ def test_boundary_presets_update_layers_and_manual_edits_select_custom(saved_bou
             'all', 'surface:0', 'surface:0:control-net', 'surface:1', 'surface:1:control-net', 'custom',
         ]
         assert combo.currentData() == 'all'
+        overview = controls.styles
+        assert controls.opacity.value() == theme_manager.palette.viewer.geometry.boundary_shell_opacity
         assert {style['mesh_key'] for style in controls.styles.values() if style['visible']} == {'surface_0', 'surface_1'}
         combo.setCurrentIndex(combo.findData('surface:1'))
         visible = [style for style in controls.styles.values() if style['visible']]
@@ -314,15 +317,26 @@ def test_boundary_presets_update_layers_and_manual_edits_select_custom(saved_bou
             'Part/boundary/surface_0', 'Part/boundary/net_0',
         }
         assert controls.tree.currentItem() is controls.tree.topLevelItem(2)
+        control_net = controls.styles
+        assert control_net['Part/boundary/surface_0']['opacity'] == 1.
+        controls.line_width.setValue(4.)
+        controls.point_size.setValue(10.)
         monkeypatch.setattr(scene_layers.QColorDialog, 'getColor', lambda *args: QColor('#ff0000'))
         controls.color.click()
         assert combo.currentData() == 'custom'
         assert controls.styles['Part/boundary/net_0']['color'] == '#ff0000'
         combo.setCurrentIndex(combo.findData('all'))
-        assert controls.styles['Part/boundary/surface_1']['opacity'] == .6
+        assert controls.styles == overview
+        assert controls.opacity.value() == overview['Part/boundary/surface_0']['opacity']
+        controls.lighting.setChecked(False)
+        controls.opacity.setValue(.15)
         combo.setCurrentIndex(combo.findData('surface:0:control-net'))
-        assert controls.styles['Part/boundary/net_0']['color'] == '#ff0000'
+        assert controls.styles == control_net
+        assert controls.line_width.value() == control_net['Part/boundary/net_0']['line_width']
+        assert controls.point_size.value() == control_net['Part/boundary/net_0']['point_size']
         combo.setCurrentIndex(combo.findData('surface:0'))
+        assert controls.opacity.value() == 1.
+        assert controls.lighting.isChecked()
         assert {key for key, style in controls.styles.items() if style['visible']} == {
             'Part/boundary/surface_0',
         }
@@ -332,6 +346,7 @@ def test_boundary_presets_update_layers_and_manual_edits_select_custom(saved_bou
                              boundary_shell_opacity=.3, layers=controls.styles)
         assert set(plotter.actors) == {'Part/boundary/surface_0'}
         assert not plotter.actors['Part/boundary/surface_0'].prop.show_edges
+        assert plotter.actors['Part/boundary/surface_0'].prop.opacity == 1.
         controls.tree.topLevelItem(1).setCheckState(0, Qt.CheckState.Checked)
         assert combo.currentData() == 'custom'
         page.apply_language()
