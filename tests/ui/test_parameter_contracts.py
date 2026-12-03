@@ -282,12 +282,15 @@ def test_symmetry_fields_reach_surface_owned_constraint(kind, spec):
     item["surface_index"] = 0
     if spec.related_surface:
         item["related_surface_index"] = 1
-    statements, body = _surface_constraints_for_part(
+    statements, body, symmetries = _surface_constraints_for_part(
         {"symmetry_constraints": [item]}, part, problem,
     )
     assert not body
-    outer = ast.parse(statements[0], mode="eval").body
-    call = outer.args[0]
+    if symmetries:
+        call = ast.parse(symmetries[0][0], mode="eval").body
+        assert not statements
+    else:
+        call = ast.parse(statements[0], mode="eval").body.args[0]
     kwargs = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords}
     surface_cls = getattr(morphopt.BoundaryPart, spec.factory)
     constraint_cls = getattr(surface_cls, spec.method)

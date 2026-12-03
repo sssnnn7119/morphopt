@@ -78,6 +78,7 @@ class CPGEOSurface(ControlPointSurface):
             None  # Reference coordinates, in the same order.
         )
 
+        self._bind_native_controls()
         self.reconstructed = False
         self._is_first_initialize = True
         """Flag to indicate whether it is the first initialization, used for controlling the initial volume calculation."""
@@ -94,9 +95,19 @@ class CPGEOSurface(ControlPointSurface):
             self._symmetry = constraint
         return super().add_constraint(constraint)
 
-    def _capture_fixed_controls(self, indices: np.ndarray | None) -> None:
+    def _bind_native_controls(self, state=None) -> None:
         """Bind the fixed labels of the current control mesh to their coordinates."""
-        if indices is None:
+        state = self.model.snapshot() if state is None else state
+        indices = state.fixed_control_indices
+        self._primary = None
+        if len(state.correspondence):
+            primary, images, actions = torch.as_tensor(
+                state.correspondence, dtype=torch.long, device=self._cps.device
+            ).T
+            self._primary = primary
+            self._images = images
+            self._maps = self._cps.new_tensor(state.transforms[:, :3])[actions]
+        if len(indices) == 0 and self._cap_disks is None:
             self._fixed_indices = self._fixed_points = None
         else:
             self._fixed_indices = torch.as_tensor(
@@ -104,9 +115,21 @@ class CPGEOSurface(ControlPointSurface):
             )
             self._fixed_points = self._cps.detach().index_select(0, self._fixed_indices)
 
+    def set_control_points(self, values, *, force: bool = False) -> None:
+        """Commit physical coordinates and refresh the tensor and its fixed anchors."""
+        if isinstance(values, torch.Tensor):
+            values = values.detach().cpu().numpy()
+        self.model.set_control_points(values, force=force)
+        state = self.model.snapshot()
+        self.control_points = state.control_points
+        self._bind_native_controls(state)
+
     def set_surface_parameters(self, x: torch.Tensor) -> None:
-        """Project the design tensor onto the initial end-cap coordinates."""
+        """Transform primary design coordinates to every image and pin the stored fixed controls."""
         points = x.reshape_as(self._cps)
+        if self._primary is not None:
+            values = torch.einsum("nij,nj->ni", self._maps[:, :, :3], points[self._primary]) + self._maps[:, :, 3]
+            points = torch.zeros_like(points).index_copy(0, self._images, values)
         if self._fixed_indices is not None:
             points = points.index_copy(
                 0, self._fixed_indices.to(points.device), self._fixed_points.to(points)
@@ -289,29 +312,15 @@ class CPGEOSurface(ControlPointSurface):
 
     def _reinitialize(self):
         """Internal method to reinitialize the CPGEO model without checking."""
-        indices = self.model.reconstruct(
+        self.synchronize()
+        self.model.reconstruct(
             seed_size=self.init_size,
             smoothing_sweeps=CONSTANT.KERNEL.SURFACE.CPGEO_INITIAL_REFINEMENT_ITERATIONS,
             matching_alpha=CONSTANT.KERNEL.SURFACE.CPGEO_RECONSTRUCTION_MATCHING_ALPHA,
-            fixed_control_indices=self._fixed_indices.cpu().numpy()
-            if self._fixed_indices is not None
-            else None,
         )
-
-        # Load control points into torch tensor
-        self._cps = torch.from_numpy(self.model.control_points).to(
-            torch.get_default_device()
-        )
-        if self._fixed_indices is not None:
-            self._fixed_indices = torch.as_tensor(
-                indices, dtype=torch.long, device=self._cps.device
-            )
-
-        if self._symmetry is None:
-            self.pre_load()
-        else:
-            # Reconstruction renumbers controls. Build the basis on the final symmetric mesh.
-            self._symmetry.reinitialize(self, mesh_rebuilt=True)
+        self.control_points = self.model.control_points
+        self._bind_native_controls()
+        self.pre_load()
 
     def get_preloaddata(
         self, pre_points: torch.Tensor = None, faces: torch.Tensor = None
@@ -450,7 +459,7 @@ class CPGEOSurface(ControlPointSurface):
         return path if path.suffix == ".npz" else Path(f"{path}.npz")
 
     def save(self, filename: str | Path) -> None:
-        """Save a native CPGEO archive with optional MorphOpt end-cap indices.
+        """Save native geometry and the optional named end disks.
 
         Args:
             filename: Checkpoint stem or NPZ path.
@@ -464,13 +473,6 @@ class CPGEOSurface(ControlPointSurface):
                 with ZipFile(archive, "a", compression=ZIP_DEFLATED) as npz:
                     with npz.open("cap_disks.npy", "w") as entry:
                         np.save(entry, self._cap_disks, allow_pickle=False)
-                    if self._fixed_indices is not None:
-                        with npz.open("cap_indices.npy", "w") as entry:
-                            np.save(
-                                entry,
-                                self._fixed_indices.cpu().numpy(),
-                                allow_pickle=False,
-                            )
             archive.replace(path)
 
     def load(self, filename: str | Path) -> None:
@@ -480,17 +482,10 @@ class CPGEOSurface(ControlPointSurface):
             archive.seek(0)
             with np.load(archive, allow_pickle=False) as state:
                 self._cap_disks = state.get("cap_disks")
-                indices = state.get("cap_indices")
-        self._cps = torch.as_tensor(self.model.control_points, device=self._cps.device)
-        self._capture_fixed_controls(indices)
-        if self._cap_disks is None and indices is not None:
-            # Earlier archives stored a rim followed by its center for each end.
-            self._cap_disks = np.array(
-                [
-                    [*cap[-1], np.linalg.norm(cap[0] - cap[-1])]
-                    for cap in np.split(self.model.control_points[indices], 2)
-                ]
-            )
+        self.control_points = self.model.control_points
+        self._bind_native_controls()
+        if self._symmetry is not None:
+            self._symmetry.reinitialize(self)
         self._is_first_initialize = True
 
     def get_mesh(self):
@@ -524,6 +519,7 @@ class CPGEOSurface(ControlPointSurface):
         init_location=[0.0, 0.0, 0.0],
         perturbation_L: float = -1.0,
         fix_end_caps: bool = True,
+        symmetries: tuple[_CPGEOSymmetryConstraint, ...] = (),
     ) -> CPGEOSurface:
         """Initialize the CPGEO surface for cylinder shape optimization.
 
@@ -534,6 +530,7 @@ class CPGEOSurface(ControlPointSurface):
             init_location: The initial location of the surface. Default is [0., 0., 0.].
             perturbation_L: The perturbation length for initial shape. Default is -1. If < 0, no
                 perturbation is applied.
+            symmetries: Mirror and rotation constraints supplied to the native constructor.
             fix_end_caps: Hold both end disks fixed during shape updates and expose their
                 Bottom and Head node sets. A free-ended cylinder still forms a closed shell.
 
@@ -613,17 +610,20 @@ class CPGEOSurface(ControlPointSurface):
 
         # Create CPGEO model
         cpgeo_model = cpgeo.CPGEO(
+            generators=[item.transform() for item in symmetries] or None, seed_size=seed_size,
             control_points=np.array(vertices),
             triangles=np.array(faces),
+            fixed_control_indices=cap_indices if fix_end_caps else None,
             influence_count=min(
                 CONSTANT.KERNEL.SURFACE.CPGEO_KNOT_INFLUENCE_COUNT, len(vertices) - 1
             ),
         )
 
         surface = cls(cpgeo_model, init_size=seed_size)
+        for symmetry in symmetries:
+            surface.add_constraint(symmetry)
         if fix_end_caps:
             surface._cap_disks = np.asarray(disks)
-            surface._capture_fixed_controls(np.asarray(cap_indices))
         return surface
 
     @classmethod
@@ -632,12 +632,15 @@ class CPGEOSurface(ControlPointSurface):
         r0: float,
         seed_size: float,
         init_location=[0.0, 0.0, 0.0],
+        *,
+        symmetries: tuple[_CPGEOSymmetryConstraint, ...] = (),
     ):
         """Initialize the CPGEO surface for sphere shape optimization.
 
         Args:
             r0 (float): The radius of the sphere.
             seed_size (float): The size of the mesh seed.
+            symmetries: Mirror and rotation constraints supplied to the native constructor.
             init_location: The initial location of the surface. Default is [0., 0., 0.].
 
         Returns:
@@ -668,6 +671,7 @@ class CPGEOSurface(ControlPointSurface):
 
         # Create CPGEO model
         cpgeo_model = cpgeo.CPGEO(
+            generators=[item.transform() for item in symmetries] or None, seed_size=seed_size,
             control_points=vertices,
             triangles=faces,
             influence_count=min(
@@ -676,7 +680,10 @@ class CPGEOSurface(ControlPointSurface):
         )
 
         # Create interface
-        return cls(cpgeo_model, init_size=seed_size)
+        surface = cls(cpgeo_model, init_size=seed_size)
+        for symmetry in symmetries:
+            surface.add_constraint(symmetry)
+        return surface
 
     def match_coordinates(
         self,

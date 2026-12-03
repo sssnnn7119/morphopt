@@ -150,6 +150,7 @@ def render_surface_call(
     problem: ProblemDefinition | None = None,
     *,
     asset_paths: dict[int, str] | None = None,
+    symmetries: tuple[str, ...] = (),
 ) -> str:
     """Render surface call.
 
@@ -209,6 +210,8 @@ def render_surface_call(
             continue
         expression = alignment_factors.get(key, _render_value(value, problem))
         kwargs.append(f"{key}={expression}")
+    if symmetries:
+        kwargs.append(f"symmetries=({', '.join(symmetries)},)")
     factory = (
         (surface.custom_class + "." + factory.split(".", 1)[1])
         if surface.custom_class
@@ -964,7 +967,7 @@ def _emit_part_classes(
         if isinstance(part, BoundaryPartNode):
             a("                def define_surfaces(self) -> None:")
             config = _geometry_config_for_part(problem, part)
-            constraint_lines, custom_code = _surface_constraints_for_part(
+            constraint_lines, custom_code, symmetries = _surface_constraints_for_part(
                 config, part, problem
             )
             if not surfaces and not constraint_lines:
@@ -972,7 +975,7 @@ def _emit_part_classes(
             for index, surface in enumerate(surfaces):
                 a(
                     f"                    surface_{index} = "
-                    f"{render_surface_call(surface, problem, asset_paths=asset_paths)}"
+                    f"{render_surface_call(surface, problem, asset_paths=asset_paths, symmetries=tuple(symmetries.get(index, ())))}"
                 )
                 if surface.type == "brep_surface" and surface.design_faces:
                     a(
@@ -1091,7 +1094,7 @@ def _surface_constraints_for_part(
     config: dict | None,
     part: BoundaryPartNode,
     problem: ProblemDefinition,
-) -> tuple[list[str], str]:
+) -> tuple[list[str], str, dict[int, list[str]]]:
     """Render surface-owned symmetry hooks and an optional Part code hook.
 
     Args:
@@ -1102,14 +1105,15 @@ def _surface_constraints_for_part(
             services.
 
     Returns:
-        tuple[list[str], str]: Render surface-owned symmetry hooks and an optional Part code
+        tuple[list[str], str, dict[int, list[str]]]: Render surface-owned symmetry hooks and an optional Part code
             hook.
     """
     if config is None:
-        return [], ""
+        return [], "", {}
 
     surfaces = part.surfaces
     statements: list[str] = []
+    symmetries: dict[int, list[str]] = {}
     custom_bodies: list[str] = []
     for item in config.get("symmetry_constraints", []) or []:
         if not isinstance(item, dict):
@@ -1188,13 +1192,16 @@ def _surface_constraints_for_part(
             key = field.key
             value = params.get(key, field.new_default())
             kwargs.append(f"{key}={_render_value(value, problem)}")
+        if spec.factory == "CPGEO" and not spec.related_surface:
+            symmetries.setdefault(surface_index, []).append(f"self.CPGEO.{spec.method}({', '.join(kwargs)})")
+            continue
         surface_name = f"surface_{surface_index}"
         statements.append(
             f"{surface_name}.add_constraint("
             f"{surface_name}.{spec.method}({', '.join(method_args + kwargs)}))"
         )
 
-    return statements, _clean_body("\n\n".join(custom_bodies))
+    return statements, _clean_body("\n\n".join(custom_bodies)), symmetries
 
 
 def _clean_body(code: str) -> str:
