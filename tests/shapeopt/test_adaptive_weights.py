@@ -1,5 +1,6 @@
 """One-time calibration, sensitivity scaling, and geometric penalty feedback."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,16 @@ def test_initial_weight_balances_design_physical_and_penalty_gradients(scale, ar
     torch.testing.assert_close(gradient, source, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("activation", [0.003, 0.01, 0.5])
+def test_grazing_probe_uses_transition_slope_for_calibration_only(activation):
+    updater = AnalyticUpdater()
+    updater.z = -1.0 + activation
+    strategy = AdaptiveShapeUpdate()
+    assert strategy.constraint_weights(updater, updater.gradient())["limit"] == pytest.approx(2 / 3)
+    probe = strategy._descent_probe(updater.gradient())
+    assert updater.closure(probe, return_list=True)[1][0].item() == pytest.approx(activation**3)
+
+
 def test_later_physical_gradient_changes_scale_weights_without_recalibration(monkeypatch):
     updater = AnalyticUpdater()
     strategy = AdaptiveShapeUpdate()
@@ -96,9 +107,10 @@ def test_extra_resistance_and_gradient_are_local_to_the_violating_sample():
         torch.testing.assert_close(gradient, 3 * z.relu()**2 + 3 * gain * (z - 1.2).relu()**2)
 
 
-def test_retry_strengthens_only_excess_and_resets_at_the_next_outer_step():
+@pytest.mark.parametrize("growth_limit", [10., 1000.])
+def test_retry_strengthens_only_excess_and_resets_at_the_next_outer_step(growth_limit):
     updater = AnalyticUpdater()
-    strategy = AdaptiveShapeUpdate()
+    strategy = AdaptiveShapeUpdate(weight_change_limit=growth_limit)
     gradient = updater.gradient()
     updater.constraint_weights = strategy.constraint_weights(updater, gradient)
     updater.constraint_weights["limit"] = 0.01
@@ -119,11 +131,30 @@ def test_retry_strengthens_only_excess_and_resets_at_the_next_outer_step():
     position, budget, surcharge = attempts[1]
     assert (position, budget) == (3.0, 5)
     unsafe_merit = -3 + 0.01 * 3**3
-    extra_cost = surcharge * 0.01 * (3 - barrier.excess_start)**3
-    assert extra_cost == pytest.approx(4 * -unsafe_merit)
+    unit_cost = 0.01 * (3 - barrier.excess_start)**3
+    assert surcharge == pytest.approx(min(growth_limit, 4 * -unsafe_merit / unit_cost))
     assert updater.constraint_weights == initial
     strategy.constraint_weights(updater, gradient)
     assert barrier.excess_weight == 0
+
+
+def test_tiny_excess_cost_limits_growth_on_successive_retries():
+    updater = AnalyticUpdater()
+    strategy = AdaptiveShapeUpdate(weight_change_limit=3.)
+    gradient = updater.gradient()
+    updater.constraint_weights = strategy.constraint_weights(updater, gradient)
+    updater.constraint_weights["limit"] = 1e-12
+    barrier = updater.constraints_funcs["limit"].barrier_function
+    surcharges = []
+
+    def solve(start):
+        surcharges.append(barrier.excess_weight)
+        return start.new_tensor([2., 0., 0.])
+
+    updater.solve_subproblem = solve
+    strategy.solve_update(updater, torch.zeros_like(gradient))
+    assert surcharges == [0., 3., 9.]
+    assert barrier.excess_weight == 0.
 
 
 def test_surcharges_survive_a_change_in_which_constraint_is_overloaded():
@@ -265,6 +296,8 @@ def test_restart_restores_initial_weights_violation_and_next_feedback(tmp_path: 
     updater.z = 3.0
     original.constraint_weights(updater, updater.gradient())
     original.save(str(tmp_path), 2)
+    saved = json.loads((tmp_path / "adaptive_weights_2.json").read_text())
+    assert set(saved) == {"tolerance", "started", "design_gradient_norm", "penalties"}
     restored = AdaptiveShapeUpdate()
     restored.load(str(tmp_path), 2)
     assert restored.state == original.state
@@ -287,6 +320,18 @@ def test_checkpoint_with_raw_gradient_norm_recalibrates_in_design_coordinates(tm
     updater.scale = 100.0
     updater.z = 1.1
     assert strategy.constraint_weights(updater, updater.gradient())["limit"] == pytest.approx(200 / 3)
+
+
+def test_checkpoint_retains_saved_calibration_on_resume(tmp_path):
+    (tmp_path / "adaptive_weights_8.json").write_text(
+        '{"tolerance": 0.05, "started": true, "design_gradient_norm": 0.284,'
+        '"penalties": {"limit": {"initial_weight": 226.0, "reference_design_gradient_norm": 0.284}}}'
+    )
+    strategy = AdaptiveShapeUpdate()
+    strategy.load(str(tmp_path), 8)
+    updater = AnalyticUpdater()
+    updater.scale = 0.284
+    assert strategy.constraint_weights(updater, updater.gradient())["limit"] == pytest.approx(226.0)
 
 
 def test_removed_terms_are_forgotten():

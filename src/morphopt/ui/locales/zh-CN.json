@@ -1488,7 +1488,7 @@
   "ui.strategies.violation_tolerance.label": "局部超限参考值",
   "ui.strategies.violation_tolerance.help": "控制过渡带继续收窄时允许的超限幅度。以惩罚宽度为单位，z 从激活点起算。",
   "ui.strategies.weight_change_limit.label": "局部罚值增强倍数上限",
-  "ui.strategies.weight_change_limit.help": "局部超限时，按本次子求解的预测收益标定下次求解的局部附加罚值。此参数限定标定所用的安全倍数。",
+  "ui.strategies.weight_change_limit.help": "局部超限时，按本次子求解的预测收益标定下次求解的局部附加罚值。每次增强的倍数受此参数限制，首次增强以 1 为基准。",
   "ui.scene_layers.color": "颜色",
   "ui.scene_layers.opacity": "透明度",
   "ui.scene_layers.line_width": "线宽",

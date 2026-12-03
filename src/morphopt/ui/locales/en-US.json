@@ -1488,7 +1488,7 @@
   "ui.strategies.violation_tolerance.label": "Local excess scale",
   "ui.strategies.violation_tolerance.help": "Tolerance above z = 1 for continuing the gradual narrowing of the barrier. z is measured from activation in transition widths.",
   "ui.strategies.weight_change_limit.label": "Local penalty gain limit",
-  "ui.strategies.weight_change_limit.help": "Caps the safety factor applied to the predicted gain when setting a local surcharge for the next solve.",
+  "ui.strategies.weight_change_limit.help": "Limits how much a local surcharge can grow on each retry. The first retry uses 1 as its reference.",
   "ui.scene_layers.color": "Color",
   "ui.scene_layers.opacity": "Opacity",
   "ui.scene_layers.line_width": "Line width",
