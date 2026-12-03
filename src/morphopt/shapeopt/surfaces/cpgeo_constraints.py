@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 import cpgeo
 import numpy as np
-import torch
 
 from .base_constraints import (
     BaseSurfaceConstraints,
@@ -33,11 +32,9 @@ class _CPGEOSymmetryConstraint(BaseSurfaceConstraints["CPGEOSurface"]):
         if not isinstance(surface, CPGEOSurface):
             raise TypeError("CPGEO symmetry constraints require a CPGEO surface.")
 
-    replicate_primary: bool
 
     def __init__(self) -> None:
         self._additional_symmetries: list[_CPGEOSymmetryConstraint] = []
-        self._primary: torch.Tensor | None = None
         self._bound_model: cpgeo.CPGEO | None = None
 
     def add_generator(self, generator: _CPGEOSymmetryConstraint) -> None:
@@ -49,57 +46,41 @@ class _CPGEOSymmetryConstraint(BaseSurfaceConstraints["CPGEOSurface"]):
     def transform(self) -> np.ndarray:
         """Return the homogeneous transform for one application of this generator."""
 
-    def reinitialize(self, surface: CPGEOSurface, *, mesh_rebuilt: bool = False) -> None:
-        """Bind the initial geometry or refresh the control correspondence after remeshing."""
-        initial = self._bound_model is not surface.model
-        if not initial and not mesh_rebuilt:
+    def reinitialize(self, surface: CPGEOSurface) -> None:
+        """Construct the constrained native surface once all generators are registered."""
+        if self._bound_model is surface.model:
             return
-        generators = [self, *self._additional_symmetries]
-        fixed = surface._fixed_indices
-        if not mesh_rebuilt:
+        generators = np.stack([g.transform() for g in (self, *self._additional_symmetries)])
+        state = surface.model.snapshot()
+        if not np.array_equal(state.generators, generators):
             surface.synchronize()
-        plan = surface.model.symmetry(
-            [generator.transform() for generator in generators],
-            apply=True,
-            seed_size=surface.init_size,
-            fixed_control_indices=None if fixed is None else fixed.cpu().numpy(),
-            replicate_primary=all(generator.replicate_primary for generator in generators),
-        )
-        surface.control_points = plan.control_points
-        if fixed is not None:
-            fixed_prefix = np.arange(plan.fixed_count)
-            surface._capture_fixed_controls(fixed_prefix)
-        points = surface.control_points
-        # Each relation assigns one output control to a primary and a shared transform.
-        primary, images, actions = plan.relations.T
-        self._primary = torch.as_tensor(primary, device=points.device, dtype=torch.long)
-        self._images = torch.as_tensor(images, device=points.device, dtype=torch.long)
-        actions = torch.as_tensor(actions, device=points.device, dtype=torch.long)
-        self._maps = points.new_tensor(plan.transforms[:, :3])[actions]
-        surface.pre_load()
+            state = surface.model.snapshot()
+            surface.model = cpgeo.CPGEO(state.control_points, state.triangles, state.influence_count,
+                                        generators=generators, seed_size=surface.init_size,
+                                        fixed_control_indices=state.fixed_control_indices)
+            state = surface.model.snapshot()
+        surface.control_points = state.control_points
+        surface._bind_native_controls(state)
         self._bound_model = surface.model
+        surface.pre_load()
         surface.reconstructed = True
 
     def apply(self, surface: CPGEOSurface) -> None:
-        """Propagate primary-control coordinates and gradients through the native affine map."""
-        points = surface.control_points[self._primary]
-        transformed = torch.einsum("nij,nj->ni", self._maps[:, :, :3], points) + self._maps[:, :, 3]
-        surface.set_surface_parameters(torch.zeros_like(surface.control_points).index_copy(0, self._images, transformed))
+        """Project live tensor coordinates through the surface-owned constraints."""
+        surface.set_surface_parameters(surface.control_points)
 
 
 class CPGEOMirrorConstraint(_CPGEOSymmetryConstraint):
     """Mirror a CPGEO control mesh across a coordinate plane."""
 
-    def __init__(self, plane: str = "yz", offset: float = 0.0, *, replicate_primary: bool = True) -> None:
+    def __init__(self, plane: str = "yz", offset: float = 0.0) -> None:
         """Initialize CPGEOMirrorConstraint and its configuration state.
 
         Args:
             plane (str): Coordinate plane used for mirror symmetry. The positive side is retained.
-            replicate_primary: Copy fixed controls from the primary half to the other half.
             offset (float): Signed plane or surface offset in model length units.
         """
         super().__init__()
-        self.replicate_primary = replicate_primary
         self.plane = plane.lower()
         if self.plane not in {"xy", "xz", "yz"}:
             raise ValueError("plane must be one of 'xy', 'xz' or 'yz'.")
@@ -118,8 +99,6 @@ class CPGEORotationalSymmetryConstraint(_CPGEOSymmetryConstraint):
         axis: str | Sequence[float] = "z",
         order: int = 2,
         center: Sequence[float] = (0.0, 0.0, 0.0),
-        *,
-        replicate_primary: bool = True,
     ) -> None:
         """Initialize CPGEORotationalSymmetryConstraint and its configuration state.
 
@@ -129,10 +108,8 @@ class CPGEORotationalSymmetryConstraint(_CPGEOSymmetryConstraint):
             order (int): Rotational repetition count, or interpolation order for the selected
                 operation.
             center (Sequence[float]): Cartesian center of the rotation or geometric construction.
-            replicate_primary: Copy fixed controls from the primary angular sector to every period.
         """
         super().__init__()
-        self.replicate_primary = replicate_primary
         if isinstance(axis, str):
             axes = {
                 "x": (1.0, 0.0, 0.0),
@@ -186,13 +163,25 @@ class CPGEOSurfaceRelationConstraint(SurfaceRelationConstraint["CPGEOSurface"]):
         if surface._cap_disks is not None:
             self.related._cap_disks = surface._cap_disks.copy()
             self.related._cap_disks[:, :3] = surface._cap_disks[:, :3] @ rotation.T + shift
-        self.related._fixed_indices = surface._fixed_indices
-        self.related._fixed_points = None
-        if surface._fixed_points is not None:
-            points = surface._fixed_points
-            self.related._fixed_points = points @ points.new_tensor(rotation.T) + points.new_tensor(shift)
         state = source.snapshot()
-        self.related.model = cpgeo.CPGEO(state.control_points, state.triangles, state.influence_count)
+        points = surface.control_points.detach()
+        transformed = points @ points.new_tensor(rotation.T) + points.new_tensor(shift)
+        pose = np.eye(4)
+        pose[:3, :3], pose[:3, 3] = rotation, shift
+        inverse = np.linalg.inv(pose)
+        generators = pose @ state.generators @ inverse
+        transforms = pose @ state.transforms @ inverse
+        self.related.model = cpgeo.CPGEO(
+            transformed.cpu().numpy(), state.triangles, state.influence_count,
+            reference_nodes=state.reference_nodes,
+            fixed_control_indices=state.fixed_control_indices, generators=generators,
+            primary_direction=rotation @ state.primary_direction, seed_size=state.symmetry_spacing,
+            min_triangle_angle_degrees=state.min_triangle_angle_degrees,
+            max_normal_angle_degrees=state.max_normal_angle_degrees,
+            restored_map=(state.correspondence, transforms) if len(generators) else None,
+        )
+        self.related.control_points = transformed
+        self.related._bind_native_controls()
         self.related._is_first_initialize = surface._is_first_initialize
         if hasattr(surface, "_output_rsphere"):
             self.related._output_rsphere = surface._output_rsphere.copy()

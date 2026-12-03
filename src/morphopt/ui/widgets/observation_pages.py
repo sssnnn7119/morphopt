@@ -496,9 +496,8 @@ class UpdatableStructurePage(QWidget):
             surfaces = [key for key in self._component.files if key.startswith('surface_')]
             for index, key in enumerate(surfaces):
                 color = colors[index % len(colors)] if colors else geometry.uninstanced_color
-                opacity = geometry.boundary_shell_opacity if index == 0 and len(surfaces) > 1 else 1.
                 label = tr('ui.scene_layers.surface', index=index)
-                entries.append((prefix + '/' + key, label, layer_style(key, 'surface', color, opacity=opacity)))
+                entries.append((prefix + '/' + key, label, layer_style(key, 'surface', color)))
                 entries.append((prefix + '/' + key + '/mesh', tr('ui.scene_layers.surface_mesh', index=index),
                                 layer_style(key, 'wireframe', theme_manager.palette.text, visible=False)))
                 net = f'net_{index}'
@@ -512,14 +511,16 @@ class UpdatableStructurePage(QWidget):
                                     layer_style(key, 'surface', geometry.uninstanced_color)))
             if surfaces:
                 for view in design_view_options(self._component):
-                    visible = set()
+                    visible = {}
                     for index, key in enumerate(surfaces):
                         if view.surface_index is not None and view.surface_index != index:
                             continue
-                        visible.add(prefix + '/' + key)
-                        net = prefix + f'/net_{index}'
+                        surface = prefix + '/' + key
+                        visible[surface] = {}
+                        if view.surface_index is None and index == 0 and len(surfaces) > 1:
+                            visible[surface]['opacity'] = geometry.boundary_shell_opacity
                         if view.control_net:
-                            visible.add(net)
+                            visible[prefix + f'/net_{index}'] = {}
                     presets[view.key] = (design_view_title(view), visible)
         self.controls.set_layers(entries)
         self.controls.set_presets(prefix, presets)

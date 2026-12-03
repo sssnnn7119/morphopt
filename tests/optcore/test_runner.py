@@ -188,6 +188,9 @@ def test_task_continues_from_last_checkpoint(exitcode, monkeypatch):
                 return {"path_result": "saved-run", "iteration": 4}
             raise Empty
 
+        def get_nowait(self):
+            raise Empty
+
         def close(self):
             closed.append("close")
 
@@ -209,5 +212,55 @@ def test_task_continues_from_last_checkpoint(exitcode, monkeypatch):
         opt_runner._run_task(path_result=None, main_filepath="job.py")
     assert launches[1][0] is opt_runner._run_worker
     assert launches[1][1]["path_result"] == "saved-run"
-    assert launches[1][1]["target_iteration"] is None
+    assert launches[1][1]["target_iteration"] == (4 if exitcode else None)
     assert closed == ["close", "join"]
+
+
+def test_oom_restarts_with_new_worker_even_if_pool_cleanup_stalls(tmp_path, monkeypatch):
+    import psutil
+
+    script = tmp_path / "oom_task.py"
+    script.write_text('''import multiprocessing as mp
+import os
+import time
+from pathlib import Path
+import torch
+
+class ThisController:
+    def __init__(self):
+        self.path_result = str(Path.cwd())
+
+    def start_optimization(self, main_filepath):
+        self.dataqueue.put({"iteration": 1, "path_result": self.path_result})
+        self.pools = mp.get_context("spawn").Pool(1)
+        self.pools.apply_async(time.sleep, (60,))
+        Path("failed-pids").write_text(f"{os.getpid()} {self.pools._pool[0].pid}")
+        # Even a stuck pool finalizer must not prevent the next launch.
+        self.pools.terminate = lambda: time.sleep(60)
+        raise torch.OutOfMemoryError("simulated CUDA OOM after first checkpoint")
+
+    def restart_optimization(self, path_result, target_iteration):
+        Path(path_result, "resumed").write_text(f"{os.getpid()} {target_iteration}")
+''', encoding="utf-8")
+    spawn = mp.get_context("spawn")
+    launches = 0
+
+    class Finished(Exception):
+        pass
+
+    def launch(**kwargs):
+        nonlocal launches
+        if launches == 2:
+            raise Finished
+        launches += 1
+        return spawn.Process(**kwargs)
+
+    monkeypatch.setattr(opt_runner.mp, "Queue", spawn.Queue)
+    monkeypatch.setattr(opt_runner.mp, "Process", launch)
+    with pytest.raises(Finished):
+        opt_runner._run_task(None, str(script))
+    worker, fea = map(int, (tmp_path / "failed-pids").read_text().split())
+    resumed, checkpoint = map(int, (tmp_path / "resumed").read_text().split())
+    assert resumed != worker and checkpoint == 1
+    assert not psutil.pid_exists(worker)
+    assert not psutil.pid_exists(fea) or psutil.Process(fea).status() == psutil.STATUS_ZOMBIE

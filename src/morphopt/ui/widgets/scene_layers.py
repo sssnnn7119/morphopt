@@ -23,8 +23,9 @@ class SceneLayers(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._styles: dict[str, dict] = {}
+        self._defaults: dict[str, dict] = {}
         self._keys: tuple[str, ...] = ()
-        self._presets: dict[str, tuple[str, set[str]]] = {}
+        self._presets: dict[str, tuple[str, dict[str, dict]]] = {}
         self._preset_choices: dict[str, str] = {}
         self._preset_group: str | None = None
         layout = QVBoxLayout(self)
@@ -84,6 +85,7 @@ class SceneLayers(QWidget):
         if selected_key is None and selected is not None:
             selected_key = selected.data(0, Qt.ItemDataRole.UserRole)
         self._keys = tuple(key for key, _, _ in entries)
+        self._defaults = {key: defaults.copy() for key, _, defaults in entries}
         self.tree.blockSignals(True)
         try:
             self.tree.clear()
@@ -116,13 +118,13 @@ class SceneLayers(QWidget):
         """Return independent render descriptions for the currently listed layers."""
         return {key: deepcopy(self._styles[key]) for key in self._keys}
 
-    def set_presets(self, group: str, presets: dict[str, tuple[str, set[str]]]) -> None:
-        """Offer visibility presets followed by an editable custom mode.
+    def set_presets(self, group: str, presets: dict[str, tuple[str, dict[str, dict]]]) -> None:
+        """Offer layer presets followed by an editable custom mode.
 
         Args:
             group: Stable component identifier used to retain its selected preset.
-            presets: Preset keys mapped to display labels and checked layer identifiers.
-                Appearance settings remain unchanged when selecting a preset.
+            presets: Preset keys mapped to display labels and visible layers. Each visible
+                layer can override its default appearance for this view.
                 Empty presets hide the selector, as for finite-element result layers.
         """
         self._presets = presets
@@ -146,11 +148,13 @@ class SceneLayers(QWidget):
         key = self.preset.currentData()
         if key not in self._presets:
             return
-        _label, checked = self._presets[key]
+        _label, visible_layers = self._presets[key]
         self.tree.blockSignals(True)
         try:
             for index, name in enumerate(self._keys):
-                self._styles[name]['visible'] = name in checked
+                self._styles[name] = self._defaults[name] | visible_layers.get(name, {}) | {
+                    'visible': name in visible_layers,
+                }
                 self.tree.topLevelItem(index).setCheckState(
                     0, Qt.CheckState.Checked if self._styles[name]['visible'] else Qt.CheckState.Unchecked,
                 )

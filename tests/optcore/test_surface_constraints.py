@@ -1,7 +1,6 @@
 """Surface projections preserve derivatives throughout shape subproblems."""
 
 import math
-from unittest.mock import Mock
 
 import cpgeo
 import numpy as np
@@ -33,8 +32,49 @@ def cylinder(factory, radius=2.0):
 def test_cpgeo_stl_rejects_open_control_mesh(tmp_path):
     surface = cylinder(CPGEOSurface)
     with pytest.raises(ValueError):
-        surface.model.replace_control_mesh(surface.model.control_points, surface.model.triangles[:-1])
+        cpgeo.CPGEO(surface.model.control_points, surface.model.triangles[:-1])
     assert not (tmp_path / "open.stl").exists()
+
+
+def test_explicit_cpgeo_fixed_edit_survives_design_update(tmp_path):
+    surface = CPGEOSurface.initialize_cylinder(2, 4, 1, symmetries=(CPGEOSurface.mirror("xz"),))
+    state = surface.model.snapshot()
+    values = state.control_points.copy()
+    root, image, action = state.correspondence.T
+    anchor = root[(action == 0) & np.isin(root, state.fixed_control_indices)][0]
+    values[anchor, 0] += 0.01
+    with pytest.raises(ValueError):
+        surface.set_control_points(values)
+    surface.set_control_points(values, force=True)
+    fixed = surface._fixed_points.clone()
+    surface.update_variables(torch.ones_like(surface.control_points) * 0.02)
+    surface.synchronize()
+    torch.testing.assert_close(surface.control_points[surface._fixed_indices], fixed, rtol=0, atol=0)
+    surface.save(tmp_path / "constraints.npz")
+    restored = cylinder(CPGEOSurface)
+    restored.load(tmp_path / "constraints.npz")
+    restored.update_variables(torch.randn_like(restored.control_points) * 0.005)
+    pts = restored.control_points.detach().cpu().numpy()
+    np.testing.assert_array_equal(pts[image[action == 1]], pts[root[action == 1]] * [1, -1, 1])
+
+
+@pytest.mark.parametrize(("area_ratio_limit", "expect_rebuild"), [(1000., False), (1., True)])
+def test_cpgeo_restart_uses_influence_areas(tmp_path, monkeypatch, area_ratio_limit, expect_rebuild):
+    surface = cylinder(CPGEOSurface)
+    surface.initialize()
+    surface.reinitialize(0)
+    path = tmp_path / "surface.npz"
+    surface.save(path)
+
+    restored = cylinder(CPGEOSurface)
+    restored.initialize()
+    restored.load(path)
+    monkeypatch.setattr(CONSTANT.KERNEL.SURFACE, "CPGEO_AREA_IMBALANCE_THRESHOLD", area_ratio_limit)
+    restored.reinitialize(1)
+    assert bool(restored.reconstructed) == expect_rebuild
+    if not expect_rebuild:
+        torch.testing.assert_close(restored.control_points, surface.control_points, rtol=0, atol=0)
+        torch.testing.assert_close(restored.get_r(), surface.get_r())
 
 
 def test_cpgeo_polar_parameterization_has_finite_control_coordinates():
@@ -111,16 +151,20 @@ def test_cpgeo_cylinder_locks_planar_disks_before_first_reconstruction():
     assert np.isin(anchors[:, 2], [0, length]).all()
 
     # The end disks retain their fixed controls away from the cutting plane.
-    anchors = anchors[np.abs(anchors[:, 1]) > spacing * 1e-8]
-    surface.add_constraint(surface.mirror("xz", replicate_primary=False))
+    primary = anchors[anchors[:, 1] > spacing * 1e-8]
+    anchors = np.vstack([primary, primary * [1., -1., 1.]])
+    surface.add_constraint(surface.mirror("xz"))
     surface.initialize()
     surface.reinitialize_constraints()
     for _ in range(2):
         surface._reinitialize()
         surface.reinitialize_constraints()
         surface.apply_constraints()
-        np.testing.assert_array_equal(surface.control_points[surface._fixed_indices], anchors)
-        assert len(surface._fixed_indices.unique()) == len(anchors)
+        from scipy.spatial import cKDTree
+        fixed = surface.control_points[surface._fixed_indices].detach().cpu().numpy()
+        distances, indices = cKDTree(fixed).query(anchors)
+        assert distances.max() < 1e-10
+        assert len(np.unique(indices)) == len(fixed) == len(anchors)
         faces = surface.model.triangles
         for z in (0, length):
             disk = np.isclose(surface.model.control_points[:, 2], z, rtol=0, atol=1e-10)
@@ -144,19 +188,19 @@ def test_bending_actuator_keeps_mirrored_end_disks_during_reconstruction():
     surface.initialize()
     surface.reinitialize_constraints()
 
-    def fixed_triangles():
-        # Compare connectivity in anchor order; the backend renumbers the controls.
-        indices = surface._fixed_indices.numpy()
-        to_anchor = np.full(len(surface.control_points), -1)
-        to_anchor[indices] = np.arange(len(indices))
-        triangles = to_anchor[surface.model.triangles]
-        return set(map(tuple, np.sort(triangles[(triangles >= 0).all(axis=1)], axis=1)))
+    def check_mirrored_disks():
+        points = surface.model.control_points
+        cap_faces = surface.model.triangles[np.isin(surface.model.triangles, surface._fixed_indices.numpy()).all(axis=1)]
+        upper = points[cap_faces[(points[cap_faces, 1] > 0).all(axis=1)]]
+        lower = points[cap_faces[(points[cap_faces, 1] < 0).all(axis=1)]]
+        def face_set(triangles):
+            return {tuple(sorted(map(tuple, triangle))) for triangle in np.round(triangles, 10)}
+        assert len(upper) and face_set(upper * [1., -1., 1.]) == face_set(lower)
 
-    disks = fixed_triangles()
-    assert disks
+    check_mirrored_disks()
     surface.reinitialize(0)
-    assert fixed_triangles() == disks
     surface.reinitialize_constraints()
+    check_mirrored_disks()
     points = surface.model.control_points
     cap = np.isclose(points[:, 2], 0) | np.isclose(points[:, 2], 80)
     np.testing.assert_array_equal(np.sort(surface._fixed_indices.numpy()), np.flatnonzero(cap))
@@ -220,13 +264,14 @@ def test_extension_actuator_combined_symmetry_produces_meshable_inner_stl(tmp_pa
 @pytest.mark.parametrize("reverse", [False, True])
 def test_cpgeo_mirror_removes_cap_centers_without_reversing_winding(reverse):
     surface = CPGEOSurface.initialize_cylinder(3, 9, 1)
-    if reverse:
-        surface.model.replace_control_mesh(surface.model.control_points, surface.model.triangles[:, [0, 2, 1]])
     surface.initialize()
     # Both cap centers lie on the cut and are the only prescribed controls.
     centers = np.flatnonzero(np.all(surface.model.control_points[:, :2] == 0, axis=1))
     assert len(centers) == 2
-    surface._capture_fixed_controls(centers)
+    state = surface.model.snapshot()
+    faces = state.triangles[:, [0, 2, 1]] if reverse else state.triangles
+    surface.model = cpgeo.CPGEO(state.control_points, faces, state.influence_count, fixed_control_indices=centers)
+    surface._bind_native_controls()
 
     def signed_volume():
         points = surface.model.control_points
@@ -234,7 +279,7 @@ def test_cpgeo_mirror_removes_cap_centers_without_reversing_winding(reverse):
         return np.einsum("ij,ij->", a, np.cross(b, c)) / 6
 
     before = signed_volume()
-    mirror = surface.mirror("xz", replicate_primary=False)
+    mirror = surface.mirror("xz")
     surface.add_constraint(mirror)
     surface.reinitialize_constraints()
 
@@ -294,13 +339,13 @@ def test_cpgeo_cylinder_with_free_ends_remains_closed_and_updates_after_restart(
     torch.testing.assert_close(fixed.control_points, before + delta)
 
 
-def test_cpgeo_native_archive_loads_without_end_constraints(tmp_path):
+def test_cpgeo_native_archive_keeps_fixed_controls_without_named_disks(tmp_path):
     surface = cylinder(CPGEOSurface)
     path = tmp_path / "native.surface.npz"
     surface.model.save(path)
     surface.load(path)
     assert surface.end_node_set_names == ()
-    assert surface._fixed_indices is None
+    np.testing.assert_array_equal(surface._fixed_indices, surface.model.fixed_control_indices)
     surface.update_variables(torch.ones_like(surface.control_points))
     surface.save(path)
     native = cpgeo.CPGEO.load(path)
@@ -563,7 +608,7 @@ def test_cpgeo_rotation_can_run_inside_torch_func():
     gradient = torch.func.grad(loss)(points)
     expected = torch.zeros_like(points)
     # A Z translation of a primary moves every distinct control in its orbit once.
-    expected[:, 2] = torch.bincount(rotation._primary, minlength=len(points)).to(expected)
+    expected[:, 2] = torch.bincount(surface._primary, minlength=len(points)).to(expected)
     expected[surface._fixed_indices] = 0.0
     torch.testing.assert_close(gradient, expected)
     np.testing.assert_array_equal(surface.control_points[surface._fixed_indices], surface._fixed_points)
@@ -852,7 +897,7 @@ def test_shape_update_enforces_relations_and_inner_solver_is_differentiable(adap
 
 
 @pytest.mark.parametrize("radial_mirror", [True, False])
-def test_cpgeo_replicates_primary_cap_with_axial_mirror_and_rotation(radial_mirror, monkeypatch):
+def test_cpgeo_replicates_primary_cap_with_axial_mirror_and_rotation(radial_mirror):
     """A perturbed cavity with unequal end radii must inherit the positive half's cap."""
     from scipy.spatial import cKDTree
 
@@ -864,15 +909,15 @@ def test_cpgeo_replicates_primary_cap_with_axial_mirror_and_rotation(radial_mirr
         generators.insert(0, surface.mirror("xz"))
     for generator in generators:
         surface.add_constraint(generator)
-    replicate = Mock(wraps=surface.model.symmetry)
-    monkeypatch.setattr(surface.model, "symmetry", replicate)
     surface.initialize()
+    native = surface.model
     for stage in range(2):
         if stage:
             surface.synchronize()
             surface.reinitialize(0)
         surface.reinitialize_constraints()
-        assert replicate.call_count == stage + 1
+        assert surface.model is native
+        assert len(native.correspondence) == len(surface.control_points)
         anchors = surface._fixed_points.clone()
         for height in (0, 12):
             disk = anchors[torch.isclose(anchors[:, 2], anchors.new_tensor(height))]

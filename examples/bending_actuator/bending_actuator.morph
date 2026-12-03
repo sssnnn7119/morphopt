@@ -290,8 +290,7 @@
                   "type": "CPGEOMirror",
                   "params": {
                     "plane": "xz",
-                    "offset": 0.0,
-                    "replicate_primary": true
+                    "offset": 0.0
                   },
                   "surface_index": 1
                 },
@@ -299,8 +298,7 @@
                   "type": "CPGEOMirror",
                   "params": {
                     "plane": "xz",
-                    "offset": 0.0,
-                    "replicate_primary": true
+                    "offset": 0.0
                   },
                   "surface_index": 0
                 }
