@@ -8,6 +8,7 @@ dependencies = [
     "torch>=2.9.1",
     "torchvision>=0.15.1",
     "numpy>=2.0.0",
+    "psutil>=5.9",
     "pypardiso>=0.4.7",
     "pyside6>=6.8.0",
     "pyvista>=0.47.1",
@@ -23,7 +24,7 @@ dependencies = [
     "trimesh>=4.11.5",
     "networkx>=3.6.1",
     "scipy>=1.17.1",
-    "cpgeo>=2.1.1",
+    "cpgeo>=2.1.2",
 ]
 
 [project.scripts]

@@ -296,8 +296,8 @@ class CPGEOSurface(ControlPointSurface):
     def reinitialize(self, iteration: int, *args: object, **kwargs: object) -> None:
         """Reconstruct the CPGEO control mesh when its sampling-area distribution becomes unbalanced.
 
-        The first call also performs reconstruction. Rebuilding can change the number of control
-        points, so basis and geometry caches are refreshed before the next subproblem.
+        A new surface is reconstructed on its first iteration. A restored control mesh
+        follows the same influence-area check as a continuing optimization.
 
         Args:
             iteration (int): Iteration index associated with the saved or current model state.
@@ -486,7 +486,10 @@ class CPGEOSurface(ControlPointSurface):
         self._bind_native_controls()
         if self._symmetry is not None:
             self._symmetry.reinitialize(self)
-        self._is_first_initialize = True
+        else:
+            self.pre_load()
+        self._is_first_initialize = False
+        self.reconstructed = False
 
     def get_mesh(self):
         """Get the PyVista mesh from the synchronized CPGEO model.

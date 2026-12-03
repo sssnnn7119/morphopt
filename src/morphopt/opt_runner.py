@@ -10,6 +10,31 @@ from multiprocessing.queues import Queue
 logger = logging.getLogger(__name__)
 
 
+def _finish_failed_worker(process: mp.Process) -> None:
+    """Reap a failed segment even if its multiprocessing pool hangs during teardown."""
+    process.join(timeout=5)
+    if not process.is_alive():
+        return
+    import psutil
+
+    # Freeze the pool owner before enumerating its children so its management
+    # thread cannot spawn replacements while we kill outstanding FEA workers.
+    try:
+        owner = psutil.Process(process.pid)
+        owner.suspend()
+        try:
+            for child in reversed(owner.children(recursive=True)):
+                try:
+                    child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+        finally:
+            owner.kill()
+    except psutil.NoSuchProcess:
+        pass
+    process.join()
+
+
 def _main_script(path_result: str | None) -> str:
     """Locate the initial task or the archived script of a resumed run.
 
@@ -148,6 +173,14 @@ def _run_task(
                 except Empty:
                     if process.is_alive():
                         continue
+                    # The worker may have flushed a final checkpoint or failure
+                    # between the timeout and the exit check.
+                    try:
+                        progress = path_queue.get_nowait()
+                    except Empty:
+                        break
+                if progress.get("failed"):
+                    _finish_failed_worker(process)
                     break
                 path_result = progress["path_result"]
                 completed = progress["iteration"]
@@ -160,8 +193,13 @@ def _run_task(
                         "Optimization failed before the first completed iteration "
                         f"(exit code {exitcode}). See the worker traceback."
                     )
-                print(f"Process failed with exit code {exitcode}, continuing...")
-            target_iteration = None
+                print(
+                    f"Worker exited with code {exitcode}. Restarting from checkpoint "
+                    f"{completed} in {path_result}.", flush=True,
+                )
+                target_iteration = completed
+            else:
+                target_iteration = None
     finally:
         path_queue.close()
         path_queue.join_thread()
@@ -226,5 +264,11 @@ def _run_worker(
         logger.exception(
             "Optimization worker failed; result folder: %s", controller.path_result
         )
+        if pathqueue is not None:
+            pathqueue.put({"failed": True})
+        pool = getattr(controller, "pools", None)
+        if pool is not None:
+            pool.terminate()
+            pool.join()
         raise
     return controller.path_result

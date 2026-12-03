@@ -58,6 +58,25 @@ def test_explicit_cpgeo_fixed_edit_survives_design_update(tmp_path):
     np.testing.assert_array_equal(pts[image[action == 1]], pts[root[action == 1]] * [1, -1, 1])
 
 
+@pytest.mark.parametrize(("area_ratio_limit", "expect_rebuild"), [(1000., False), (1., True)])
+def test_cpgeo_restart_uses_influence_areas(tmp_path, monkeypatch, area_ratio_limit, expect_rebuild):
+    surface = cylinder(CPGEOSurface)
+    surface.initialize()
+    surface.reinitialize(0)
+    path = tmp_path / "surface.npz"
+    surface.save(path)
+
+    restored = cylinder(CPGEOSurface)
+    restored.initialize()
+    restored.load(path)
+    monkeypatch.setattr(CONSTANT.KERNEL.SURFACE, "CPGEO_AREA_IMBALANCE_THRESHOLD", area_ratio_limit)
+    restored.reinitialize(1)
+    assert bool(restored.reconstructed) == expect_rebuild
+    if not expect_rebuild:
+        torch.testing.assert_close(restored.control_points, surface.control_points, rtol=0, atol=0)
+        torch.testing.assert_close(restored.get_r(), surface.get_r())
+
+
 def test_cpgeo_polar_parameterization_has_finite_control_coordinates():
     points = np.array([[1., 1., 1.], [1., -1., -1.], [-1., 1., -1.], [-1., -1., 1.]])
     faces = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])
