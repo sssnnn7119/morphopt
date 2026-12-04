@@ -14,7 +14,6 @@ import torch
 import torchfea
 
 from ...postprocess import IterationModel, cpu_torch_defaults, normalize_export_name
-from ...postprocess.archive import load_solved_model
 from ..i18n import localized_message
 from .fields import joint_parameter_issue
 
@@ -101,7 +100,11 @@ class FiniteElementSession:
         self.select_result(self._original_result(source))
 
     def select_result(self, entry: FiniteElementResult) -> None:
-        """Load a fresh private model so edits never mutate stored results.
+        """Reuse the private model across saved cases of the same iteration.
+
+        Loading a model initializes its elements, materials and coordinate maps.
+        Only the solution and work conditions change between its original cases.
+        Reload after load edits or when selecting a different model archive.
 
         Args:
             entry (FiniteElementResult): Navigation, schema, or history entry being inspected.
@@ -117,8 +120,21 @@ class FiniteElementSession:
                 controller = torchfea.load_model(str(entry.model_path))
                 result = None
             else:
-                controller, result = load_solved_model(entry.model_path, entry.result_path)
+                reuse_model = (
+                    self.selected_result is not None
+                    and self.selected_result.model_path == entry.model_path
+                    and self.result is not None
+                )
+                controller = (
+                    self.controller
+                    if reuse_model
+                    else torchfea.load_model(str(entry.model_path))
+                )
+                result = torchfea.solver.StaticResult.load(str(entry.result_path))
+                previous = controller.assembly.get_work_conditions()
+                controller.assembly.set_work_conditions(result.work_conditions)
                 if result.model_hash != controller.get_model_hash():
+                    controller.assembly.set_work_conditions(previous)
                     raise ValueError(localized_message("ui.fea.model_result_mismatch"))
                 if not result.converged:
                     result = None
