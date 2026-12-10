@@ -81,7 +81,7 @@ def test_extension_labels_use_field_descriptions_and_format_names():
 
 
 def test_result_options_keep_sparse_original_cases_and_separate_model_contexts(
-    iteration_model, tmp_path
+    iteration_model, tmp_path, monkeypatch
 ):
     source, _, original_result = iteration_model
     session = FiniteElementSession()
@@ -92,6 +92,12 @@ def test_result_options_keep_sparse_original_cases_and_separate_model_contexts(
             another_case = controller.solve(if_initialize=False)
             assert another_case.converged
             another_case.save(str(source.model_path.parent / "result_7_iter_3.npz"))
+        loads = []
+        load_model = torchfea.load_model
+        def counted_load(path):
+            loads.append(path)
+            return load_model(path)
+        monkeypatch.setattr(torchfea, 'load_model', counted_load)
         options = session.result_options(source.folder, source.iteration)
         assert [entry.source.case for entry in options] == ["0", "7"]
         session.select_result(options[1])
@@ -100,6 +106,11 @@ def test_result_options_keep_sparse_original_cases_and_separate_model_contexts(
         session.select_result(options[0])
         assert session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.002)
         assert torch.allclose(session.result.GC, original_result.GC)
+        assert len(loads) == 1
+        session.apply_loads({'body_force': (True, [0.01, 0.0, 0.0])})
+        session.select_result(options[0])
+        assert len(loads) == 2
+        assert session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.002)
 
         shutil.copyfile(source.model_path, session.directory / "solved_model.npz")
         shutil.copyfile(options[0].result_path, session.directory / "result.npz")
@@ -724,24 +735,48 @@ def test_case_layer_selection_and_reanalysis_source_stay_synchronized(iteration_
         def apply_theme(self): pass
 
     monkeypatch.setattr(finite_element, 'PlotViewport', Viewport)
-    source, _, _ = iteration_model
+    source, controller, _ = iteration_model
+    loads = []
+    load_model = torchfea.load_model
+    def counted_load(path):
+        loads.append(path)
+        return load_model(path)
+    monkeypatch.setattr(torchfea, 'load_model', counted_load)
     original = source.model_path.parent / 'result_0_iter_3.npz'
-    shutil.copyfile(original, original.with_name('result_7_iter_3.npz'))
+    with cpu_torch_defaults():
+        other_result = torchfea.solver.StaticResult.load(str(original))
+        other_result.work_conditions.load_info['body_force'] *= 2
+        other_result.GC *= 2
+        controller.assembly.set_work_conditions(other_result.work_conditions)
+        other_result.model_hash = controller.get_model_hash()
+        other_result.save(str(original.with_name('result_7_iter_3.npz')))
     page = finite_element.FiniteElementPage()
     try:
         page.import_iteration(source.folder, 3)
         assert page.layers.tree.topLevelItemCount() == 2
+        with cpu_torch_defaults():
+            first_scene = page._case_geometry(page.cases[0], 'U')
+            second_scene = page._case_geometry(page.cases[1], 'U')
+        np.testing.assert_allclose(second_scene[1]['body-1'], 2 * first_scene[1]['body-1'])
+        assert page.session.load_values()[0][-1][0] == pytest.approx(0.002)
+        assert len(loads) == 1
         assert isinstance(page.cases, tuple)
         assert not any(key == "ui.fea.result_selection" for _, key in page._texts)
         page.layers.tree.topLevelItem(1).setCheckState(0, Qt.CheckState.Checked)
         page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(1))
         assert page.current_result == page.cases[1]
         assert page.session.selected_result.source.case == '7'
+        assert page.session.load_values()[0][-1][0] == pytest.approx(0.004)
         page.layers.opacity.setValue(.4)
         page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(0))
         assert page.layers.tree.currentItem() is page.layers.tree.topLevelItem(0)
         assert page.layers.styles['original_7']['opacity'] == .4
+        assert page.session.load_values()[0][-1][0] == pytest.approx(0.002)
         assert all(layer['visible'] for layer in page.layers.styles.values())
+        with cpu_torch_defaults():
+            assert page._case_geometry(page.cases[0], 'U')[0] is first_scene[0]
+            assert page._case_geometry(page.cases[1], 'U')[0] is second_scene[0]
+        assert len(loads) == 1
     finally:
         page.close_cleanup()
         page.deleteLater()

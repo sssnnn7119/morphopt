@@ -22,7 +22,7 @@ class PolynomialBarrier:
 
     @contextmanager
     def calibration_probe(self) -> Iterator[None]:
-        """Omit roundoff-sized activations when estimating a gradient ratio."""
+        """Price active samples using at least the slope at one transition width."""
         self._calibrating = True
         try:
             yield
@@ -87,6 +87,11 @@ class PolynomialBarrier:
         index = torch.where(z > floor)[0]
         active = z[index]
         penalty = active.pow(p)
+        if self._calibrating:
+            # A grazing probe has slope p*z**(p-1) near zero. Inverting that
+            # slope would lock in an arbitrarily large weight for later steps.
+            # Integrate p*max(1,z)**(p-1) for the calibration gradient only.
+            penalty = torch.where(active < 1, p * active, penalty + (p - 1))
         if self.excess_weight:
             # Each entry is one sample (or one distance pair). The added
             # term uses the same exponent and is confined to unsafe samples.

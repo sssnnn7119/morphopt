@@ -6,21 +6,22 @@ import codecs
 from pathlib import Path
 
 import numpy as np
+import torchfea
 from PySide6.QtCore import QProcess, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
-    QGroupBox,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
-    QScrollArea,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -40,6 +41,8 @@ from ...postprocess import (
     cpu_torch_defaults,
     normalize_export_name,
 )
+from ...postprocess.archive import load_solved_model
+from ...postprocess.visualization import add_result_layers, finite_element_scene
 from ..application.fields import load_value_fields
 from ..application.finite_element import (
     FiniteElementResult,
@@ -56,17 +59,16 @@ from ..processes import start_worker
 from ..theme import theme_manager
 from ..visualization.rendering import add_orientation_axes
 from .file_dialogs import choose_directory, choose_save_file
+from .scene_layers import SceneLayers, layer_style
 from .sequence_input import SequenceInput
 from .viewport import PlotViewport
-from .scene_layers import SceneLayers, layer_style
-from ...postprocess.archive import load_solved_model
-from ...postprocess.visualization import finite_element_scene, add_result_layers
 
 
 class FiniteElementPage(QWidget):
     """Inspect finite-element results, edit analysis loads, run analyses, and export selected
     fields.
     """
+
     selectionChanged = Signal(str, int)
     busyChanged = Signal(bool)
 
@@ -200,9 +202,9 @@ class FiniteElementPage(QWidget):
         self.analysis_tabs = QTabWidget()
         col.removeWidget(self.loads_group)
         col.removeWidget(self.exports_group)
-        self.analysis_tabs.addTab(self.loads_group, tr('ui.fea.loads'))
-        self.analysis_tabs.addTab(self.exports_group, tr('ui.fea.export'))
-        self.analysis_tabs.addTab(self.output, tr('ui.scene_layers.solve_log'))
+        self.analysis_tabs.addTab(self.loads_group, tr("ui.fea.loads"))
+        self.analysis_tabs.addTab(self.exports_group, tr("ui.fea.export"))
+        self.analysis_tabs.addTab(self.output, tr("ui.scene_layers.solve_log"))
         col.addWidget(self.analysis_tabs, 2)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -295,6 +297,7 @@ class FiniteElementPage(QWidget):
         self._update_buttons()
 
     def _iteration_changed(self, *_args) -> None:
+        self._layer_data.clear()
         self._update_cases()
         self._load_selected()
         if self._has_selected_model():
@@ -310,7 +313,11 @@ class FiniteElementPage(QWidget):
     def _update_cases(self, selected: FiniteElementResult | None = None) -> None:
         selected = selected or self.current_result
         iteration = self.iterations.currentData()
-        self.cases = self.session.result_options(self._folder, iteration) if iteration is not None else ()
+        self.cases = (
+            self.session.result_options(self._folder, iteration)
+            if iteration is not None
+            else ()
+        )
         self._sync_layers(selected)
 
     def import_iteration(self, folder: str, iteration: int) -> None:
@@ -341,6 +348,9 @@ class FiniteElementPage(QWidget):
         entry = self.current_result
         if entry is None:
             return
+        # Discard the unsolved load-edit preview before restoring a saved solution.
+        if self.session.result is None:
+            self._layer_data.clear()
         try:
             self.session.select_result(entry)
         except Exception as exc:
@@ -354,7 +364,6 @@ class FiniteElementPage(QWidget):
         self.output.setPlainText(
             entry.log_path.read_text(encoding="utf-8") if entry.log_path else ""
         )
-        self._layer_data.clear()
         self._populate_loads()
         if entry.is_original:
             self._set_status("imported", iteration=entry.source.iteration)
@@ -678,24 +687,47 @@ class FiniteElementPage(QWidget):
         colors = theme_manager.palette.viewer.geometry.instance_colors
         for index, entry in enumerate(self.cases):
             if entry.is_original:
-                label = (tr("ui.fea.original_case", case=entry.source.case)
-                         if entry.source.case is not None else tr("ui.fea.model_loads"))
+                label = (
+                    tr("ui.fea.original_case", case=entry.source.case)
+                    if entry.source.case is not None
+                    else tr("ui.fea.model_loads")
+                )
             else:
-                label = tr("ui.fea.analysis_result", number=entry.number,
-                           time=entry.created_at.strftime("%H:%M:%S"))
-            style = layer_style(entry.key, 'surface', colors[index % len(colors)],
-                                visible=entry.key == selected_key)
-            style.update(scalars=True, case=entry.source.case, analysis=not entry.is_original,
-                         iteration=entry.source.iteration, model_path=str(entry.model_path),
-                         result_path=str(entry.result_path) if entry.result_path else None)
+                label = tr(
+                    "ui.fea.analysis_result",
+                    number=entry.number,
+                    time=entry.created_at.strftime("%H:%M:%S"),
+                )
+            style = layer_style(
+                entry.key,
+                "surface",
+                colors[index % len(colors)],
+                visible=entry.key == selected_key,
+            )
+            style.update(
+                scalars=True,
+                case=entry.source.case,
+                analysis=not entry.is_original,
+                iteration=entry.source.iteration,
+                model_path=str(entry.model_path),
+                result_path=str(entry.result_path) if entry.result_path else None,
+            )
             entries.append((entry.key, label, style))
         self.layers.set_layers(entries, selected_key=selected_key)
         self.layers.tree.blockSignals(True)
         try:
             for index, entry in enumerate(self.cases):
                 item = self.layers.tree.topLevelItem(index)
-                item.setToolTip(0, tr("ui.fea.result_hint", iteration=entry.source.iteration,
-                                     case=entry.source.case if entry.source.case is not None else "—"))
+                item.setToolTip(
+                    0,
+                    tr(
+                        "ui.fea.result_hint",
+                        iteration=entry.source.iteration,
+                        case=entry.source.case
+                        if entry.source.case is not None
+                        else "—",
+                    ),
+                )
         finally:
             self.layers.tree.blockSignals(False)
 
@@ -704,18 +736,40 @@ class FiniteElementPage(QWidget):
         if item is not None and self.current_result != self.session.selected_result:
             self._load_selected()
 
-    def _case_geometry(self, entry: FiniteElementResult, field: str | None) -> tuple[dict, dict]:
-        """Cache immutable meshes and field arrays for overlays in the current iteration."""
+    def _case_geometry(
+        self, entry: FiniteElementResult, field: str | None
+    ) -> tuple[dict, dict]:
+        """Cache meshes and contours without reinitializing a model for each overlay.
+
+        Cases saved from the same model share its initialized assembly. Restore
+        the selected case after extracting another case so load editing and
+        result export keep using the user's selection.
+        """
         key = (entry, field, self.deformed.isChecked())
         if key in self._layer_data:
             return self._layer_data[key]
         if entry == self.session.selected_result:
             controller, result = self.session.controller, self.session.result
         elif entry.result_path is not None:
-            controller, result = load_solved_model(entry.model_path, entry.result_path)
+            selected = self.session.selected_result
+            if selected is not None and selected.model_path == entry.model_path:
+                controller = self.session.controller
+                result = torchfea.solver.StaticResult.load(str(entry.result_path))
+            else:
+                controller, result = load_solved_model(
+                    entry.model_path, entry.result_path
+                )
         else:
             return {}, {}
-        meshes, values = finite_element_scene(controller, result, field, deformed=self.deformed.isChecked())
+        original = controller.assembly.get_work_conditions()
+        try:
+            if result is not None:
+                controller.assembly.set_work_conditions(result.work_conditions)
+            meshes, values = finite_element_scene(
+                controller, result, field, deformed=self.deformed.isChecked()
+            )
+        finally:
+            controller.assembly.set_work_conditions(original)
         self._layer_data[key] = meshes, values
         return meshes, values
 
@@ -731,16 +785,32 @@ class FiniteElementPage(QWidget):
                 scene = []
                 for entry in self.cases:
                     layer = layers.get(entry.key)
-                    if layer and layer['visible']:
-                        meshes, values = self._case_geometry(entry, field if layer['scalars'] else None)
-                        scene.append((entry.key, meshes, values if layer['scalars'] else {}, layer))
+                    if layer and layer["visible"]:
+                        meshes, values = self._case_geometry(
+                            entry, field if layer["scalars"] else None
+                        )
+                        scene.append(
+                            (
+                                entry.key,
+                                meshes,
+                                values if layer["scalars"] else {},
+                                layer,
+                            )
+                        )
                 render_style = theme_manager.palette.viewer.render
+
                 def build(plotter):
-                    add_result_layers(plotter, scene, field, colormap=render_style.result_colormap,
-                                      text_color=theme_manager.palette.text,
-                                      nan_color=theme_manager.palette.neutral,
-                                      minimum_span=render_style.minimum_scalar_span)
+                    add_result_layers(
+                        plotter,
+                        scene,
+                        field,
+                        colormap=render_style.result_colormap,
+                        text_color=theme_manager.palette.text,
+                        nan_color=theme_manager.palette.neutral,
+                        minimum_span=render_style.minimum_scalar_span,
+                    )
                     add_orientation_axes(plotter)
+
                 self.viewport.rebuild(build)
             self._render_pending = False
         except Exception as exc:
@@ -763,7 +833,9 @@ class FiniteElementPage(QWidget):
     def apply_language(self) -> None:
         """Update visible labels using the active application locale."""
         self.layers.apply_language()
-        for index, key in enumerate(('ui.fea.loads', 'ui.fea.export', 'ui.scene_layers.solve_log')):
+        for index, key in enumerate(
+            ("ui.fea.loads", "ui.fea.export", "ui.scene_layers.solve_log")
+        ):
             self.analysis_tabs.setTabText(index, tr(key))
         for widget, key in self._texts:
             if isinstance(widget, QGroupBox):
@@ -802,7 +874,7 @@ class FiniteElementPage(QWidget):
         """Release the previous task's models, layers, edits and output."""
         self.session.close()
         self.session = FiniteElementSession()
-        self._folder = ''
+        self._folder = ""
         self._layer_data.clear()
         self.layers.reset()
         self.cases = ()
@@ -814,7 +886,7 @@ class FiniteElementPage(QWidget):
         self._loading = False
         self.output.clear()
         self.status.clear()
-        self._status_key = ''
+        self._status_key = ""
         self._result_fields = None
         self.viewport.rebuild(lambda _plotter: None)
         self._update_buttons()

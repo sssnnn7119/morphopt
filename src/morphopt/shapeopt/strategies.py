@@ -93,8 +93,8 @@ class AdaptiveShapeUpdate(UpdateStrategy):
                 are within the continuation band.
             violation_tolerance (float): Reference violation magnitude expressed in barrier
                 transition-width units.
-            weight_change_limit (float): Cap on the safety factor applied to the
-                predicted gain when pricing the next local surcharge.
+            weight_change_limit (float): Maximum local surcharge growth per retry,
+                relative to the previous coefficient or one on the first retry.
             max_solves (int): Maximum solves per outer update, including any penalty retries.
         """
         if not 0 <= final_tolerance <= initial_tolerance < 1 / 3:
@@ -320,10 +320,11 @@ class AdaptiveShapeUpdate(UpdateStrategy):
                     cost = weights[name] * (
                         unit_penalties[name].item() - trial.penalties[name]
                     )
-                    weight = max(1.0, factor * surcharges.get(name, 0.0))
-                    surcharges[name] = (
-                        max(weight, factor * gain / cost) if cost > 0 else weight
-                    )
+                    previous = surcharges.get(name, 0.0)
+                    weight = max(1.0, factor * previous)
+                    if cost > 0:
+                        weight = max(weight, factor * gain / cost)
+                    surcharges[name] = min(weight, self.weight_change_limit * max(1.0, previous))
                 logger.info("Shape retry: local excess coefficients=%s", surcharges)
         return candidate
 

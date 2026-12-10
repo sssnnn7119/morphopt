@@ -967,9 +967,11 @@ The default parameters for `AdaptiveShapeUpdate` are as follows.
 | `final_tolerance` | `0.0` | The final geometry has a relaxation ratio. 0 corresponds to the original distance requirements. |
 | `tightening_increment` | `0.0002` | The reduction ratio deducted each time it is tightened |
 | `violation_tolerance` | `0.1` | Reference violation level measured in obstacle function transition width |
-| `weight_change_limit` | `10.0` | Upper limit of the predicted safety factor gain during recalculation |
+| `weight_change_limit` | `10.0` | Maximum growth factor per local surcharge retry, starting from a reference of 1 |
 
 The strategy differentiates with respect to the subproblem variables through the fixed-control and symmetry conditions. It probes both signs of the physical descent direction and calibrates each penalty using the larger penalty gradient norm. A penalty retains its default coefficient until a probe produces a nonzero gradient from a violation above roundoff. Subsequent coefficients scale with the ratio of the current physical objective gradient norm to its norm at calibration. A stationary objective retains the last nonzero norm.
+
+For calibration, each active sample uses a slope of $p\max(1,z)^{p-1}$. The inner solve still uses the original power penalty. On resume, each saved weight is restored if its record includes the reference design gradient norm.
 
 The violation degree at each sampling point is measured according to $z=[(f-f_{\mathrm{start}})/w]_+$. $w$ represents the penalty width, $z=0$ indicates that the penalty term is not yet activated, and $z=1$ signifies that the local penalty value $z^p$ has reached 1. The power $p$ determines the rate at which the penalty value increases. The surface penalty value is calculated based on area integration, while the wall thickness penalty value is calculated based on candidate point integration.
 
@@ -979,10 +981,10 @@ Each sub-solution can be executed up to `max_step_iter` steps. Each outer update
 
 The updater directly submits the solution from the last sub-optimization. Residual violations proceed to the next round of finite element calculations as the design progresses. The actual displacement of control points is determined by the sub-problem losses, the upper limit of the step size, and the fixed or symmetric conditions of the geometry itself.
 
-The calibration uses the physical gradient at the origin of the subproblem $g_0=\nabla_xm(0)$. Along the direction of the gradient decrease and the opposite direction of the original control points, a trial is conducted to explore the upper limit of allowable displacement by 50%. The control points with zero gradient do not move. Let $p_{c,b}=\nabla_xP_c(x_b)$, and the weights of the valid trials on both sides are
+The calibration uses the physical gradient at the origin of the subproblem $g_0=\nabla_xm(0)$. Along the direction of the gradient decrease and the opposite direction of the original control points, a trial is conducted to explore the upper limit of allowable displacement by 50%. The control points with zero gradient do not move. Let $p_{c,b}$ denote the probe gradient with the larger norm. The base weight is
 
 $$
-\lambda_c=\max_{b\in\{+,-\}}
+\lambda_c=
 \max\left\{2\frac{[-g_0^Tp_{c,b}]_+}{\|p_{c,b}\|^2},
 0.25\frac{\|g_0\|}{\|p_{c,b}\|}\right\}.
 $$
