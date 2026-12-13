@@ -20,6 +20,7 @@ from .cpgeo_constraints import (
     CPGEOSurfaceRelationConstraint,
     _CPGEOSymmetryConstraint,
 )
+from .grouped_basis import GroupedBasis
 from .mesh_surface import _save_triangle_stl
 
 if TYPE_CHECKING:
@@ -236,9 +237,8 @@ class CPGEOSurface(ControlPointSurface):
         """
         uv_np = uv.detach().cpu().numpy().reshape(-1, 2)
         basis = self.model.basis_uv(uv_np)
-        return self._map(
-            self._cps.new_tensor(basis.value), self._basis_indices(basis), len(uv_np)
-        )
+        grid = GroupedBasis(self._basis_indices(basis), len(uv_np), (self._cps.new_tensor(basis.value),))
+        return grid(self._cps)[0]
 
     def get_normals(self, uv: torch.Tensor) -> torch.Tensor:
         """Compute normals at given UV coordinates using the CPGEO model.
@@ -253,8 +253,7 @@ class CPGEOSurface(ControlPointSurface):
         basis = self.model.basis_uv(uv_np, derivative=1)
         indices = self._basis_indices(basis)
         du, dv = self._cps.new_tensor(basis.first).T
-        rdu = self._map(du, indices, len(uv_np))
-        rdv = self._map(dv, indices, len(uv_np))
+        rdu, rdv = GroupedBasis(indices, len(uv_np), (du, dv))(self._cps)
 
         normals = torch.cross(rdv, rdu, dim=1)
         normals = normals / torch.norm(normals, dim=1, keepdim=True)

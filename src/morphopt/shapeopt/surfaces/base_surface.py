@@ -14,6 +14,7 @@ import torch
 from ...constants import CONSTANT
 from ...optcore.modelparams.base_model_component import BaseModelComponent
 from .base_constraints import BaseSurfaceConstraints
+from .grouped_basis import GroupedBasis
 
 if TYPE_CHECKING:
     from multiprocessing.pool import Pool
@@ -996,7 +997,7 @@ class BaseSurface(BaseModelComponent):
 
 
 class ControlPointSurface(BaseSurface):
-    """Evaluate a control-point surface with cached sparse basis coefficients.
+    """Evaluate a control-point surface with grouped basis coefficients.
 
     Positions and parameter derivatives remain differentiable with respect to the live
     control-point tensor. Preloaded basis coefficients and FE-node parameter coordinates are
@@ -1004,21 +1005,8 @@ class ControlPointSurface(BaseSurface):
     remeshing.
     """
 
-    class PreLoadData:
-        """
-        Class to handle the preloaded data for the surface.
-
-        Attributes:
-            uv (torch.Tensor): The preloaded UV parameters for the surface.
-            cp_weights (torch.Tensor): The preloaded weights for the control points.
-            cp_weights_du (torch.Tensor): The preloaded derivative of the weights with respect to the `first` parameter.
-            cp_weights_dv (torch.Tensor): The preloaded derivative of the weights with respect to the `second` parameter.
-            cp_weights_du2 (torch.Tensor): The preloaded second derivative of the weights with respect to the `first` parameter.
-            cp_weights_dudv (torch.Tensor): The preloaded mixed derivative of the weights with respect to the `first` and `second` parameters.
-            cp_weights_dv2 (torch.Tensor): The preloaded second derivative of the weights with respect to the `second` parameter.
-            indices (torch.Tensor): The flattened preload indices for scatter-add mapping.
-            faces (torch.Tensor | None): Optional mesh face connectivity for the preload points.
-        """
+    class PreLoadData(GroupedBasis):
+        """Pack position, u, v, uu, uv and vv weights on one sampling grid."""
 
         def __init__(
             self,
@@ -1051,29 +1039,20 @@ class ControlPointSurface(BaseSurface):
                     records.
                 faces (torch.Tensor): Face selection or mesh connectivity required by the selected
                     surface operation.
-            """
-            self.uv = uv
-            self.cp_weights = cp_weights
-            self.cp_weights_du = cp_weights_du
-            self.cp_weights_dv = cp_weights_dv
-            self.cp_weights_du2 = cp_weights_du2
-            self.cp_weights_dudv = cp_weights_dudv
-            self.cp_weights_dv2 = cp_weights_dv2
-            self.indices = indices
-            self.faces = faces
-
-        @property
-        def num_points(self) -> int:
-            """Count cached parameter-space evaluation points.
 
             Returns:
-                int: Number of rows in the preload UV array.
+                None: The sampling grid and basis coefficients are ready for evaluation.
             """
-            return int(self.uv.shape[0])
+            super().__init__(indices, len(uv), (
+                cp_weights, cp_weights_du, cp_weights_dv,
+                cp_weights_du2, cp_weights_dudv, cp_weights_dv2,
+            ))
+            self.uv = uv
+            self.faces = faces
 
         def to_device(
             self, device: torch.device
-        ) -> BaseSurface.ControlPointSurface.PreLoadData:
+        ) -> ControlPointSurface.PreLoadData:
             """Move cached parameters, basis stencils, and connectivity to the requested device.
 
             Args:
@@ -1084,13 +1063,9 @@ class ControlPointSurface(BaseSurface):
                 Self: The same preload object after its tensors have been moved.
             """
             self.uv = self.uv.to(device)
-            self.cp_weights = self.cp_weights.to(device)
-            self.cp_weights_du = self.cp_weights_du.to(device)
-            self.cp_weights_dv = self.cp_weights_dv.to(device)
-            self.cp_weights_du2 = self.cp_weights_du2.to(device)
-            self.cp_weights_dudv = self.cp_weights_dudv.to(device)
-            self.cp_weights_dv2 = self.cp_weights_dv2.to(device)
-            self.indices = self.indices.to(device)
+            self.order = self.order.to(device)
+            self.inverse = self.inverse.to(device)
+            self.blocks = [(columns.to(device), weights.to(device)) for columns, weights in self.blocks]
             self.faces = self.faces.to(device)
             return self
 
@@ -1147,28 +1122,6 @@ class ControlPointSurface(BaseSurface):
     def synchronize(self) -> None:
         """Synchronize the surface state with its model."""
 
-    def _map(
-        self, weights: torch.Tensor, indices: torch.Tensor, num_pts: int = None
-    ) -> torch.Tensor:
-        """Accumulate sparse basis contributions from the live control-point tensor.
-
-        Args:
-            weights (torch.Tensor): Integration, basis, or rational weights aligned with the
-                corresponding points.
-            indices (torch.Tensor): Indices aligned with the input points, variables, or mesh
-                records.
-            num_pts (int): Number of surface queries represented by the sparse coefficients.
-
-        Returns:
-            torch.Tensor: Evaluated Cartesian values or derivatives with shape (num_pts, 3),
-                retaining control-point gradients.
-        """
-        if num_pts is None:
-            num_pts = indices[0].max().item() + 1
-
-        contributions = self._cps[indices[1]] * weights.to(self._cps)[:, None]
-        return self._cps.new_zeros((num_pts, 3)).index_add_(0, indices[0], contributions)
-
     def apply_preload_data(self, preload: ControlPointSurface.PreLoadData) -> None:
         """Apply a standardized preload container to the interface.
 
@@ -1221,71 +1174,84 @@ class ControlPointSurface(BaseSurface):
             raise RuntimeError("Preload data has not been initialized.")
         return self._preload_data
 
-    def get_r(self, preload_data: ControlPointSurface.PreLoadData | None = None):
-        """Get the point coordinates of the surface.
+    def _evaluate(
+        self, preload_data: ControlPointSurface.PreLoadData | None, first_order: int, last_order: int,
+    ) -> tuple[torch.Tensor, ...]:
+        """Evaluate consecutive derivative orders with one gather per group.
 
         Args:
-            preload_data (ControlPointSurface.PreLoadData | None): Optional external preload data.
+            preload_data (PreLoadData | None): External samples or the surface's own grid.
+            first_order (int): Lowest requested order, with zero denoting position.
+            last_order (int): Highest requested order, up to two.
 
         Returns:
-            torch.Tensor: The point coordinates of the surface.
+            tuple[torch.Tensor, ...]: Oriented fields in increasing derivative order.
         """
         preload = preload_data if preload_data is not None else self.preload_data
-        return self._map(
-            preload.cp_weights, preload.indices, num_pts=preload.num_points
-        )
+        # Each order occupies consecutive rows in (r), (du, dv), (duu, duv, dvv).
+        boundaries = (0, 1, 3, 6)
+        fields = slice(boundaries[first_order], boundaries[last_order + 1])
+        raw = iter(preload(self._cps, fields).unbind(0))
+        values = []
+        if first_order == 0:
+            values.append(next(raw))
+        if first_order <= 1 <= last_order:
+            du, dv = next(raw), next(raw)
+            values.append(torch.stack((du if self.flip else -du, dv), dim=2))
+        if last_order == 2:
+            duu, duv, dvv = raw
+            if not self.flip:
+                duv = -duv
+            values.append(torch.stack((duu, duv, duv, dvv), dim=2).unflatten(2, (2, 2)))
+        return tuple(values)
 
-    def get_rdu(self, preload_data: ControlPointSurface.PreLoadData | None = None):
-        """Get the first partial derivatives of the surface.
+    def get_r(self, preload_data: ControlPointSurface.PreLoadData | None = None) -> torch.Tensor:
+        """Evaluate the surface positions.
 
         Args:
-            preload_data (ControlPointSurface.PreLoadData | None): Optional external preload data.
+            preload_data (ControlPointSurface.PreLoadData | None): Optional external samples.
 
         Returns:
-            torch.Tensor: The first partial derivatives of the surface.
-            - shape: (num_points, 3, 2), the first derivative with respect to the first parameter
-                and the second parameter.
+            torch.Tensor: Cartesian positions with shape (num_points, 3).
         """
-        preload = preload_data if preload_data is not None else self.preload_data
-        rdu = self._map(
-            preload.cp_weights_du, preload.indices, num_pts=preload.num_points
-        )
-        rdv = self._map(
-            preload.cp_weights_dv, preload.indices, num_pts=preload.num_points
-        )
+        return self._evaluate(preload_data, 0, 0)[0]
 
-        if not self.flip:
-            rdu = -rdu
-        return torch.stack([rdu, rdv], dim=2)
-
-    def get_rdu2(self, preload_data: ControlPointSurface.PreLoadData | None = None):
-        """Get the second partial derivatives of the surface.
+    def get_rdu(self, preload_data: ControlPointSurface.PreLoadData | None = None) -> torch.Tensor:
+        """Evaluate the first partial derivatives of the surface.
 
         Args:
-            preload_data (ControlPointSurface.PreLoadData | None): Optional external preload data.
+            preload_data (ControlPointSurface.PreLoadData | None): Optional external samples.
 
         Returns:
-            torch.Tensor: The second partial derivatives of the surface.
-            - shape: (num_points, 3, 2, 2), the second derivative with respect to the first
-                parameter and the second parameter.
+            torch.Tensor: Oriented tangents with shape (num_points, 3, 2).
         """
+        return self._evaluate(preload_data, 1, 1)[0]
 
-        preload = preload_data if preload_data is not None else self.preload_data
-        rdu2 = self._map(
-            preload.cp_weights_du2, preload.indices, num_pts=preload.num_points
-        )
-        rduv = self._map(
-            preload.cp_weights_dudv, preload.indices, num_pts=preload.num_points
-        )
-        rdv2 = self._map(
-            preload.cp_weights_dv2, preload.indices, num_pts=preload.num_points
-        )
+    def get_rdu2(self, preload_data: ControlPointSurface.PreLoadData | None = None) -> torch.Tensor:
+        """Evaluate the second partial derivatives of the surface.
 
-        if not self.flip:
-            rduv = -rduv
-        return torch.stack(
-            [torch.stack([rdu2, rduv], dim=2), torch.stack([rduv, rdv2], dim=2)], dim=2
-        )
+        Args:
+            preload_data (ControlPointSurface.PreLoadData | None): Optional external samples.
+
+        Returns:
+            torch.Tensor: Oriented second derivatives with shape (num_points, 3, 2, 2).
+        """
+        return self._evaluate(preload_data, 2, 2)[0]
+
+    def get_derivatives(
+        self, preload_data: ControlPointSurface.PreLoadData | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Evaluate both derivative orders without computing positions.
+
+        Args:
+            preload_data (PreLoadData | None): Optional grouped sampling data, such as
+                the interior points used by CPGEO fairness.
+
+        Returns:
+            tuple[torch.Tensor, torch.Tensor]: Oriented first and second derivatives with
+                shapes (num_points, 3, 2) and (num_points, 3, 2, 2).
+        """
+        return self._evaluate(preload_data, 1, 2)
 
     @property
     def control_points(self) -> torch.Tensor:
@@ -1348,10 +1314,7 @@ class ControlPointSurface(BaseSurface):
                 derivatives rdu with shape (n, 3, 2), and second derivatives rdu2 with shape (n, 3,
                 2, 2). All values retain gradients to live control points.
         """
-        r = self.get_r()
-        rdu = self.get_rdu()
-        rdu2 = self.get_rdu2()
-        return r, rdu, rdu2
+        return self._evaluate(None, 0, 2)
 
     @property
     def num_variables(self) -> int:
