@@ -119,18 +119,18 @@ def completion_items(
 
 
 def _is_tensor_expression(expression: str | None) -> bool:
-    """Whether a member expression is a known ``FEAResult.GC`` tensor.
+    """Whether a member expression is a known ``FEAResult.gc`` tensor.
 
     Args:
         expression (str | None): Python parameter expression evaluated in the definition's
             auxiliary namespace.
 
     Returns:
-        bool: True if a member expression is a known ``FEAResult.GC`` tensor.
+        bool: True if a member expression is a known ``FEAResult.gc`` tensor.
     """
     if not expression:
         return False
-    return bool(re.search(r"\.GC(?:\[[^\]]+\])?$", expression))
+    return bool(re.search(r"\.gc(?:\[[^\]]+\])?$", expression))
 
 
 def _tensor_items(expression: str) -> list[CompletionItem]:
@@ -151,18 +151,26 @@ def _tensor_items(expression: str) -> list[CompletionItem]:
 def _objective_reference_items(
     problem: ProblemDefinition | None,
 ) -> list[CompletionItem]:
+    """Suggest objective expressions for the current load cases and reference points.
+
+    Args:
+        problem (ProblemDefinition | None): Active editor model, if one is open.
+
+    Returns:
+        list[CompletionItem]: Motion and derivative expressions, or an empty list without a model.
+    """
     if problem is None:
         return []
     items: list[CompletionItem] = []
     names = [component.name for component in problem.amplitude_components()]
+    references = [node.name for node in problem.fea_components() if node.type == "ReferencePoint"]
     for step_name in _result_names(problem):
-        for name in names:
-            items.append(
-                CompletionItem(
-                    f"result[{step_name!r}].jacobian[{name!r}]",
-                    f"self.fe_results[{step_name!r}].jacobian[{name!r}]",
-                )
-            )
+        for reference in references:
+            motion = f"self.motion({step_name!r}, {reference!r})"
+            items.append(CompletionItem(motion, motion))
+            for name in names:
+                code = f"self.jacobian({step_name!r}, {reference!r}, {name!r})"
+                items.append(CompletionItem(code, code))
     items.extend(CompletionItem(repr(name), repr(name)) for name in names)
     return items
 
@@ -175,7 +183,7 @@ def _objective_result_items(problem: ProblemDefinition | None) -> list[Completio
             application services.
 
     Returns:
-        list[CompletionItem]: Build result candidates from the current number of load steps.
+        list[CompletionItem]: Expressions for each named result and its generalized coordinates.
     """
     items: list[CompletionItem] = []
     for step_name in _result_names(problem):
@@ -183,10 +191,9 @@ def _objective_result_items(problem: ProblemDefinition | None) -> list[Completio
         items.extend(
             (
                 CompletionItem(result, result),
-                CompletionItem(f"{result}.GC", f"{result}.GC"),
-                CompletionItem(f"{result}.GC[-2]", f"{result}.GC[-2]"),
-                CompletionItem(f"{result}.jacobian", f"{result}.jacobian"),
-                CompletionItem(f"return {result}.GC[-2]", f"return {result}.GC[-2]"),
+                CompletionItem(f"{result}.gc", f"{result}.gc"),
+                CompletionItem(f"{result}.gc[-2]", f"{result}.gc[-2]"),
+                CompletionItem(f"return {result}.gc[-2]", f"return {result}.gc[-2]"),
             )
         )
     return items

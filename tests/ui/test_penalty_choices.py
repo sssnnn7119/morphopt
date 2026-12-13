@@ -121,22 +121,34 @@ def test_selected_node_direction_is_the_only_penalized_mesh_coordinate(definitio
 
     import torch
     import torchfea
-    from torchfea.model.loads.penalty_dof import Penalty_DoF
+    from morphopt import BoxPart
 
     problem, penalty = definition
     penalty.obj_name = problem.instance_names()[0]
     penalty.obj_type = "instance"
     penalty.set_field("node_index", 5)
     penalty.set_field("direction", 2)
-    assembly = torchfea.Assembly()
-    assembly._instances[penalty.obj_name] = SimpleNamespace(_RGC_index=0)
-    assembly._RGC_size = [(8, 3), (0,)]
-    assembly._RGC_list_indexStart = [0, 24, 24]
-    load = Penalty_DoF(penalty.obj_name, penalty.s, target=3.0, k=2.0, obj_type="instance")
-    load.set_RGC_index(1)
-    load.initialize(assembly)
-    coordinates = torch.zeros((8, 3), dtype=torch.float64, requires_grad=True)
-    gradient = torch.autograd.grad(-load.get_potential_energy([coordinates]), coordinates)[0]
+    model = torchfea.FEAController()
+    part = BoxPart(length=1, height=1, depth=1, mesh_size=1, mesh_order=1).get_part()
+    part.elements["C3D8"].set_materials(
+        torchfea.materials.LinearElasticDefinition(
+            torchfea.materials.LinearElasticParameters(1.0, 0.3)
+        )
+    )
+    model.definition.add_part(part, "body")
+    model.definition.add_instance(torchfea.assembly.InstanceDefinition("body"), penalty.obj_name)
+    model.definition.add_load(
+        torchfea.loads.PenaltyDofDefinition(penalty.obj_name, penalty.s, "instance"), "spring"
+    )
+    runtime = model.initialize().get_runtime()
+    runtime.apply(
+        None,
+        torchfea.assembly.WorkCondition(
+            "step", {"spring": torchfea.loads.PenaltyDofParameters(2.0, 3.0)}
+        ),
+    )
+    coordinates = runtime.get_initial_gc().requires_grad_()
+    gradient = torch.autograd.grad(runtime.total_potential_energy(coordinates), coordinates)[0].reshape(-1,3)
     assert gradient.nonzero().tolist() == [[5, 2]]
     assert float(gradient[5, 2]) == pytest.approx(-6.0)
 

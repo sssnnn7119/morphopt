@@ -3,62 +3,46 @@ os.environ["MPLBACKEND"] = "Agg"
 import math
 import morphopt
 import torchfea
+import torchfea_cad
 from typing import Any
 
 
 import numpy as np
 import torch
-import torchfea
 
 mumax = 10.0
 minratio = 1e-7
 cylinder_x = [80.0, 70.0, 60.0, 50.0]
 
-def _surface_at_coordinate(part, element_name, axis, coordinate, tolerance=1e-8):
-    element = part.elems[element_name]
-    selected = []
-    for element_ids, side in element.extract_boundary_surface_set():
-        ids = np.asarray(element_ids, dtype=np.int64)
-        index = torch.as_tensor(ids, dtype=torch.long, device=element._elems.device)
-        face_nodes = element._elems[index][:, element.surfaceid_map[int(side)]]
-        on_plane = (part.nodes[face_nodes][..., axis] - float(coordinate)).abs().amax(dim=1)
-        matching = ids[(on_plane <= tolerance).detach().cpu().numpy()]
-        if len(matching):
-            selected.append((matching, int(side)))
-    if not selected:
-        raise RuntimeError(f"No boundary faces found on axis {axis}={coordinate}.")
-    return selected
-
 def _get_volume_fraction(objective):
-    elems = objective.fe.assembly._parts["final_model"].elems["C3D4"]
-    ratio = elems.materials["material-0"].scale
-    weights = elems.gaussian_weight
+    runtime = objective.runtime(next(iter(objective.fe_results)))
+    block = runtime.get_part("final_model").get_element("C3D4")
+    ratio = block.get_material("matrix").get_material_ratio()
+    weights = block.get_weights()
     return (weights * ratio).sum() / weights.sum()
 
-def _add_gripper_sets(part):
-    element_name = "C3D4"
-    xmin_nodes = torch.where((part.nodes[:, 0] - 0.0).abs() <= 1e-8)[0]
-    if not xmin_nodes.numel():
-        raise RuntimeError("No gripper nodes found on x=0.")
-    part.add_node_set("nodes_xmin", xmin_nodes)
-    part.add_surface_set("surface_zmax", _surface_at_coordinate(part, element_name, 2, 0.0))
-    part.add_surface_set("surface_0_All", list(part.surfaces["extern"]))
-    part.exterior_surface = "surface_0_All"
 
 def _build_gripper_part(part_name):
-    cad = torchfea.cad.CADModel()
-    history = cad.add_part(part_name)
-    history.add_box(x=0.0, y=-0.5, z=-30.0, dx=80.0, dy=1.0, dz=30.0)
-    part = cad.mesh_part(part_name, mesh_size=0.5)
-    _add_gripper_sets(part)
+    from torchfea_cad.mesh import C3D4_FACES
+    box = torchfea_cad.Box(id="body", x=0., y=-0.5, z=-30., dx=80., dy=1., dz=30.)
+    part = morphopt.CADPart(part_name=part_name, mesh_size=0.5, mesh_order=1).add_operation(box).get_part()
+    nodes = part.parameters.nodes
+    part.add_node_set(torch.where(nodes[:, 0].abs() <= 1e-8)[0], "nodes_xmin")
+    top = torchfea.surface.SurfaceDefinition()
+    for name, rows, side in part.surfaces["extern"].groups:
+        faces = part.elements[name].elems[rows][:, C3D4_FACES[side]]
+        selected = nodes[faces, 2].abs().amax(dim=1) <= 1e-8
+        if selected.any():
+            top.add_group(name, rows[selected], side)
+    part.add_surface(top, "surface_zmax")
+    part.add_surface(part.surfaces["extern"], "surface_0_All")
     return part
 
+
 def _build_cylinder_part(part_name):
-    cad = torchfea.cad.CADModel()
-    history = cad.add_part(part_name)
-    history.add_cylinder(x=80.0, y=-10.0, z=15.0, dy=20.0, radius=15.0)
-    part = cad.mesh_part(part_name, mesh_size=1.5)
-    part.add_node_set("cylinder", part.set_nodes["all"])
+    cylinder = torchfea_cad.Cylinder(id="object", x=80., y=-10., z=15., dy=20., dz=0., radius=15.)
+    part = morphopt.CADPart(part_name=part_name, mesh_size=1.5, mesh_order=1).add_operation(cylinder).get_part()
+    part.add_node_set(part.node_sets["all"], "cylinder")
     return part
 
 
@@ -77,11 +61,10 @@ class GripperObjective(morphopt.ObjectiveFunction):
         loss_list = []
         for stepidx in range(self.num_tasks):
             step = f"load_case_{stepidx + 1}"
-            self.set_step(step)
-            total_force = self.fe.assembly._assemble_generalized_Matrix(GC=self.fe_results[step].GC)[0]
-            instance = self.fe.assembly.get_instance("final_model")
-            starts = self.fe.assembly._RGC_list_indexStart
-            force = total_force[starts[instance._RGC_index]:starts[instance._RGC_index + 1]].reshape([-1, 3])
+            runtime = self.runtime(step)
+            total_force = runtime.assemble_rgc_force(self.fe_results[step].gc.to(runtime.device))
+            start, end = runtime.get_rgc_slice("final_model")
+            force = total_force[start:end].reshape(-1, 3)
             loss_list.append(torch.exp(force[:, 0].sum()) - force[:, 2].sum())
         return torch.stack(loss_list).sum()
 
@@ -89,11 +72,10 @@ class GripperObjective(morphopt.ObjectiveFunction):
         metrics = []
         for stepidx in range(self.num_tasks):
             step = f"load_case_{stepidx + 1}"
-            self.set_step(step)
-            total_force = self.fe.assembly._assemble_generalized_Matrix(GC=self.fe_results[step].GC)[0]
-            instance = self.fe.assembly.get_instance("final_model")
-            starts = self.fe.assembly._RGC_list_indexStart
-            force = total_force[starts[instance._RGC_index]:starts[instance._RGC_index + 1]].reshape([-1, 3])
+            runtime = self.runtime(step)
+            total_force = runtime.assemble_rgc_force(self.fe_results[step].gc.to(runtime.device))
+            start, end = runtime.get_rgc_slice("final_model")
+            force = total_force[start:end].reshape(-1, 3)
             metrics.extend([force[:, 0].sum(), force[:, 2].sum()])
         return metrics + [_get_volume_fraction(self)]
 
@@ -239,6 +221,13 @@ class ThisController(morphopt.Controller):
                     simp_field_resolution=1.0,
                     degree=2,
                 ), name='body')
+
+                self.add_interface(morphopt.HomogeneousMaterial(
+                    material_parameters=self.models.NeoHookeanLnJParams(mu=10.0, kappa=100.0),
+                    part_name='cylinder',
+                    elementname='C3D4',
+                    density=1e-09,
+                ), name='cylinder_material')
 
         def __init__(self) -> None:
             super().__init__(

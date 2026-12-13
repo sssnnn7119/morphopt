@@ -184,7 +184,7 @@
           "metrics_terms": [
             {
               "type": "custom",
-              "body": "return [self.fe_results[\"compression\"].GC[-4].detach().cpu().item()]\n"
+              "body": "return [self.fe_results[\"compression\"].gc[-4].detach().cpu().item()]\n"
             }
           ],
           "jacobian_needed": []
@@ -257,7 +257,7 @@
       "name": "tip_motion",
       "params": {
         "parameters": "objective, step",
-        "body": "objective.set_step(step)\nassembly = objective.fe.assembly\nstate = assembly._GC2RGC(objective.fe_results[step].GC.to(assembly.device))\nreturn state[assembly.get_reference_point(\"RP_tip\")._RGC_index].reshape(-1)\n"
+        "body": "return objective.motion(step, \"RP_tip\")"
       },
       "children": []
     }

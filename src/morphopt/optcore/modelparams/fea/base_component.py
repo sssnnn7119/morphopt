@@ -1,7 +1,5 @@
-
-
 import numpy as np
-from torchfea import FEAController
+import torchfea
 
 from ..base_model_component import BaseModelComponent
 
@@ -16,8 +14,10 @@ class BaseFEAComponent(BaseModelComponent):
     """
 
     def __init__(self):
-        """
-        Initialize the component and its per-step values.
+        """Initialize the component and its per-step values.
+
+        Returns:
+            None.
         """
         super().__init__()
 
@@ -50,21 +50,26 @@ class BaseFEAComponent(BaseModelComponent):
             int: The number of fea variables.
         """
         raise NotImplementedError("This method should be implemented in subclasses.")
-    
-    def modify_fea(self, fe: FEAController, name: str) -> None:
+
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
         """create the object in FEA assembly
 
         Args:
-            fe (FEAController): The FEA controller instance.
+            fe (torchfea.FEAController): The FEA controller instance.
             name (str): Name identifying the item in its owning collection.
+
+        Returns:
+            None.
         """
         raise NotImplementedError("This method should be implemented in subclasses.")
-    
-    def apply_fea_value(self, fe: FEAController, name: str) -> None:
-        """Apply the values to the FEA object.
+
+    def load_parameters(self, values: list[float]) -> torchfea.loads.LoadParameters | None:
+        """Build the component parameters for one load case.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            values (list[float]): Scalar amplitudes registered for this component.
+
+        Returns:
+            torchfea.loads.LoadParameters | None: None for components without a load.
         """
-        pass
+        return None

@@ -22,7 +22,9 @@ Install the package:
 pip install morphopt
 ```
 
-Requirements: Python ≥ 3.12; a PyTorch **float64** build is recommended.
+Use Python 3.12 or newer, PyTorch 2.9.1, torchfea 2.0.1 or later in the 2.x series, and torchfea_cad 0.1.0 or newer. Run finite-element calculations in **float64**.
+
+TorchFEA now schedules load cases on native worker threads. Existing scripts can keep `num_process`, `process_devices`, and `task_step_list`. Custom parts return `torchfea.part.PartDefinition`. Custom objectives can read `self.motion(step, name)` and `self.jacobian(step, name, load)`. New runs save models as `.tfea` and solutions as `.tres`. Use the previous environment to read legacy TorchFEA 1.x `.npz` models and solutions.
 
 > **Optimizations are run as scripts.** Each job is an ordinary Python file that calls `morphopt.start_optimization(...)`. It runs headlessly in a terminal (local or remote), and optimization runs can be stopped and resumed from their result folders. Script execution is the recommended way to run jobs.
 

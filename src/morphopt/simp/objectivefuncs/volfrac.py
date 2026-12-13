@@ -57,6 +57,9 @@ class VolFrac(BaseConstraints):
                 updater, not the full MaterialsParams collection.
             *args: Additional positional arguments accepted by the shared interface.
             **kwargs: Additional keyword arguments accepted by the shared interface.
+
+        Returns:
+            None.
         """
         material = material_params
         if material.elementname and material.elementname != self.elementname:
@@ -66,13 +69,13 @@ class VolFrac(BaseConstraints):
             )
         self._material_interface = material
         part = morphopt.controller.objfun.fe.assembly.get_part(material.part_name)
-        if self.elementname not in part.elems:
+        if self.elementname not in part.definition.elements:
             raise KeyError(
                 f"Elems {self.elementname!r} does not exist on Part "
                 f"{material.part_name!r}.")
-        elems = part.elems[self.elementname]
-        self.gaussian_points = elems.get_gaussian_points(part.nodes).reshape(-1, 3)
-        self.gaussian_weights = elems.gaussian_weight.flatten()
+        elems = part.get_element(self.elementname).get_runtime(morphopt.controller.objfun.fe.solver.options.worker_devices[0])
+        self.gaussian_points = elems.get_gaussian_points().reshape(-1, 3).to(material._cps)
+        self.gaussian_weights = elems.get_weights().flatten().to(material._cps)
 
         self._indices, self._weights = material._get_indices_weight_for_nodes(self.gaussian_points)
 

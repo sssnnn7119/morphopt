@@ -12,6 +12,7 @@ from typing import Any, Generic, TypeVar, cast
 import numpy as np
 import pyvista as pv
 import torchfea
+from ...optcore.mesh import mesh_controller, preview_mesh
 
 from ...optcore.modelparams.parts import (
     BoxPart,
@@ -136,7 +137,7 @@ class PartPreviewAdapter(Generic[PartT]):
         part: PartT,
         name: str,
     ) -> pv.DataSet | None:
-        """Return surface.
+        """Resolve a named face or node set for display.
 
         Args:
             context (PreviewGeometry): Operation context supplying the shared model and refresh or
@@ -145,12 +146,14 @@ class PartPreviewAdapter(Generic[PartT]):
             name (str): Name identifying the item in its owning collection.
 
         Returns:
-            pv.DataSet | None: Surface.
+            pv.DataSet | None: Display mesh for the named selection, or None if unavailable.
         """
         return None
 
-    def model_part(self, context: PreviewGeometry, part: PartT) -> torchfea.Part | None:
-        """Return model part.
+    def model_part(
+        self, context: PreviewGeometry, part: PartT
+    ) -> torchfea.part.PartDefinition | None:
+        """Resolve the finite-element mesh for this preview.
 
         Args:
             context (PreviewGeometry): Operation context supplying the shared model and refresh or
@@ -158,7 +161,8 @@ class PartPreviewAdapter(Generic[PartT]):
             part (PartT): Part whose geometry, mesh, or named sets are processed.
 
         Returns:
-            torchfea.Part | None: Model part.
+            torchfea.part.PartDefinition | None: Mesh definition for the current preview
+                configuration.
         """
         return None
 
@@ -293,7 +297,7 @@ class BoundaryPreviewAdapter(PartPreviewAdapter[BoundaryPartNode]):
         part: BoundaryPartNode,
         name: str,
     ) -> pv.DataSet | None:
-        """Return surface.
+        """Resolve a named face or node set for display.
 
         Args:
             context (PreviewGeometry): Operation context supplying the shared model and refresh or
@@ -302,7 +306,7 @@ class BoundaryPreviewAdapter(PartPreviewAdapter[BoundaryPartNode]):
             name (str): Name identifying the item in its owning collection.
 
         Returns:
-            pv.DataSet | None: Surface.
+            pv.DataSet | None: Display mesh for the named selection, or None if unavailable.
         """
         face_name = _cad_face_name(name)
         if face_name is not None:
@@ -394,8 +398,10 @@ class BoxPreviewAdapter(PartPreviewAdapter[BoxPartNode]):
             show_edges=instance is None,
         )
 
-    def model_part(self, context: PreviewGeometry, part: BoxPartNode) -> torchfea.Part:
-        """Return model part.
+    def model_part(
+        self, context: PreviewGeometry, part: BoxPartNode
+    ) -> torchfea.part.PartDefinition:
+        """Resolve the finite-element mesh for this preview.
 
         Args:
             context (PreviewGeometry): Operation context supplying the shared model and refresh or
@@ -403,7 +409,7 @@ class BoxPreviewAdapter(PartPreviewAdapter[BoxPartNode]):
             part (BoxPartNode): Part whose geometry, mesh, or named sets are processed.
 
         Returns:
-            torchfea.Part: Model part.
+            torchfea.part.PartDefinition: Mesh definition for the current preview configuration.
         """
         return context.cached_part(part, lambda: context.box_part(part).get_part())
 
@@ -413,7 +419,7 @@ class BoxPreviewAdapter(PartPreviewAdapter[BoxPartNode]):
         part: BoxPartNode,
         name: str,
     ) -> pv.DataSet | None:
-        """Return surface.
+        """Resolve a named face or node set for display.
 
         Args:
             context (PreviewGeometry): Operation context supplying the shared model and refresh or
@@ -422,7 +428,7 @@ class BoxPreviewAdapter(PartPreviewAdapter[BoxPartNode]):
             name (str): Name identifying the item in its owning collection.
 
         Returns:
-            pv.DataSet | None: Surface.
+            pv.DataSet | None: Display mesh for the named selection, or None if unavailable.
         """
         node_faces = {
             f"nodes_{axis}{side}": f"surface_{axis}{side}"
@@ -433,13 +439,16 @@ class BoxPreviewAdapter(PartPreviewAdapter[BoxPartNode]):
         if name in {"", "extern", part.exterior_surface or "extern"}:
             box = context.box_part(part)
             return self.mesh(box.length, box.height, box.depth)
-        return self.model_part(context, part).get_mesh(surf_name=name)
+        return preview_mesh(self.model_part(context, part), name)
 
 
 class INPPreviewAdapter(PartPreviewAdapter[INPPartNode]):
     """Build preview geometry from an imported INP finite-element asset."""
-    def model_part(self, context: PreviewGeometry, part: INPPartNode) -> torchfea.Part:
-        """Return model part.
+
+    def model_part(
+        self, context: PreviewGeometry, part: INPPartNode
+    ) -> torchfea.part.PartDefinition:
+        """Resolve the finite-element mesh for this preview.
 
         Args:
             context (PreviewGeometry): Operation context supplying the shared model and refresh or
@@ -447,7 +456,7 @@ class INPPreviewAdapter(PartPreviewAdapter[INPPartNode]):
             part (INPPartNode): Part whose geometry, mesh, or named sets are processed.
 
         Returns:
-            torchfea.Part: Model part.
+            torchfea.part.PartDefinition: Mesh definition for the current preview configuration.
         """
         return context.cached_part(
             part,
@@ -465,7 +474,7 @@ class INPPreviewAdapter(PartPreviewAdapter[INPPartNode]):
         part: INPPartNode,
         name: str,
     ) -> pv.DataSet | None:
-        """Return surface.
+        """Resolve a named face or node set for display.
 
         Args:
             context (PreviewGeometry): Operation context supplying the shared model and refresh or
@@ -474,9 +483,9 @@ class INPPreviewAdapter(PartPreviewAdapter[INPPartNode]):
             name (str): Name identifying the item in its owning collection.
 
         Returns:
-            pv.DataSet | None: Surface.
+            pv.DataSet | None: Display mesh for the named selection, or None if unavailable.
         """
-        return self.model_part(context, part).get_mesh(surf_name=name or None)
+        return preview_mesh(self.model_part(context, part), name or None)
 
     def preview(
         self,
@@ -518,16 +527,16 @@ class CADPreviewAdapter(PartPreviewAdapter[CADPartNode]):
     """Build face-aware CAD preview geometry through the shared kernel tessellation API."""
     def model_part(
         self, context: PreviewGeometry, part: CADPartNode
-    ) -> torchfea.Part | None:
-        """Resolve custom node sets through the Part's meshed definition.
+    ) -> torchfea.part.PartDefinition | None:
+        """Resolve the finite-element mesh for this preview.
 
         Args:
             context (PreviewGeometry): Preview context that caches the generated mesh.
             part (CADPartNode): CAD Part whose custom class can define mesh sets.
 
         Returns:
-            torchfea.Part | None: Meshed custom Part, or None for a standard CAD Part
-                whose selections are resolved from tessellated faces.
+            torchfea.part.PartDefinition | None: Mesh definition for the current preview
+                configuration.
         """
         return context.kernel_part(part) if part.custom_class else None
 
@@ -597,7 +606,7 @@ class CADPreviewAdapter(PartPreviewAdapter[CADPartNode]):
         part: CADPartNode,
         name: str,
     ) -> pv.DataSet | None:
-        """Return surface.
+        """Resolve a named face or node set for display.
 
         Args:
             context (PreviewGeometry): Operation context supplying the shared model and refresh or
@@ -606,7 +615,7 @@ class CADPreviewAdapter(PartPreviewAdapter[CADPartNode]):
             name (str): Name identifying the item in its owning collection.
 
         Returns:
-            pv.DataSet | None: Surface.
+            pv.DataSet | None: Display mesh for the named selection, or None if unavailable.
         """
         face_name = _cad_face_name(name)
         if face_name is None:
@@ -617,8 +626,8 @@ class CADPreviewAdapter(PartPreviewAdapter[CADPartNode]):
 class KernelPreviewAdapter(INPPreviewAdapter):
     """Custom Parts use their kernel mesh for geometry and named sets."""
 
-    def model_part(self, context: PreviewGeometry, part: PartNode) -> torchfea.Part:
-        """Return model part.
+    def model_part(self, context: PreviewGeometry, part: PartNode) -> torchfea.part.PartDefinition:
+        """Resolve the finite-element mesh for this preview.
 
         Args:
             context (PreviewGeometry): Operation context supplying the shared model and refresh or
@@ -626,7 +635,7 @@ class KernelPreviewAdapter(INPPreviewAdapter):
             part (PartNode): Part whose geometry, mesh, or named sets are processed.
 
         Returns:
-            torchfea.Part: Model part.
+            torchfea.part.PartDefinition: Mesh definition for the current preview configuration.
         """
         return context.kernel_part(part)
 
@@ -811,6 +820,9 @@ class PreviewGeometry:
                 selection.
             surfaces (SurfacePreviewVisitor | None): Surface interfaces in boundary registration
                 order: exterior first, followed by cavities.
+
+        Returns:
+            None.
         """
         self.part_sets: PartSetCatalog | None = None
         self.parts = parts or default_part_visitor()
@@ -819,7 +831,7 @@ class PreviewGeometry:
         self.scene = PreviewScene()
         self._cad_face_meshes: dict[tuple[str, str], pv.DataSet] = {}
         self._local_cad_faces: dict[tuple[tuple[str, ...], str], pv.DataSet] = {}
-        self._part_cache: dict[int, torchfea.Part] = {}
+        self._part_cache: dict[int, torchfea.part.PartDefinition] = {}
         self._part_cache_keys: dict[int, str] = {}
         self._box_cache: dict[int, BoxPart] = {}
         self._box_cache_keys: dict[int, str] = {}
@@ -940,37 +952,41 @@ class PreviewGeometry:
     def cached_part(
         self,
         part: PartNode,
-        factory: Callable[[], torchfea.Part],
-    ) -> torchfea.Part:
-        """Return cached part.
+        factory: Callable[[], torchfea.part.PartDefinition],
+    ) -> torchfea.part.PartDefinition:
+        """Reuse the mesh while the part and its inputs remain unchanged.
 
         Args:
             part (PartNode): Part whose geometry, mesh, or named sets are processed.
-            factory (Callable[[], torchfea.Part]): Callable constructing the registered model or UI
-                component.
+            factory (Callable[[], torchfea.part.PartDefinition]): Callable constructing the
+                registered model or UI component.
 
         Returns:
-            torchfea.Part: Cached part.
+            torchfea.part.PartDefinition: Mesh for the current preview key, built on a cache miss.
         """
         key = _preview_key(part, self.problem)
         part_id = id(part)
         if self._part_cache_keys.get(part_id) != key:
             model_part = factory()
-            model_part.initialize()
             self._part_cache[part_id] = model_part
             self._part_cache_keys[part_id] = key
         return self._part_cache[part_id]
 
-    def kernel_part(self, part: PartNode) -> torchfea.Part:
+    def kernel_part(self, part: PartNode) -> torchfea.part.PartDefinition:
         """Mesh the Part from its generated definition and cache it for set lookups.
 
         Args:
             part (PartNode): Part definition, including any custom class and embedded assets.
 
         Returns:
-            torchfea.Part: Part with the node and surface sets defined by the kernel.
+            torchfea.part.PartDefinition: Part with the node and surface sets defined by the kernel.
         """
-        def build() -> torchfea.Part:
+        def build() -> torchfea.part.PartDefinition:
+            """Resolve the mesh through the current model's selection catalog.
+
+            Returns:
+                torchfea.part.PartDefinition: Mesh used for preview and named-set queries.
+            """
             sets = self.part_sets
             if sets is None or sets.problem is not self.problem:
                 sets = PartSetCatalog(self.problem)
@@ -1168,14 +1184,15 @@ class PreviewGeometry:
             return None
 
     def node_set_center(self, instance_name: str, set_name: str) -> np.ndarray | None:
-        """Return node set center.
+        """Locate the center of a selection on a posed instance.
 
         Args:
             instance_name (str): Registered Instance name in the assembly.
             set_name (str): Name of the requested node, element, or surface selection.
 
         Returns:
-            np.ndarray | None: Node set center.
+            np.ndarray | None: Mean position in assembly coordinates, or None for an unresolved or
+                empty set.
         """
         part = self.problem.part_for_instance(instance_name)
         if part is None:
@@ -1185,9 +1202,9 @@ class PreviewGeometry:
             model = adapter.model_part(self, part)
             points = None
             if model is not None:
-                ids = np.asarray(model.set_nodes.get(set_name, []), dtype=int)
+                ids = np.asarray(model.node_sets.get(set_name, []), dtype=int)
                 if len(ids):
-                    points = model.nodes.detach().cpu().numpy()[ids]
+                    points = model.parameters.nodes.detach().cpu().numpy()[ids]
 
             if points is None:
                 mesh = adapter.surface(self, part, set_name)
@@ -1219,16 +1236,16 @@ class PreviewGeometry:
             name (str): Name identifying the item in its owning collection.
 
         Returns:
-            pv.DataSet: Extract an actual mesh set in Part coordinates, meshing only on demand.
+            pv.DataSet: Local mesh containing only the selected entities.
         """
         model = self.parts.adapter(part).model_part(self, part)
         if model is None:
             model = self.kernel_part(part)
         if kind == "nodes":
-            indices = np.asarray(model.set_nodes[name], dtype=int)
-            return pv.PolyData(model.nodes.detach().cpu().numpy()[indices])
+            indices = np.asarray(model.node_sets[name], dtype=int)
+            return pv.PolyData(model.parameters.nodes.detach().cpu().numpy()[indices])
         if kind == "surfaces":
-            return model.get_mesh(surf_name=name).clean()
+            return preview_mesh(model, name).clean()
         raise ValueError(f"Unknown mesh set kind: {kind}")
 
     def _draw_material_boxes(self) -> None:
@@ -1340,7 +1357,7 @@ def _cad_face_name(surface_name: str) -> str | None:
 
 
 def _inp_mesh_faces(
-    model: torchfea.Part,
+    model: torchfea.part.PartDefinition,
     mesh: pv.PolyData,
     part: INPPartNode,
     instance: InstanceNode | None,
@@ -1348,19 +1365,21 @@ def _inp_mesh_faces(
     """Map display triangles to original INP surface sets, including overlaps.
 
     Args:
-        model (torchfea.Part): Model object supplying the data or geometry for this operation.
+        model (torchfea.part.PartDefinition): Model object supplying the data or geometry for this
+            operation.
         mesh (pv.PolyData): Mesh used for geometric evaluation or visualization.
         part (INPPartNode): Part whose geometry, mesh, or named sets are processed.
         instance (InstanceNode | None): Assembly instance whose placement and geometry are used.
 
     Returns:
-        MeshFaces: Map display triangles to original INP surface sets, including overlaps.
+        MeshFaces: Triangle-to-set mapping retaining every matching INP surface name.
     """
     memberships: dict[tuple[int, ...], list[str]] = {}
+    part_view = mesh_controller(model).build_assembly().get_part("mesh")
     for name in model.surfaces.keys():
-        if not model.surfaces.get_elements(name):
+        if not model.surfaces[name].groups:
             continue
-        triangles = model.surfaces.get_trimesh(name).detach().cpu().numpy()
+        triangles = part_view.get_surface(name).get_triangle_mesh().detach().cpu().numpy()
         for triangle in np.sort(triangles, axis=1):
             memberships.setdefault(tuple(triangle), []).append(name)
     groups: dict[tuple[str, ...], int] = {}

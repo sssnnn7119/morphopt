@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import gmsh
 import torchfea
-from torchfea import cad as torchfea_cad
-from torchfea.cad.builder import OCCBuilder
+import torchfea_cad
+from torchfea_cad.builder import OCCBuilder
 
 from ....constants import CONSTANT
 from .fixed_part import FixedPart
@@ -33,16 +33,16 @@ class CADMeshingMixin:
 
         class Housing(morphopt.CADPart):
             def define_operations(self) -> None:
-                body = torchfea.cad.Box(
+                body = torchfea_cad.Box(
                     id="body", x=0, y=0, z=0, dx=20, dy=12, dz=8
                 )
-                bore = torchfea.cad.Cylinder(
+                bore = torchfea_cad.Cylinder(
                     id="bore", x=10, y=6, z=0, dz=8, radius=2
                 )
                 self.add_operation(body)
                 self.add_operation(bore)
                 self.add_operation(
-                    torchfea.cad.Cut(
+                    torchfea_cad.Cut(
                         id="housing", object_id="body", tool_id="bore"
                     )
                 )
@@ -80,13 +80,16 @@ class CADMeshingMixin:
         mesh_order: int = CONSTANT.KERNEL.MESH.DEFAULT_ELEMENT_ORDER,
         **kwargs: Any,
     ) -> None:
-        """Initialize CADMeshingMixin and its configuration state.
+        """Set the meshing options for the CAD operation history.
 
         Args:
             mesh_size (float): Target finite-element edge length in model length units.
             mesh_order (int): Finite-element interpolation order: 1 for linear, 2 for quadratic
                 elements.
             **kwargs: Additional keyword arguments accepted by the shared interface.
+
+        Returns:
+            None.
         """
         super().__init__(**kwargs)
         if not math.isfinite(mesh_size) or mesh_size <= 0:
@@ -99,7 +102,11 @@ class CADMeshingMixin:
         self._face_names: dict[int, str] = {}
 
     def define_operations(self) -> None:
-        """Override to declare CAD operations in their execution order."""
+        """Override to declare CAD operations in their execution order.
+
+        Returns:
+            None.
+        """
 
     def add_operation(self, operation: torchfea_cad.CADOperation) -> Self:
         """Append one native TorchFEA CAD operation to the history.
@@ -122,6 +129,9 @@ class CADMeshingMixin:
         Args:
             *args: Additional positional arguments accepted by the shared interface.
             **kwargs: Additional keyword arguments accepted by the shared interface.
+
+        Returns:
+            None.
         """
         super().initialize(*args, **kwargs)
         self.operations.clear()
@@ -165,7 +175,7 @@ class CADMeshingMixin:
             exterior_surface=self.exterior_surface or "extern",
         )
 
-    def mesh_geometry(self, geometry: torchfea_cad.CADHistory) -> torchfea.Part:
+    def mesh_geometry(self, geometry: torchfea_cad.CADHistory) -> torchfea.part.PartDefinition:
         """Use TorchFEA's shared Gmsh mesh extraction for either geometry kernel.
 
         Args:
@@ -173,52 +183,70 @@ class CADMeshingMixin:
                 processed by this interface.
 
         Returns:
-            torchfea.Part: Use TorchFEA's shared Gmsh mesh extraction for either geometry kernel.
+            torchfea.part.PartDefinition: Volume mesh with element blocks and imported boundary
+                selections.
         """
         mesh_size = geometry.mesh_size
         if mesh_size is None:
             mesh_size = self.mesh_size
-        return geometry.mesh(mesh_size)
+        mesh = geometry.mesh_data(mesh_size)
+        part = torchfea.part.PartDefinition(torchfea.part.PartParameters(mesh.nodes))
+        part.add_element(torchfea.elements.C3D4Definition(mesh.connectivity), "C3D4")
+        for name, rows in mesh.set_nodes.items():
+            part.add_node_set(rows, name)
+        for name, groups in mesh.surfaces.items():
+            part.add_surface(torchfea.surface.SurfaceDefinition([
+                ("C3D4", rows, side) for rows, side in groups if len(rows)
+            ]), name)
+        part.exterior_surface = mesh.exterior_surface
+        for kind in ("surface", "curve", "vertex"):
+            key = f"_gmsh_{kind}_nodes"
+            setattr(part, key, getattr(mesh, key, {}))
+        return part
 
-    def define_mesh_sets(self, part: torchfea.Part) -> None:
+    def define_mesh_sets(self, part: torchfea.part.PartDefinition) -> None:
         """Map geometric face identities onto the FE mesh.
 
         Args:
-            part (torchfea.Part): Part whose geometry, mesh, or named sets are processed.
+            part (torchfea.part.PartDefinition): Part whose geometry, mesh, or named sets are
+                processed.
+
+        Returns:
+            None.
         """
         self._name_geometry_faces(part)
 
-    def _postprocess_part(self, part: torchfea.Part) -> torchfea.Part:
+    def _postprocess_part(self, part: torchfea.part.PartDefinition) -> torchfea.part.PartDefinition:
         """Extend the linear mesh, for example with offset-layer elements.
 
         Args:
-            part (torchfea.Part): Part whose geometry, mesh, or named sets are processed.
+            part (torchfea.part.PartDefinition): Part whose geometry, mesh, or named sets are
+                processed.
 
         Returns:
-            torchfea.Part: Extend the linear mesh, for example with offset-layer elements.
+            torchfea.part.PartDefinition: Linear mesh after any subclass-specific extensions.
         """
         return part
 
-    def postprocess_mesh(self, part: torchfea.Part) -> torchfea.Part:
+    def postprocess_mesh(self, part: torchfea.part.PartDefinition) -> torchfea.part.PartDefinition:
         """Apply element extensions before the shared quadratic conversion.
 
         Args:
-            part (torchfea.Part): Part whose geometry, mesh, or named sets are processed.
+            part (torchfea.part.PartDefinition): Part whose geometry, mesh, or named sets are
+                processed.
 
         Returns:
-            torchfea.Part: Apply element extensions before the shared quadratic conversion.
+            torchfea.part.PartDefinition: Extended mesh with its requested interpolation order.
         """
         part = self._postprocess_part(part)
-        if self.mesh_order == 2:
-            element_names = list(part.elems)
-            part.convert_linear_to_quadratic_elements(element_names, element_names)
+        part.order = self.mesh_order
         return part
 
     def build_part(
         self,
         path_result: str | None = None,
         pools: Pool | None = None,
-    ) -> torchfea.Part:
+    ) -> torchfea.part.PartDefinition:
         """Prepare, assemble, mesh, name and postprocess one Part.
 
         Args:
@@ -227,8 +255,7 @@ class CADMeshingMixin:
             pools (Pool | None): Optional multiprocessing pool for geometry preparation or export.
 
         Returns:
-            torchfea.Part: TorchFEA Part with geometry-derived selections and the requested element
-                order.
+            torchfea.part.PartDefinition: Meshed solid with named faces and node sets.
         """
         geometry = self.assemble_geometry(self.prepare_geometry(path_result, pools))
         part = self.mesh_geometry(geometry)
@@ -240,6 +267,9 @@ class CADMeshingMixin:
 
         Args:
             tags (Iterable[int]): Native OCC entity tags in the active geometry session.
+
+        Returns:
+            None.
         """
         names = set(self._face_names.values())
         index = 0
@@ -251,11 +281,15 @@ class CADMeshingMixin:
             self._face_names[tag] = f"face_{index}"
             names.add(f"face_{index}")
 
-    def _name_geometry_faces(self, part: torchfea.Part) -> None:
+    def _name_geometry_faces(self, part: torchfea.part.PartDefinition) -> None:
         """Name geometric boundary faces using source identities or tag order.
 
         Args:
-            part (torchfea.Part): Part whose geometry, mesh, or named sets are processed.
+            part (torchfea.part.PartDefinition): Part whose geometry, mesh, or named sets are
+                processed.
+
+        Returns:
+            None.
         """
         face_names = [
             name for name in part.surfaces.keys() if name.startswith("gmsh_surface_")
@@ -268,7 +302,7 @@ class CADMeshingMixin:
         reserved_surfaces = set(identities.values())
         reserved_nodes = {f"{name}_nodes" for name in reserved_surfaces}
         surface_conflicts = reserved_surfaces.intersection(part.surfaces.keys())
-        node_conflicts = reserved_nodes.intersection(part.set_nodes)
+        node_conflicts = reserved_nodes.intersection(part.node_sets)
         if surface_conflicts or node_conflicts:
             names = ", ".join(sorted(surface_conflicts | node_conflicts))
             raise ValueError(
@@ -289,10 +323,10 @@ class CADMeshingMixin:
             tag = old_name.rsplit("_", 1)[1]
             old_node_name = f"gmsh_nodes_{tag}"
             name = identities[int(tag)]
-            nodes = part.set_nodes[old_node_name]
+            nodes = part.node_sets[old_node_name]
 
-            part.delete_node_set(old_node_name)
-            part.add_node_set(f"{name}_nodes", nodes)
+            del part.node_sets[old_node_name]
+            part.add_node_set(nodes, f"{name}_nodes")
 
     def get_face_names(self) -> list[str]:
         """Return geometric face identities in the preview's face order.
@@ -513,6 +547,9 @@ class CADMeshingMixin:
             face_indices (tuple[int, ...]): Indices of the CAD faces or mesh cells belonging to the
                 requested selection.
             path (str | Path): Filesystem path read, restored, or written by this operation.
+
+        Returns:
+            None.
         """
         path = Path(path)
         face_map: dict[str, list[float]] = {}

@@ -59,7 +59,7 @@ class ConcentratedForceNode(FEAComponentNode):
     backend_class: ClassVar[str] = "ConcentratedForce"
     label_key: ClassVar[str] = "ui.schema.catalog.component.concentratedforce.label"
     name_hint: ClassVar[str] = "force_"
-    load_class = "Concentrate_Force"
+    load_class = "ConcentrateForce"
     value_fields = _value_fields("force_x", "force_y", "force_z")
     num_values: ClassVar[int] = len(value_fields)
     Defaults = CONSTANT.UI.SCHEMA_FIELDS.FEA_COMPONENTS.CONCENTRATEDFORCE
@@ -140,7 +140,7 @@ class SpringToGroundNode(FEAComponentNode):
     backend_class: ClassVar[str] = "SpringToGround"
     label_key: ClassVar[str] = "ui.schema.catalog.component.springtoground.label"
     name_hint: ClassVar[str] = "spring_"
-    load_class = "Spring_RP_Point"
+    load_class = "SpringRpPoint"
     value_fields = _value_fields("stiffness", "rest_length", "anchor_x", "anchor_y", "anchor_z")
     num_values: ClassVar[int] = len(value_fields)
     Defaults = CONSTANT.UI.SCHEMA_FIELDS.FEA_COMPONENTS.SPRINGTOGROUND
@@ -190,7 +190,7 @@ class SpringBetweenRPsNode(_TwoReferencePointsNode):
     backend_class: ClassVar[str] = "SpringBetweenRPs"
     label_key: ClassVar[str] = "ui.schema.catalog.component.springbetweenrps.label"
     name_hint: ClassVar[str] = "spring_"
-    load_class = "Spring_RP_RP"
+    load_class = "SpringRpRp"
     value_fields = _value_fields("stiffness", "rest_length")
     num_values: ClassVar[int] = len(value_fields)
 
@@ -228,7 +228,7 @@ class PenaltyDoFNode(FEAComponentNode):
     backend_class: ClassVar[str] = "PenaltyDoF"
     label_key: ClassVar[str] = "ui.schema.catalog.component.penaltydof.label"
     name_hint: ClassVar[str] = "lock_"
-    load_class = "Penalty_DoF"
+    load_class = "PenaltyDof"
     value_fields = _value_fields("penalty_stiffness", "target")
     num_values: ClassVar[int] = len(value_fields)
     Defaults = CONSTANT.UI.SCHEMA_FIELDS.FEA_COMPONENTS.PENALTYDOF

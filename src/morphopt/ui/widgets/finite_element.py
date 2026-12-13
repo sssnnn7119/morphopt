@@ -739,11 +739,14 @@ class FiniteElementPage(QWidget):
     def _case_geometry(
         self, entry: FiniteElementResult, field: str | None
     ) -> tuple[dict, dict]:
-        """Cache meshes and contours without reinitializing a model for each overlay.
+        """Cache one overlay without replacing the selected model or edited loads.
 
-        Cases saved from the same model share its initialized assembly. Restore
-        the selected case after extracting another case so load editing and
-        result export keep using the user's selection.
+        Args:
+            entry (FiniteElementResult): Original or independently solved result to display.
+            field (str | None): Contour name, or None to extract geometry only.
+
+        Returns:
+            tuple[dict, dict]: Instance meshes and matching scalar arrays.
         """
         key = (entry, field, self.deformed.isChecked())
         if key in self._layer_data:
@@ -761,15 +764,9 @@ class FiniteElementPage(QWidget):
                 )
         else:
             return {}, {}
-        original = controller.assembly.get_work_conditions()
-        try:
-            if result is not None:
-                controller.assembly.set_work_conditions(result.work_conditions)
-            meshes, values = finite_element_scene(
-                controller, result, field, deformed=self.deformed.isChecked()
-            )
-        finally:
-            controller.assembly.set_work_conditions(original)
+        meshes, values = finite_element_scene(
+            controller, result, field, deformed=self.deformed.isChecked()
+        )
         self._layer_data[key] = meshes, values
         return meshes, values
 

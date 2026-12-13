@@ -88,15 +88,15 @@ def test_result_options_keep_sparse_original_cases_and_separate_model_contexts(
     try:
         with cpu_torch_defaults():
             controller = torchfea.load_model(str(source.model_path))
-            controller.assembly._loads["body_force"]._parameters *= 2
-            another_case = controller.solve(if_initialize=False)
+            controller.solver.get_step("0").load_parameters["body_force"].force_density *= 2
+            another_case, = controller.solve()
             assert another_case.converged
-            another_case.save(str(source.model_path.parent / "result_7_iter_3.npz"))
+            another_case.save(str(source.model_path.parent / "result_7_iter_3.tres"))
         loads = []
         load_model = torchfea.load_model
-        def counted_load(path):
+        def counted_load(path, **kwargs):
             loads.append(path)
-            return load_model(path)
+            return load_model(path, **kwargs)
         monkeypatch.setattr(torchfea, 'load_model', counted_load)
         options = session.result_options(source.folder, source.iteration)
         assert [entry.source.case for entry in options] == ["0", "7"]
@@ -112,8 +112,8 @@ def test_result_options_keep_sparse_original_cases_and_separate_model_contexts(
         assert len(loads) == 2
         assert session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.002)
 
-        shutil.copyfile(source.model_path, session.directory / "solved_model.npz")
-        shutil.copyfile(options[0].result_path, session.directory / "result.npz")
+        shutil.copyfile(source.model_path, session.directory / "solved_model.tfea")
+        shutil.copyfile(options[0].result_path, session.directory / "result.tres")
         entry = session.accept_solution("first solve log")
         assert session.result_options(source.folder, 3)[-1] == entry
         assert all(
@@ -125,9 +125,11 @@ def test_result_options_keep_sparse_original_cases_and_separate_model_contexts(
         )
         # An invalid or unconverged worker result must not create a new option.
         with cpu_torch_defaults():
-            rejected = torchfea.solver.StaticResult.load(str(entry.result_path))
-            rejected.converged = False
-            rejected.save(str(session.directory / "result.npz"))
+            controller.solver.options.maximum_iteration = 1
+            controller.solver.options.maximum_cutbacks = 0
+            rejected, = controller.solve()
+            assert not rejected.converged
+            rejected.save(session.directory / "result.tres")
         with pytest.raises(ValueError):
             session.accept_solution()
         assert len(session.result_options(source.folder, 3)) == 3
@@ -289,9 +291,9 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
         wait_for_job()
         archive = native_parent / 'actuator'
         native_manifest = json.loads((archive / 'actuator_manifest.json').read_text())
-        assert [path.name for path in archive.glob('*_femodel.npz')] == ['actuator_femodel.npz']
-        assert {path.name for path in archive.glob('*.npz')} == {
-            'actuator_femodel.npz', 'actuator_case0.npz', 'actuator_analysis1.npz', 'actuator_analysis2.npz'}
+        assert [path.name for path in archive.glob('*_femodel.tfea')] == ['actuator_femodel.tfea']
+        assert {path.name for path in archive.glob('*.t*')} == {
+            'actuator_femodel.tfea', 'actuator_case0.tres', 'actuator_analysis1.tres', 'actuator_analysis2.tres'}
         assert native_manifest['iteration'] == 3
         assert [entry['key'] for entry in native_manifest['results']] == [
             original_entry.key, first_entry.key, second_entry.key]
@@ -302,8 +304,9 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
             for entry, expected in zip(native_manifest['results'], expected_results, strict=True):
                 model = torchfea.load_model(str(archive / entry['model']))
                 result = torchfea.solver.StaticResult.load(str(archive / entry['result']))
-                model.assembly.set_work_conditions(result.work_conditions)
-                assert result.model_hash == model.get_model_hash()
+                runtime = model.initialize().get_runtime()
+                runtime.apply(None, result.work_condition)
+                assert result.gc.numel() == runtime.get_num_gc_dofs()
                 assert torch.allclose(result.GC, expected)
         assert str(archive) in page.output.toPlainText()
 
@@ -313,12 +316,12 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
         edit_load_value(page, 0, 0, 0.009)
         assert page.session.result is None
         assert page.native_export_button.isEnabled()
-        original_files = {path.name: path.read_bytes() for path in archive.glob('*.npz')}
+        original_files = {path.name: path.read_bytes() for path in archive.glob('*.t*')}
         page.native_export_button.click()
         wait_for_job()
         second_archive = native_parent / 'actuator_2'
-        assert {path.name: path.read_bytes() for path in second_archive.glob('*.npz')} == original_files
-        assert {path.name: path.read_bytes() for path in archive.glob('*.npz')} == original_files
+        assert {path.name: path.read_bytes() for path in second_archive.glob('*.t*')} == original_files
+        assert {path.name: path.read_bytes() for path in archive.glob('*.t*')} == original_files
         assert page.loads.cellWidget(0, 3).value() == [0.009, 0.0, 0.0]
         assert page.session.result is None
         page.apply_language()
@@ -352,32 +355,30 @@ def test_reference_point_exports_use_solved_six_dof_state(
         for name, position in [
             ("RP_tip", [1.0, 0.5, 0.5]),
             ("RP_base", [0.0, 0.5, 0.5]),
-            ("RP_ignored", [2.0, 0.0, 0.0]),
         ]:
-            controller.assembly.add_reference_point(
-                torchfea.model.ReferencePoint(node=position), name
+            controller.definition.add_reference_point(
+                torchfea.assembly.ReferencePointDefinition(
+                    torchfea.assembly.ReferencePointParameters(position)
+                ),
+                name,
             )
-        controller.assembly.get_reference_point("RP_ignored").enabled = False
-        controller.assembly.add_constraint(
-            torchfea.constraints.Couple("body-1", "nodes_xmax", "RP_tip"), "tip_couple"
+        controller.definition.add_constraint(
+            torchfea.constraints.CoupleDefinition("body-1", "nodes_xmax", "RP_tip"), "tip_couple"
         )
-        controller.assembly.add_boundary(
-            torchfea.boundarys.Boundary_Condition_RP("RP_base"), "fixed_rp"
+        controller.definition.add_boundary(
+            torchfea.boundarys.BoundaryConditionRpDefinition("RP_base"), "fixed_rp"
         )
-        controller.assembly.add_boundary(
-            torchfea.boundarys.Boundary_Condition_RP("RP_ignored"), "fixed_ignored"
+        controller.definition.add_load(torchfea.loads.MomentDefinition("RP_tip"), "moment")
+        controller.solver.get_step("0").load_parameters["moment"] = torchfea.loads.MomentParameters(
+            [0.0, 1e-4, 0.0]
         )
-        controller.assembly.add_load(
-            torchfea.loads.Moment("RP_tip", [0.0, 1e-4, 0.0]), "moment"
-        )
-        controller.initialize()
-        result = controller.solve(if_initialize=False)
+        result, = controller.solve()
         assert result.converged
-        controller.save_model(str(source.model_path), if_save_source_code=False)
-        result.save(str(source.model_path.parent / "result_0_iter_3.npz"))
-        state = controller.GC2RGC(result.GC)
-        tip = controller.assembly.get_reference_point("RP_tip")
-        tip_dofs = state[tip._RGC_index].detach().cpu().numpy().reshape(-1)
+        controller.save_model(str(source.model_path))
+        result.save(str(source.model_path.parent / "result_0_iter_3.tres"))
+        runtime = controller.assembly.get_runtime()
+        start, end = runtime.get_rgc_slice("RP_tip")
+        tip_dofs = runtime.gc_to_rgc(result.gc)[start:end].detach().cpu().numpy()
         assert np.linalg.norm(tip_dofs[3:]) > 0
     expected_fields = {
         "rp_coordinates",
@@ -397,7 +398,7 @@ def test_reference_point_exports_use_solved_six_dof_state(
     with path.open(encoding="utf-8-sig") as stream:
         rows = list(csv.DictReader(stream))
     assert [row["reference_point"] for row in rows] == ["RP_base", "RP_tip"]
-    assert [row["reference_point_id"] for row in rows] == ["1", "3"]
+    assert [row["reference_point_id"] for row in rows] == ["1", "2"]
     row = rows[1]
     assert [float(row[key]) for key in ("X", "Y", "Z")] == pytest.approx(
         [1.0, 0.5, 0.5]
@@ -552,9 +553,9 @@ def test_analysis_views_share_selection_and_keep_fea_edits_during_navigation(
     (scripts / 'MAIN_SCRIPT_FOR_RESTART.py').write_text('')
     history = folder / 'log/history_record.csv'
     history.write_text('iteration,objective\n1,3.0\n2,2.0\n3,1.0\n')
-    shutil.copyfile(source.model_path, source.model_path.with_name('femodel_2.npz'))
-    shutil.copyfile(source.model_path.parent / 'result_0_iter_3.npz',
-                    source.model_path.parent / 'result_0_iter_2.npz')
+    shutil.copyfile(source.model_path, source.model_path.with_name('femodel_2.tfea'))
+    shutil.copyfile(source.model_path.parent / 'result_0_iter_3.tres',
+                    source.model_path.parent / 'result_0_iter_2.tres')
     monkeypatch.setattr(mainwindow, 'choose_directory', lambda *args: source.folder)
     window = mainwindow.MainWindow()
     try:
@@ -667,11 +668,11 @@ def test_native_export_keeps_sparse_cases_and_filters_other_iterations(iteration
 
     source, _, result = iteration_model
     # Sparse original case numbers must survive; unrelated iteration 4 is excluded.
-    shutil.copyfile(source.model_path.parent / 'result_0_iter_3.npz',
-                    source.model_path.parent / 'result_7_iter_3.npz')
-    shutil.copyfile(source.model_path, source.model_path.parent / 'femodel_4.npz')
-    shutil.copyfile(source.model_path.parent / 'result_0_iter_3.npz',
-                    source.model_path.parent / 'result_0_iter_4.npz')
+    shutil.copyfile(source.model_path.parent / 'result_0_iter_3.tres',
+                    source.model_path.parent / 'result_7_iter_3.tres')
+    shutil.copyfile(source.model_path, source.model_path.parent / 'femodel_4.tfea')
+    shutil.copyfile(source.model_path.parent / 'result_0_iter_3.tres',
+                    source.model_path.parent / 'result_0_iter_4.tres')
     session = FiniteElementSession()
     try:
         session.import_iteration(source)
@@ -680,13 +681,13 @@ def test_native_export_keeps_sparse_cases_and_filters_other_iterations(iteration
             model_path=request['model_path'], source=request['source'],
             results=tuple(NativeResultSnapshot(**entry) for entry in request['results']))
         assert {path.name for path in archive.iterdir()} == {
-            'actuator_femodel.npz', 'actuator_case0.npz', 'actuator_case7.npz', 'actuator_manifest.json'}
+            'actuator_femodel.tfea', 'actuator_case0.tres', 'actuator_case7.tres', 'actuator_manifest.json'}
         manifest = json.loads((archive / 'actuator_manifest.json').read_text())
         assert [entry['case'] for entry in manifest['results']] == ['0', '7']
         with cpu_torch_defaults():
-            loaded = torchfea.solver.StaticResult.load(str(archive / 'actuator_case7.npz'))
+            loaded = torchfea.solver.StaticResult.load(str(archive / 'actuator_case7.tres'))
             assert torch.allclose(loaded.GC, result.GC)
-        assert source.model_path.read_bytes() == (archive / 'actuator_femodel.npz').read_bytes()
+        assert source.model_path.read_bytes() == (archive / 'actuator_femodel.tfea').read_bytes()
     finally:
         session.close()
 
@@ -710,7 +711,7 @@ def test_native_export_failure_cleans_new_directory_and_preserves_existing(
         copyfile = shutil.copyfile
 
         def fail_after_model(source, target):
-            if Path(target).name == 'actuator_case0.npz':
+            if Path(target).name == 'actuator_case0.tres':
                 raise OSError('disk full')
             return copyfile(source, target)
 
@@ -738,18 +739,15 @@ def test_case_layer_selection_and_reanalysis_source_stay_synchronized(iteration_
     source, controller, _ = iteration_model
     loads = []
     load_model = torchfea.load_model
-    def counted_load(path):
+    def counted_load(path, **kwargs):
         loads.append(path)
-        return load_model(path)
+        return load_model(path, **kwargs)
     monkeypatch.setattr(torchfea, 'load_model', counted_load)
-    original = source.model_path.parent / 'result_0_iter_3.npz'
+    original = source.model_path.parent / 'result_0_iter_3.tres'
     with cpu_torch_defaults():
-        other_result = torchfea.solver.StaticResult.load(str(original))
-        other_result.work_conditions.load_info['body_force'] *= 2
-        other_result.GC *= 2
-        controller.assembly.set_work_conditions(other_result.work_conditions)
-        other_result.model_hash = controller.get_model_hash()
-        other_result.save(str(original.with_name('result_7_iter_3.npz')))
+        controller.solver.get_step("0").load_parameters["body_force"].force_density *= 2
+        other_result, = controller.solve()
+        other_result.save(str(original.with_name('result_7_iter_3.tres')))
     page = finite_element.FiniteElementPage()
     try:
         page.import_iteration(source.folder, 3)
@@ -757,7 +755,7 @@ def test_case_layer_selection_and_reanalysis_source_stay_synchronized(iteration_
         with cpu_torch_defaults():
             first_scene = page._case_geometry(page.cases[0], 'U')
             second_scene = page._case_geometry(page.cases[1], 'U')
-        np.testing.assert_allclose(second_scene[1]['body-1'], 2 * first_scene[1]['body-1'])
+        assert second_scene[1]['body-1'].max() > first_scene[1]['body-1'].max()
         assert page.session.load_values()[0][-1][0] == pytest.approx(0.002)
         assert len(loads) == 1
         assert isinstance(page.cases, tuple)

@@ -28,7 +28,7 @@
 |---|---|
 | [`opt_runner.py`](../../../src/morphopt/opt_runner.py) | 公开启动与调试入口、`_run_task()` 分段继续循环、`_run_worker()` 任务工作进程 |
 | [`optcore/controller.py`](../../../src/morphopt/optcore/controller.py) | `Controller`，运行对象、计算主循环、保存与设备切换 |
-| [`optcore/solver.py`](../../../src/morphopt/optcore/solver.py) | 工况任务分配、有限元初值与求解进程调用 |
+| [`optcore/solver.py`](../../../src/morphopt/optcore/solver.py) | 工况任务分配、有限元初值与TorchFEA 线程调度 |
 | [`optcore/objfunc.py`](../../../src/morphopt/optcore/objfunc.py) | 目标计算、灵敏度与模型/结果保存 |
 | [`optcore/history.py`](../../../src/morphopt/optcore/history.py) | `History` 及 CSV 读写 |
 
@@ -43,14 +43,14 @@
         └── _run_worker() 工作进程
             ├── 导入任务模块的 ThisController
             ├── 创建 Controller 并初始化
-            └── spawn 进程池 → Solver 的各工况任务
+            └── TorchFEA → 工况组并行求解
 ```
 
 运行器使用 `spawn`，工作进程导入模块级 `ThisController`。任务启动调用位于 `if __name__ == "__main__":` 内。工作进程设置浮点精度与设备，并将工作目录切换到任务脚本目录，因此相对输入与输出路径按脚本目录解析。
 
 新运行从用户任务文件加载类；继续运行从具体结果目录的 `scripts/MAIN_SCRIPT_FOR_RESTART.py` 加载类。`path_result` 表示已有运行目录，`target_iteration` 决定读取的保存状态。
 
-`debug_optimization()` 在当前进程调用同一个 `_run_worker()`，只创建一次控制器，并在实际执行的控制器上设置 `_debug_mode=True`。求解器据此采用串行调试路径。工作进程函数定义在模块顶层，支持 Windows 与 Linux 的 `spawn` 导入。
+`debug_optimization()` 在当前进程中调用 `_run_worker()`。工况仍由 TorchFEA 调度，调试单线程求解时可设置 `num_process=1`。
 
 UI 启动与停止外层任务的责任位于 `OptimizationRunSession`，见 [UI 运行会话](ui-application.md#runs)。该会话不替换内核中的计算流程。
 
@@ -58,7 +58,7 @@ UI 启动与停止外层任务的责任位于 `OptimizationRunSession`，见 [UI
 
 ## 3 控制器初始化
 
-`Controller.initialize()` 先将自身登记为 `morphopt.controller`，再创建 `Params`、`Solver(params)`、`Updater(params)` 与 `ObjectiveFunction` 四个运行对象。初始化顺序为参数、求解器、更新器、目标与历史，随后建立求解进程池。
+`Controller.initialize()` 将自身登记为 `morphopt.controller`，创建 `Params`、`Solver(params)`、`Updater(params)` 与 `ObjectiveFunction`，按顺序初始化参数、求解器、更新器、目标与历史。
 
 | 调用阶段 | 内容 |
 |---|---|
@@ -98,13 +98,13 @@ Controller.opt_loop()
 
 ## 5 求解调度与初始解
 
-`Solver` 默认 `num_process=1`，`process_devices` 按进程顺序指定计算设备，默认进程使用 CPU。`Controller.optdevice` 与 `Solver.process_devices` 分别控制优化侧和有限元侧的设备配置。
+`Solver` 默认使用一个 CPU 线程。`num_process` 和 `process_devices` 指定 TorchFEA 原生工作线程数与各线程的设备。`Controller.optdevice` 单独控制优化设备。
 
-`task_step_list` 的每个子列表构成一个调度任务，子列表中的工况按给定顺序连续求解；后续工况可使用上一工况的解作为初值。进程池将任务分配给可用工作进程，任务组数量不要求等于工作进程数量。未指定分组时，框架按注册顺序为每个工况建立一个单独任务。
+`task_step_list` 中的每组工况形成一条求解链，组内依序求解，后续工况继承前一工况的解。未分组的工况分别作为独立任务。TorchFEA 负责调度各组。
 
 当模型中全部 Part 均为 `is_variable=False` 且未显式提供 `U_guess` 时，求解器尝试读取最近保存结果作为初值。不存在对应解时使用 `None`。形状或网格随迭代变化的 Part 应声明为可变；固定网格上的材料优化不改变这一几何标记。
 
-`U_guess` 使用工况名称到初值数组的映射，再按任务组中的工况名称提取。工况名称与 UI 列表行号分别处理，结果文件使用工况名称命名。
+`U_guess` 按工况名提供初值，只有每组的首个工况读取该初值。
 
 <a id="section-分段运行与恢复"></a>
 
@@ -138,9 +138,9 @@ Controller.opt_loop()
 
 ## 8 设备、资源与错误边界
 
-控制器承担对象设备切换与迭代间缓存清理，子优化器管理自身局部问题的 Tensor 与优化状态。有限元进程接收独立的模型副本，避免共享可修改的求解状态。
+控制器负责切换设备并清理迭代缓存。子优化器管理局部问题的张量和优化状态，TorchFEA 管理各设备的求解状态。
 
-工作进程返回前关闭对应进程池；UI 停止操作由运行会话处理外层进程组。错误日志、工作进程退出和结果是否完整保存是不同状态，恢复计算依据完整归档，不仅依据进程退出码或某个文件是否存在。
+UI 通过运行会话停止外层进程组。恢复计算依赖完整归档。
 
 <a id="section-首轮失败与日志归档"></a>
 

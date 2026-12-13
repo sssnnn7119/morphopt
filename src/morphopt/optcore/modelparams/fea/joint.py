@@ -1,7 +1,6 @@
 """TorchFEA penalty joints connecting two six-DoF reference points."""
 
-from torchfea import FEAController
-from torchfea.model import loads
+import torchfea
 
 from ....constants import CONSTANT
 from .base_component import BaseFEAComponent
@@ -16,8 +15,11 @@ class _ReferencePointJoint(BaseFEAComponent):
         """Connect two distinct reference points.
 
         Args:
-            rp_name1: Reference point carrying the joint's local frame.
-            rp_name2: Reference point whose relative motion is constrained.
+            rp_name1 (str): Reference point carrying the joint's local frame.
+            rp_name2 (str): Reference point whose relative motion is constrained.
+
+        Returns:
+            None.
         """
         super().__init__()
         self.rp_name1 = rp_name1
@@ -26,14 +28,12 @@ class _ReferencePointJoint(BaseFEAComponent):
 
     @property
     def num_values(self) -> int:
-        """Number of scalar joint parameters in a load case."""
-        return len(self.default_values)
+        """Count the scalar joint parameters supplied for one load case.
 
-    def apply_fea_value(self, fe: FEAController, name: str) -> None:
-        """Apply the penalty stiffness and initial global connection point."""
-        joint = fe.assembly.get_load(name)
-        joint.k = self._values[0]
-        joint.connection_point = self._values[1:4]
+        Returns:
+            int: Length of the joint's default parameter vector.
+        """
+        return len(self.default_values)
 
 
 class SphericalJoint(_ReferencePointJoint):
@@ -42,13 +42,31 @@ class SphericalJoint(_ReferencePointJoint):
     Load-case values are [k, x, y, z], with positive penalty stiffness k.
     """
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Register the spherical joint with the assembly before case selection."""
-        joint = loads.SphericalJoint(
-            self.rp_name1, self.rp_name2,
-            connection_point=self._values[1:4], k=self._values[0],
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the spherical joint in the TorchFEA model.
+
+        Args:
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
+
+        Returns:
+            None: Updates the controller definition in place.
+        """
+        fe.definition.add_load(
+            torchfea.loads.SphericalJointDefinition(self.rp_name1, self.rp_name2), name
         )
-        fe.assembly.add_load(joint, name)
+
+    def load_parameters(self, values: list[float]) -> torchfea.loads.SphericalJointParameters:
+        """Build the spherical joint parameters for one load case.
+
+        Args:
+            values (list[float]): Stiffness and three connection-point coordinates.
+
+        Returns:
+            torchfea.loads.SphericalJointParameters: Native parameters for the selected case.
+        """
+        return torchfea.loads.SphericalJointParameters(values[0], values[1:4])
 
 
 class SingleDoFJoint(_ReferencePointJoint):
@@ -60,16 +78,29 @@ class SingleDoFJoint(_ReferencePointJoint):
 
     default_values = CONSTANT.KERNEL.FEA.SINGLE_DOF_JOINT_VALUES
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Register the single-DoF joint with the assembly before case selection."""
-        joint = loads.SingleDoFJoint(
-            self.rp_name1, self.rp_name2,
-            connection_point=self._values[1:4], free_direction=self._values[4:],
-            k=self._values[0],
-        )
-        fe.assembly.add_load(joint, name)
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the single-degree-of-freedom joint in the TorchFEA model.
 
-    def apply_fea_value(self, fe: FEAController, name: str) -> None:
-        """Apply the common joint parameters and the case's free direction."""
-        super().apply_fea_value(fe, name)
-        fe.assembly.get_load(name).free_direction = self._values[4:]
+        Args:
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
+
+        Returns:
+            None: Updates the controller definition in place.
+        """
+        fe.definition.add_load(
+            torchfea.loads.SingleDoFJointDefinition(self.rp_name1, self.rp_name2), name
+        )
+
+    def load_parameters(self, values: list[float]) -> torchfea.loads.SingleDoFJointParameters:
+        """Build the single-degree-of-freedom joint parameters for one load case.
+
+        Args:
+            values (list[float]): Stiffness, three connection-point coordinates and six free-
+                direction components.
+
+        Returns:
+            torchfea.loads.SingleDoFJointParameters: Native parameters for the selected case.
+        """
+        return torchfea.loads.SingleDoFJointParameters(values[0], values[1:4], values[4:])

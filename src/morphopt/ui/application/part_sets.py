@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
-    from torchfea import Part
+    import torchfea
 
 from ...constants import CONSTANT
 from ..model.node_types.parts import (
@@ -109,6 +109,9 @@ class PartSetCatalog:
         Args:
             problem (ProblemDefinition): Editable problem definition shared by the UI application
                 services.
+
+        Returns:
+            None: Creates an empty selection and mesh cache for this problem.
         """
         self.problem = problem
         self._providers: dict[type[PartNode], SetProvider] = {
@@ -118,7 +121,7 @@ class PartSetCatalog:
             INPPartNode: self.inp,
         }
         self._cache: dict[PartNode, PartSets] = {}
-        self._meshes: dict[PartNode, Part] = {}
+        self._meshes: dict[PartNode, torchfea.part.PartDefinition] = {}
 
     def bind(self, problem: ProblemDefinition) -> None:
         """Bind the PartSetCatalog state.
@@ -135,8 +138,15 @@ class PartSetCatalog:
         self._cache.clear()
         self._meshes.clear()
 
-    def mesh_for_part(self, part: PartNode) -> Part:
-        """Build one kernel mesh per snapshot for both named selections and preview."""
+    def mesh_for_part(self, part: PartNode) -> torchfea.part.PartDefinition:
+        """Build one kernel mesh per snapshot for named selections and preview.
+
+        Args:
+            part (PartNode): Part node in the current problem definition.
+
+        Returns:
+            torchfea.part.PartDefinition: Cached mesh shared by selection and preview queries.
+        """
         from .part_mesh import build_part_mesh
 
         if part not in self._meshes:
@@ -175,13 +185,14 @@ class PartSetCatalog:
         return self.for_part(part)
 
     def for_part(self, part: PartNode | None) -> PartSets:
-        """Return for part.
+        """Resolve the named selections exposed by a part.
 
         Args:
             part (PartNode | None): Part whose geometry, mesh, or named sets are processed.
 
         Returns:
-            PartSets: For part.
+            PartSets: Available node, surface and element selections, empty when no part is
+                selected.
         """
         if part is None:
             return PartSets()
@@ -197,9 +208,9 @@ class PartSetCatalog:
             if part.custom_class:
                 model = self.mesh_for_part(part)
                 self._cache[part] = PartSets(
-                    tuple(model.set_nodes),
+                    tuple(model.node_sets),
                     tuple(model.surfaces.keys()),
-                    tuple(model.elems),
+                    tuple(model.elements),
                 )
             else:
                 self._cache[part] = (

@@ -35,32 +35,20 @@ def readhistoryparams(path_result: str, iteration: int = -1):
 if __name__ == "__main__":
 
     fe = readhistoryparams('d:/Work/results/locomotion/FRONT_T20260421_190912_YCX/', iteration=124)
-    fe.assembly._loads['P_s1'].pressure = 0.08
-    fe.assembly._loads['P_s2'].pressure = 0.08
-    fe.assembly._loads['P_s3'].pressure = 0.08
-    result = fe.solve()
+    import torchfea
     import pyvista as pv
+    from morphopt.optcore.mesh import surface_mesh
 
-    mesh = fe.assembly.get_instance('final_model').surfaces.get_trimesh('surface_0_All')
-
-    nodes = fe.assembly.get_instance('final_model').nodes
-    displacement = fe.assembly._GC2RGC(result.GC)[0]
-
-    
-    import numpy as np
-
-    ins = fe.assembly.get_instance('final_model')
-    nodes = ins.nodes.detach().cpu().numpy()
-    displacement = fe.assembly._GC2RGC(result.GC)[ins._RGC_index].detach().cpu().numpy()
-    deformed_nodes = nodes + displacement
-    displacement_magnitude = np.linalg.norm(displacement, axis=1)
-
-    faces = np.hstack([
-        np.full((mesh.shape[0], 1), 3, dtype=np.int64),
-        mesh.detach().cpu().numpy().astype(np.int64)
-    ]).ravel()
-    pv_mesh = pv.PolyData(deformed_nodes, faces)
-    pv_mesh["U"] = displacement_magnitude
+    fe.solver.add_step(torchfea.assembly.WorkCondition("pressure", {
+        name: torchfea.loads.PressureParameters(0.08) for name in ("P_s1", "P_s2", "P_s3")
+    }))
+    result, = fe.solve()
+    runtime = fe.assembly.get_runtime()
+    start, end = runtime.get_rgc_slice("final_model")
+    displacement = runtime.gc_to_rgc(result.gc)[start:end].reshape(-1, 3)
+    instance = fe.assembly.get_instance("final_model")
+    pv_mesh = surface_mesh(instance.get_part(), instance.get_runtime().nodes + displacement, "surface_0_All")
+    pv_mesh["U"] = displacement.norm(dim=1).detach().cpu().numpy()
 
     plotter = pv.Plotter(window_size=(1400, 900))
     plotter.set_background('white')

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-from torchfea import cad
+import torchfea_cad as cad
 
 from morphopt.shapeopt.boundary_part import BoundaryPart
 from morphopt.shapeopt.surfaces.brep_surface import BREPSurface
@@ -104,17 +104,17 @@ def test_final_mesh_nodes_bind_to_trimmed_nurbs_and_have_gradients(
     assert set(brep.nurbs_faces) == set(chosen)
     node_positions = {}
     for name, model in brep.nurbs_faces.items():
-        indices = mesh.set_nodes[f"surface_0_{name}_nodes"]
+        indices = mesh.node_sets[f"surface_0_{name}_nodes"]
         np.testing.assert_array_equal(model.surf_node_idx, indices)
         assert model.surf_node_uv.shape == (len(indices), 2)
         # The basis reproduces the exact OCC support in the original UV domain.
         reference = brep.evaluate_face(name, model.surf_node_uv)
         xyz = brep.map_face_nodes(name)
         np.testing.assert_allclose(xyz.detach().numpy(), reference, atol=1e-7)
-        np.testing.assert_allclose(mesh.nodes[indices].cpu().numpy(), reference, atol=5e-7)
+        np.testing.assert_allclose(mesh.parameters.nodes[indices].cpu().numpy(), reference, atol=5e-7)
         assert brep.contains_face_parameters(name, model.surf_node_uv).all()
         if order == 2:
-            corner_nodes = np.unique(mesh.elems["C3D4"]._elems[:, :4].cpu().numpy())
+            corner_nodes = np.unique(mesh.elements["C3D4"].elems[:, :4].cpu().numpy())
             assert len(indices) > len(np.intersect1d(indices, corner_nodes))
         parameters = model.get_surface_parameters().detach().clone().requires_grad_()
         model.set_surface_parameters(parameters)
@@ -124,9 +124,9 @@ def test_final_mesh_nodes_bind_to_trimmed_nurbs_and_have_gradients(
         assert float(gradient.abs().max()) > 0
         # Transfer the coordinate graph into an actual tetrahedral mesh and
         # compare a mesh-volume derivative with a control-point perturbation.
-        base_nodes = mesh.nodes.detach().to(dtype=parameters.dtype, device=parameters.device)
+        base_nodes = mesh.parameters.nodes.detach().to(dtype=parameters.dtype, device=parameters.device)
         node_ids = torch.as_tensor(indices, device=parameters.device)
-        elements = mesh.elems["C3D4"]._elems[:, :4].to(device=parameters.device)
+        elements = mesh.elements["C3D4"].elems[:, :4].to(device=parameters.device)
         def volume(values: torch.Tensor) -> torch.Tensor:
             model.set_surface_parameters(values)
             nodes = base_nodes.index_copy(0, node_ids, brep.map_face_nodes(name))
@@ -215,8 +215,8 @@ def test_brep_poles_write_step_and_remesh_next_iteration(
     if kind == "box" and order == 1:
         assert preview.points[:, 2].max() > 3
     next_mesh = body.build_part(str(tmp_path))
-    assert len(next_mesh.nodes) > 0
-    assert not torch.allclose(initial_mesh.nodes.mean(axis=0), next_mesh.nodes.mean(axis=0), atol=1e-5)
+    assert len(next_mesh.parameters.nodes) > 0
+    assert not torch.allclose(initial_mesh.parameters.nodes.mean(axis=0), next_mesh.parameters.nodes.mean(axis=0), atol=1e-5)
 
     class Assembly:
         def get_part(self, name: str):
@@ -225,7 +225,7 @@ def test_brep_poles_write_step_and_remesh_next_iteration(
 
     parameters = brep.get_surface_parameters().detach().clone().requires_grad_()
     body.modify_assembly(parameters, Assembly())
-    gradient, = torch.autograd.grad(next_mesh.nodes.square().sum(), parameters)
+    gradient, = torch.autograd.grad(next_mesh.parameters.nodes.square().sum(), parameters)
     assert torch.isfinite(gradient).all()
     assert gradient[component].abs() > 0
     assert gradient[fixed * 3] == 0
@@ -272,7 +272,7 @@ def test_native_nurbs_step_without_selection_metadata_updates_next_mesh(
     change[free * 3 + 2] = 0.05
     brep.update_variables(change)
     updated = body.build_part(str(tmp_path))
-    assert updated.nodes[:, 2].max() > initial.nodes[:, 2].max() + 1e-3
+    assert updated.parameters.nodes[:, 2].max() > initial.parameters.nodes[:, 2].max() + 1e-3
 
 
 def test_brep_update_requires_a_nurbs_face(step_factory: Callable[[str], Path]) -> None:

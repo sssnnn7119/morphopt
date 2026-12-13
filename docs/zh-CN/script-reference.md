@@ -40,7 +40,7 @@
     - [7.2 按名称提取参考点响应](#section-按名称提取参考点响应)
     - [7.3 载荷雅可比](#section-载荷雅可比)
 - [8 Solver：工况求解与计算资源](#section-solver-定义)
-    - [8.1 CPU 与单进程配置](#section-cpu-与单进程配置)
+    - [8.1 CPU 与单线程配置](#section-cpu-与单线程配置)
     - [8.2 多工况调度与 GPU](#section-多工况调度与-gpu)
     - [8.3 初始解与几何变化](#section-初始解与几何变化)
 - [9 Updaters：设计变量更新](#section-updater-定义)
@@ -398,21 +398,22 @@ class Frame(morphopt.INPPart):
 
 ```python
 import torchfea
+import torchfea_cad
 
 class Housing(morphopt.CADPart):
     def define_operations(self):
-        self.add_operation(torchfea.cad.Box("body", dx=40, dy=16, dz=8))
-        self.add_operation(torchfea.cad.Cylinder(
+        self.add_operation(torchfea_cad.Box("body", dx=40, dy=16, dz=8))
+        self.add_operation(torchfea_cad.Cylinder(
             "bore", x=20, y=8, z=-1, dz=10, radius=3,
         ))
-        self.add_operation(torchfea.cad.Cut(
+        self.add_operation(torchfea_cad.Cut(
             "housing", object_id="body", tool_id="bore",
         ))
 ```
 
 `self.add_interface(self.Housing(mesh_size=2.0, mesh_order=1), name="housing")` 将嵌套的 `Housing` 类注册到几何集合。CAD 操作按历史顺序执行，每个操作使用有效 ID；后续操作只引用当前仍有效的对象。
 
-| 类别 | `torchfea.cad` 操作类 |
+| 类别 | `torchfea_cad` 操作类 |
 |---|---|
 | 基本体 | `Box`、`Wedge`、`Cylinder`、`Sphere`、`Cone`、`Torus` |
 | 文件导入 | `StepImport` |
@@ -428,10 +429,10 @@ class Housing(morphopt.CADPart):
 ```python
 housing = Housing(part_name="housing")
 housing.initialize()
-torchfea.cad.export_step(housing.operations, "housing.stp")
+torchfea_cad.export_step(housing.operations, "housing.stp")
 ```
 
-导出直接调用 `torchfea.cad.export_step()`，不要求预先生成有限元网格。结果包含当前 CAD 历史的最终实体与历史中的几何变换，坐标位于部件局部坐标系；Instance 位姿属于装配声明。扩展名可使用 `.stp` 或 `.step`。脚本调用直接写入目标路径；UI 的目录选择、文件命名和覆盖确认见 [STEP 导出流程](ui-reference.md#cad-step-export)。
+导出直接调用 `torchfea_cad.export_step()`，不要求预先生成有限元网格。结果包含当前 CAD 历史的最终实体与历史中的几何变换，坐标位于部件局部坐标系；Instance 位姿属于装配声明。扩展名可使用 `.stp` 或 `.step`。脚本调用直接写入目标路径；UI 的目录选择、文件命名和覆盖确认见 [STEP 导出流程](ui-reference.md#cad-step-export)。
 
 <a id="cad-to-boundary"></a>
 
@@ -442,11 +443,11 @@ torchfea.cad.export_step(housing.operations, "housing.stp")
 ```python
 class CavityPart(morphopt.CADPart):
     def define_operations(self):
-        self.add_operation(torchfea.cad.Box("outer", dx=20, dy=20, dz=20))
-        self.add_operation(torchfea.cad.Sphere(
+        self.add_operation(torchfea_cad.Box("outer", dx=20, dy=20, dz=20))
+        self.add_operation(torchfea_cad.Sphere(
             "cavity", x=10, y=10, z=10, radius=4,
         ))
-        self.add_operation(torchfea.cad.Cut(
+        self.add_operation(torchfea_cad.Cut(
             "body", object_id="outer", tool_id="cavity",
         ))
 
@@ -509,7 +510,7 @@ self.add_interface(
 
 `BoxPart` 的默认单元块名为 `C3D8`，通过 `elementname="C3D8"` 选择该块。二阶网格使用 C3D20 单元，单元块名仍为 `C3D8`。
 
-自定义固定几何继承 `morphopt.FixedPart`，重写 `build_part(path_result=None, pools=None)` 并返回 `torchfea.Part`；基类负责复用网格，并通过属性直接访问其中的集合。需要逐轮构建网格的通用几何继承 `morphopt.BasePart`。`define_instance()` 管理装配声明。几何或网格随优化变化时设置 `is_variable=True`；固定网格上的材料优化不要求将该标记设为 True。
+自定义固定几何继承 `morphopt.FixedPart`，重写 `build_part(path_result=None, pools=None)` 并返回 `torchfea.part.PartDefinition`；基类负责复用网格，并通过属性直接访问其中的集合。需要逐轮构建网格的通用几何继承 `morphopt.BasePart`。`define_instance()` 管理装配声明。几何或网格随优化变化时设置 `is_variable=True`；固定网格上的材料优化不要求将该标记设为 True。
 
 <a id="section-feaparams-定义要点"></a>
 
@@ -725,11 +726,7 @@ self.add_interface(
 ```python
 class ObjectiveFunction(morphopt.ObjectiveFunction):
     def reference_point_motion(self, step_name="load_case_1"):
-        morphopt.controller.params.feamodel.process_fea(self.fe, step_name=step_name)
-        assembly = self.fe.assembly
-        coordinates = self.fe_results[step_name].GC.to(assembly.device)
-        reference_point = assembly.get_reference_point("RP_1")
-        return assembly._GC2RGC(coordinates)[reference_point._RGC_index].reshape(-1)
+        return self.motion(step_name, "RP_1")
 
     def objective_function(self):
         return -self.reference_point_motion()[4]
@@ -738,7 +735,7 @@ class ObjectiveFunction(morphopt.ObjectiveFunction):
         return {"tip_ry": self.reference_point_motion()[4]}
 ```
 
-`fe_results[i]` 对应工况 `i`。`GC` 是全局广义坐标向量，不宜用向量尾部的固定偏移假定某个 RP 的位置；新增节点、RP 或约束后，该假定可能失效。上述提取方式与 UI 模板一致，使用当前 TorchFEA 后端的 `_GC2RGC` 和 `_RGC_index`。这些以下划线开头的成员属于后端内部接口，升级后端版本时应与同版本的数据模板一并核对。
+`self.fe_results[step_name].gc` 是该工况的广义坐标向量。使用 `self.motion` 可按名称读取参考点的六个运动分量，或实例的节点位移。
 
 `get_metrics()` 返回指标列表或“名称 → 标量值”字典，不产生优化驱动。`Controller.record_history()` 将列表 `[a, b]` 转换为 `{"0": a, "1": b}`，字典保留指定名称。数值可为 Python 标量或单元素 Torch 张量。
 
@@ -770,7 +767,7 @@ class ObjectiveFunction(morphopt.ObjectiveFunction):
         self.jacobian_needed = ["force_1", "moment_1"]
 ```
 
-该片段扩展前述目标类的构造方法，两个载荷必须已在 `FEAParams` 中注册。结果通过 `self.fe_results[step_name].jacobian[load_name]` 访问，行对应全局广义坐标，列对应所选载荷的参数分量。提取某个 RP 的 6×6 力/力矩响应矩阵时，应按该 RP 的坐标区间选行，并按所声明的力和力矩载荷拼接，不能将任意全局矩阵直接视为末端响应。
+先在 `FEAParams` 中注册这两个载荷。`self.jacobian(step_name, "RP_1", load_name)` 的六行对应参考点运动分量，列对应载荷参数。将力与力矩的结果按列拼接即可得到 6×6 响应矩阵。
 
 节点位移、能量、应力应变及雅可比等数据提取示例可由 [UI 有限元数据模板](ui-reference.md#section-十二个有限元数据代码模板) 查看和生成。工况切换后涉及当前载荷、接触或材料状态的量，应先按该工况更新模型状态。
 
@@ -778,9 +775,9 @@ class ObjectiveFunction(morphopt.ObjectiveFunction):
 
 ## 8 Solver：工况求解与计算资源
 
-<a id="section-cpu-与单进程配置"></a>
+<a id="section-cpu-与单线程配置"></a>
 
-### 8.1 CPU 与单进程配置
+### 8.1 CPU 与单线程配置
 
 ```python
 class Solver(morphopt.Solver):
@@ -788,7 +785,7 @@ class Solver(morphopt.Solver):
         super().__init__(params=params, num_process=1, process_devices=["cpu"])
 ```
 
-`process_devices` 按进程顺序指定设备，每个进程对应一个设备名。优化侧 `device` 与有限元求解进程的设备分别设置，CUDA 配置应同时核查两处。
+`num_process` 指定 TorchFEA 原生工作线程数，`process_devices` 按线程顺序指定设备。优化侧的 `device` 单独设置。
 
 <a id="section-多工况调度与-gpu"></a>
 
@@ -805,13 +802,13 @@ class Solver(morphopt.Solver):
         )
 ```
 
-该示例要求三个已定义的工况、两个求解进程及两张可用 GPU；第一个进程使用 `cuda:0`，第二个进程使用 `cuda:1`。`task_step_list` 中的每一组是一个任务，组内工况按列表顺序连续求解；进程池将各组任务调度给可用工作进程，组数与进程数不要求相同。所有待求解工况应包含在配置中，GPU 并发数量应与模型显存占用匹配。
+本例以两个工作线程分别使用 `cuda:0` 和 `cuda:1`。TorchFEA 调度各组工况，组内按顺序求解。请根据单个工况的显存占用选择并发数。
 
-`task_step_list` 中每组列表的排列顺序就是该组工况的执行顺序。UI 以进程组为行，在工况序列中调整组内顺序，也可移动工况或将其拆为独立组。未配置 `task_step_list` 时，框架为每个工况建立一个任务。部分工况已分组时，其余工况按注册顺序各自建立任务；工况名称须有效且不得重复。单进程仍可依次完成多个任务。
+`task_step_list` 中每组列表的排列顺序就是该组工况的执行顺序。UI 以任务组为行，在工况序列中调整组内顺序，也可移动工况或将其拆为独立组。未配置 `task_step_list` 时，框架为每个工况建立一个任务。部分工况已分组时，其余工况按注册顺序各自建立任务；工况名称须有效且不得重复。单线程仍可依次完成多个任务。
 
-工况以字符串名称作为键，顺序由 `add_step()` 的注册顺序确定。结果通过 `self.fe_results["load_case_1"]` 访问。归档使用 `result_<工况名>_iter_<轮次>.npz`，`load_cases.json` 保存注册顺序。
+工况以字符串名称作为键，顺序由 `add_step()` 的注册顺序确定。结果通过 `self.fe_results["load_case_1"]` 访问。归档使用 `result_<工况名>_iter_<轮次>.tres`，`load_cases.json` 保存注册顺序。
 
-工作空间目标在任务脚本中显式计算各边界高斯点工况的位移与载荷 Jacobian，并逐项加权求和。`samples` 表记录工况名称、高斯权重、边界方向符号与切向输入编号。每次循环设置当前工况，提取参考点的响应分量，并从 `result.jacobian[载荷名]` 中读取相应参数列；同一独立输入中的多个载荷参数，其 Jacobian 相加。
+工作空间目标在任务脚本中显式计算各边界高斯点工况的位移与载荷 Jacobian，并逐项加权求和。`samples` 表记录工况名称、高斯权重、边界方向符号与切向输入编号。每次循环设置当前工况，提取参考点的响应分量，并从 `self.jacobian(step_name, "RP_1", load_name)` 中读取相应参数列；同一独立输入中的多个载荷参数，其 Jacobian 相加。
 
 二维工作空间的单点积分项为 `motion[0] * tangent[1] - motion[1] * tangent[0]`，其中 `tangent` 为当前边界切向输入对应的位移 Jacobian。各点按 `integral += weight * orientation * integrand` 累加，面积为 `abs(integral) / 2`。该表达式对应驱动参数域的逆时针边界取向；绝对值在全部高斯点累加后计算。三维积分项在脚本中展开为位移与两列切向 Jacobian 的标量三重积，体积为 `abs(integral) / 3`；纯转动工作空间保留 `abs(integral) / 24` 的度量系数。目标值在积分结果上施加负号、目标权重及归一化尺度。 二维工况按第一输入下界、第一输入上界、第二输入下界、第二输入上界分组，正向切向 Jacobian 对应的边界系数依次为 `−、＋、＋、−`；每边两个高斯点时，排列为 `--++++--`。该系数规定载荷域的闭合边界取向，响应坐标中的正负方向由 Jacobian 本身给出。快速开始的工作空间指标使用同样的显式求和，返回未归一化的正值。
 
@@ -822,7 +819,7 @@ class Solver(morphopt.Solver):
 
 未显式传入 `U_guess` 时，仅当所有 Part 均为 `is_variable=False`，求解器才尝试读取最近保存结果作为初值。首轮或相应工况无保存结果时，初值为 `None`。固定网格的 SIMP 材料优化可以复用初值；变化网格的边界形状设计应保持相应标记。
 
-`U_guess` 按全局工况顺序排列，再按任务组提取。例如任务 `[2, 0]` 接收 `[U_guess[2], U_guess[0]]`。任务内某工况的初值为 `None` 时，使用同一任务的上一工况结果；首工况使用模型初始坐标。任务分组因此也影响初始解的延续关系。
+`U_guess` 按工况名提供初值。每组仅首个工况使用指定或自动读取的初值，缺失时从零开始。后续工况继承前一工况的解。
 
 <a id="section-updater-定义"></a>
 
@@ -1159,11 +1156,7 @@ Python 任务通过继承和实例化选择实现。`ObjectiveFunction`、三个
 ```python
 class RotationObjective(morphopt.ObjectiveFunction):
     def objective_function(self):
-        assembly = self.fe.assembly
-        reference_point = assembly.get_reference_point("RP_1")
-        coordinates = self.fe_results["load_case_1"].GC.to(assembly.device)
-        motion = assembly._GC2RGC(coordinates)[reference_point._RGC_index]
-        return -motion.reshape(-1)[4]
+        return -self.motion("load_case_1", "RP_1")[4]
 
 class ThisController(morphopt.Controller):
     class ObjectiveFunction(RotationObjective):
@@ -1207,8 +1200,8 @@ UI 的“重写类”生成同类继承声明，再通过类选择框确定各�
 | `log/geometry/`、`log/materials/` | 几何与材料设计状态 |
 | `log/geometryupdater/`、`log/materialupdater/` | 按目标接口组织的更新器状态 |
 | `log/views/iteration_000001.vtm` | 第 1 轮的可视化快照。相邻同名目录保存各块的网格数据 |
-| `log/femodel&results/femodel_<轮次>.npz` | 该轮求解使用的模型 |
-| `log/femodel&results/result_<工况>_iter_<轮次>.npz` | 该轮对应工况的原始有限元解 |
+| `log/femodel&results/femodel_<轮次>.tfea` | 该轮求解使用的模型 |
+| `log/femodel&results/result_<工况>_iter_<轮次>.tres` | 该轮对应工况的原始有限元解 |
 | `log/morphopt.log`、`log/torchfea.log` | 优化与有限元日志 |
 | `cache/` | 中间网格等工作文件 |
 | `scripts/MAIN_SCRIPT_FOR_RESTART.py` | 任务脚本快照 |

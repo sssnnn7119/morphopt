@@ -353,14 +353,15 @@ def _function(problem, name, parameters, body):
 
 
 def build_quickstart(options: QuickstartOptions) -> ProblemDefinition:
-    """Build quickstart.
+    """Create a runnable optimization problem from the quickstart form.
 
     Args:
         options (QuickstartOptions): Options passed to the selected model, renderer, or export
             operation.
 
     Returns:
-        ProblemDefinition: Build quickstart.
+        ProblemDefinition: Editable model populated with the chosen geometry, loads, objectives and
+            update settings.
     """
     options.validate()
     problem = ProblemDefinition(
@@ -390,10 +391,7 @@ def build_quickstart(options: QuickstartOptions) -> ProblemDefinition:
         "tip_motion",
         "objective, step",
         """
-        objective.set_step(step)
-        assembly = objective.fe.assembly
-        state = assembly._GC2RGC(objective.fe_results[step].GC.to(assembly.device))
-        return state[assembly.get_reference_point("RP_tip")._RGC_index].reshape(-1)
+        return objective.motion(step, "RP_tip")
     """,
     )
     if options.method == "shapeopt":
@@ -800,6 +798,18 @@ def _shape_objective_expression(objective, index, options, motion, step):
 
 
 def _contact_setup(problem, options, geometry, loads, materials):
+    """Add the contact object, constraints and force metric to the quick-start model.
+
+    Args:
+        problem: Editable problem receiving the metric.
+        options: Dimensions and material settings for the contact object.
+        geometry: Geometry section receiving the object.
+        loads: Load section receiving the contact and restraints.
+        materials: Material section receiving the object material.
+
+    Returns:
+        None: Updates the supplied problem sections in place.
+    """
     object_part = PartNode.create(
         "CADPart",
         name="object",
@@ -860,12 +870,9 @@ def _contact_setup(problem, options, geometry, loads, materials):
         "contact_force",
         "objective, step",
         """
-        objective.set_step(step)
-        assembly = objective.fe.assembly
-        force = assembly._assemble_generalized_Matrix(GC=objective.fe_results[step].GC.to(assembly.device))[0]
-        instance = assembly.get_instance("object-1")
-        start = assembly._RGC_list_indexStart[instance._RGC_index]
-        end = assembly._RGC_list_indexStart[instance._RGC_index+1]
+        assembly = objective.runtime(step)
+        force = assembly.assemble_rgc_force(objective.fe_results[step].gc.to(assembly.device))
+        start, end = assembly.get_rgc_slice("object-1")
         return force[start:end].reshape(-1, 3)[:, 0].sum().abs()
     """,
     )

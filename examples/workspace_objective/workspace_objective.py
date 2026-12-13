@@ -3,6 +3,7 @@ os.environ["MPLBACKEND"] = "Agg"
 import math
 import morphopt
 import torchfea
+import torchfea_cad
 from typing import Any
 
 
@@ -24,9 +25,7 @@ class ThisController(morphopt.Controller):
 
         def _objective_values(self) -> list[Any]:
             def objective_term_0() -> Any:
-                assembly = self.fe.assembly
-                reference_point = assembly.get_reference_point('RP_1')
-                start = assembly._GC_list_indexStart[reference_point._RGC_index]
+                reference_point_name = 'RP_1'
                 axes = [0, 2]
                 # Load case, Gauss weight, orientation, tangent input indices.
                 samples = [
@@ -41,15 +40,12 @@ class ThisController(morphopt.Controller):
                 ]
                 integral = 0.0
                 for case_name, weight, orientation, tangent_axis in samples:
-                    self.set_step(case_name)
-                    result = self.fe_results[case_name]
-                    state = assembly._GC2RGC(result.GC.to(assembly.device))
-                    motion = state[reference_point._RGC_index].reshape(-1)[axes]
+                    motion = self.motion(case_name, reference_point_name)[axes]
                     jacobian_0 = (
-                        result.jacobian['pressure_1'][start:start + 6, 0].to(motion.device)
+                        self.jacobian(case_name, reference_point_name, 'pressure_1')[:, 0].to(motion.device)
                     )[axes]
                     jacobian_1 = (
-                        result.jacobian['pressure_2'][start:start + 6, 0].to(motion.device)
+                        self.jacobian(case_name, reference_point_name, 'pressure_2')[:, 0].to(motion.device)
                     )[axes]
                     jacobians = [jacobian_0, jacobian_1]
                     tangent = jacobians[tangent_axis]

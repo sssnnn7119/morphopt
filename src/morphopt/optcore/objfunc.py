@@ -23,7 +23,11 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
     """
 
     def __init__(self):
-        """Initialize ObjectiveFunction and its configuration state."""
+        """Initialize ObjectiveFunction and its configuration state.
+
+        Returns:
+            None.
+        """
         self.value: torch.Tensor | None = None
         """Detached objective at the evaluated design, before its update."""
         self.fe: torchfea.FEAController = None
@@ -31,15 +35,42 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
         The FEA solver instance.
         """
 
-        self.fe_results: dict[str, torchfea.solver.StaticResult] = {}
-        """
-        The FEA results for each step.
-        """
+        self._fe_results: dict[str, torchfea.solver.StaticResult] = {}
+        self._states: dict[str, torchfea.solver.StaticSensitivityState] | None = None
+        self._jacobians: dict[str, dict[str, torch.Tensor]] | None = None
 
         self.jacobian_needed: list[str] = []
         """
         A list of load parameter names for which the jacobian is needed for sensitivity analysis.
         """
+
+    @property
+    def fe_results(
+        self,
+    ) -> (
+        dict[str, torchfea.solver.StaticResult] | dict[str, torchfea.solver.StaticSensitivityState]
+    ):
+        """Select equilibrium data for the current objective evaluation.
+
+        Returns:
+            dict: Solved results by load case, or borrowed differentiable states during the
+                adjoint callback. Both expose generalized coordinates through gc.
+        """
+        return self._states if self._states is not None else self._fe_results
+
+    @fe_results.setter
+    def fe_results(self, results: dict[str, torchfea.solver.StaticResult]) -> None:
+        """Replace the solved load cases and invalidate their cached derivatives.
+
+        Args:
+            results (dict[str, torchfea.solver.StaticResult]): Latest equilibrium results by step
+                name.
+
+        Returns:
+            None: Subsequent evaluations use the new results.
+        """
+        self._fe_results = results
+        self._jacobians = None
 
     def get_metrics(
         self,
@@ -99,33 +130,107 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
             "The objective_function method should be implemented in subclass."
         )
 
-    def set_step(self, step: str) -> None:
-        """Set the current step for the objective function. This can be used to update any
-        step-specific parameters or states.
+    def runtime(self, step: str) -> torchfea.assembly.AssemblyRuntime:
+        """Select the runtime for evaluation or the current adjoint callback.
 
         Args:
-            step (str): The registered load-case name.
-        """
-        self.fe.assembly.set_work_conditions(self.fe_results[step].work_conditions)
-
-    def compute_multistep_objective(
-        self,
-        fe_results: list[torchfea.solver.StaticResult],
-        assembly: torchfea.Assembly,
-    ) -> torch.Tensor:
-        """Compute the total objective from a multistep FE result list.
-
-        Args:
-            fe_results (list[torchfea.solver.StaticResult]): Results in the same order as the
-                current fe_results dictionary keys.
-            assembly (torchfea.Assembly): Assembly supplied by the multistep adjoint callback; the
-                objective reads its bound self.fe assembly.
+            step (str): Name of the solved load case.
 
         Returns:
-            torch.Tensor: Physical objective evaluated after replacing the case-result values.
+            torchfea.assembly.AssemblyRuntime: Runtime on the step device, valid only for the
+                current evaluation.
         """
-        self.fe_results = dict(zip(self.fe_results, fe_results, strict=True))
-        return self.objective_function()
+        if self._states is not None:
+            return self._states[step].runtime
+        result = self.fe_results[step]
+        runtime = self.fe.assembly.get_runtime(result.execution_device)
+        runtime.apply(None, result.work_condition)
+        return runtime
+
+    def set_step(self, step: str) -> None:
+        """Activate a solved load case for manual assembly.
+
+        Args:
+            step (str): Name of the solved load case.
+
+        Returns:
+            None: The selected runtime receives the saved load parameters.
+        """
+        self.runtime(step)
+
+    def motion(self, step: str, name: str) -> torch.Tensor:
+        """Extract global displacement or reference-point motion.
+
+        Args:
+            step (str): Name of the solved load case.
+            name (str): Instance or reference-point name.
+
+        Returns:
+            torch.Tensor: Nodal translations of shape (N, 3) or six reference-point
+                components.
+        """
+        runtime = self.runtime(step)
+        start, end = runtime.get_rgc_slice(name)
+        gc = self.fe_results[step].gc.to(runtime.device)
+        values = runtime.gc_to_rgc(gc)[start:end].to(torch.get_default_device())
+        return values.reshape(-1, 3) if name in self.fe.definition.instances else values
+
+    def jacobian(self, step: str, name: str, load: str) -> torch.Tensor:
+        """Extract motion derivatives and restore zero rows for fixed degrees of freedom.
+
+        Args:
+            step (str): Name of the solved load case.
+            name (str): Instance or reference-point name.
+            load (str): Load selected in jacobian_needed.
+
+        Returns:
+            torch.Tensor: Response rows in full coordinate order, one column per load
+                parameter.
+        """
+        runtime = self.runtime(step)
+        start, end = runtime.get_rgc_slice(name)
+        if self._states is not None:
+            matrix = self._states[step].jacobian[load]
+        else:
+            if self._jacobians is None:
+                self._jacobians = self.fe.sensitivity_analyzer.get_jacobian(
+                    list(self.fe_results), self.jacobian_needed
+                )
+            matrix = self._jacobians[step][load]
+        rows = runtime.get_free_rgc_indices().to(matrix.device)
+        keep = (rows >= start) & (rows < end)
+        response = matrix.new_zeros(end - start, matrix.shape[1]).index_copy(
+            0, rows[keep] - start, matrix[keep]
+        )
+        return response.to(torch.get_default_device())
+
+    def _adjoint_objective(
+        self, states: dict[str, torchfea.solver.StaticSensitivityState]
+    ) -> torch.Tensor:
+        # Native state views expire as soon as this callback returns.
+        """Evaluate the objective while TorchFEA owns the differentiable state views.
+
+        Args:
+            states (dict[str, torchfea.solver.StaticSensitivityState]): Borrowed states by load
+                case.
+
+        Returns:
+            torch.Tensor: Scalar objective connected to the adjoint graph.
+        """
+        self._states = states
+        try:
+            value = self.objective_function()
+            if self.jacobian_needed:
+                self._jacobians = {
+                    step: {
+                        name: matrix.detach().to(device="cpu", copy=True)
+                        for name, matrix in state.jacobian.items()
+                    }
+                    for step, state in states.items()
+                }
+            return value
+        finally:
+            self._states = None
 
     def sensitivity_analysis(self, params: Params) -> dict[str, torch.Tensor]:
         """Perform sensitivity analysis to compute the design sensitivity variables.
@@ -138,58 +243,56 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
                 collection and flattened in each collection's variable order.
         """
 
-        design_sensitivity_vars_dict = params.obtain_design_sensitivity_vars(
-            assembly=self.fe.assembly
-        )
+        variables = params.obtain_design_sensitivity_vars(assembly=self.fe.assembly)
+        sizes = [value.numel() for value in variables.values()]
+        self._jacobians = None
+        if not any(sizes):
+            return variables
 
-        design_sensitivity_vars = torch.cat(
-            list(design_sensitivity_vars_dict.values()), dim=0
+        # TorchFEA constructs a CPU design leaf and returns its gradient on CPU.
+        # Keep the copies into each design collection differentiable.
+        def unpack(vector: torch.Tensor) -> dict[str, torch.Tensor]:
+            """Restore a flat native vector to the optimization devices.
+
+            Args:
+                vector (torch.Tensor): Design values or gradients in registration order.
+
+            Returns:
+                dict[str, torch.Tensor]: One flat tensor per design collection.
+            """
+            return {
+                key: chunk.to(variables[key])
+                for key, chunk in zip(variables, vector.split(sizes), strict=True)
+            }
+
+        def apply_func(assembly: torchfea.assembly.Assembly, design: torch.Tensor) -> None:
+            """Apply a differentiable design to the adjoint assembly.
+
+            Args:
+                assembly (torchfea.assembly.Assembly): Working assembly owned by the analyzer.
+                design (torch.Tensor): Native design leaf with gradients enabled.
+
+            Returns:
+                None: Writes the updated geometry, loads and materials into the assembly.
+            """
+            params.modify_assembly(unpack(design), assembly)
+
+        analyzer = self.fe.sensitivity_analyzer
+        kwargs = dict(
+            steps=list(self.fe_results),
+            design=torch.cat([value.cpu() for value in variables.values()]),
+            apply_design=apply_func,
+            objective=self._adjoint_objective,
         )
-        design_sensitivity_vars_interval = [0]
-        for key in design_sensitivity_vars_dict.keys():
-            design_sensitivity_vars_interval.append(
-                design_sensitivity_vars_interval[-1]
-                + design_sensitivity_vars_dict[key].shape[0]
+        if self.jacobian_needed:
+            design_gradients = analyzer.get_jacobian_sensitivity(
+                loads=self.jacobian_needed, **kwargs
             )
+        else:
+            design_gradients = analyzer.get_sensitivity(**kwargs)
 
-        design_gradients = torch.zeros_like(design_sensitivity_vars)
-
-        def apply_func(
-            assembly: torchfea.Assembly, design_sensitivity_vars: torch.Tensor
-        ):
-            params.modify_assembly(
-                {
-                    key: design_sensitivity_vars[
-                        design_sensitivity_vars_interval[
-                            i
-                        ] : design_sensitivity_vars_interval[i + 1]
-                    ]
-                    for i, key in enumerate(design_sensitivity_vars_dict.keys())
-                },
-                assembly,
-            )
-
-        solver: torchfea.solver.StaticImplicitSolver = self.fe.solver
-
-        design_gradients = solver.get_jacobian_sensitivity_multistep(
-            fe_results=list(self.fe_results.values()),
-            design_vars=design_sensitivity_vars,
-            load_names=self.jacobian_needed,
-            apply_func=apply_func,
-            compute_objective_funcs=self.compute_multistep_objective,
-        )
-
-        design_gradients_dict = {
-            key: design_gradients[
-                design_sensitivity_vars_interval[i] : design_sensitivity_vars_interval[
-                    i + 1
-                ]
-            ]
-            for i, key in enumerate(design_sensitivity_vars_dict.keys())
-        }
-
-        morphopt.controller._detach_recursive(morphopt.controller)
-        return design_gradients_dict
+        morphopt.controller._detach_recursive(params)
+        return unpack(design_gradients)
 
     @property
     def num_tasks(self) -> int:
@@ -237,31 +340,30 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
                 registration order.
         """
         # Create pyvista mesh
-        mesh = list(self.fe.assembly.get_meshes(GC=self.fe_results[case].GC).values())
+        from .mesh import assembly_meshes
 
-        return mesh
+        return list(assembly_meshes(self.fe, self.fe_results[case]).values())
 
     def plot(self, case: str) -> None:
         """Plot the FEA results for a specific case.
 
         Args:
             case (str): Registered string load-case name selecting the deformed meshes to display.
+
+        Returns:
+            None.
         """
 
         color_list = deepcopy(CONSTANT.KERNEL.VISUALIZATION.INSTANCE_COLORS)
 
-        plotter = pv.Plotter(
-            window_size=list(CONSTANT.KERNEL.VISUALIZATION.WINDOW_SIZE)
-        )
+        plotter = pv.Plotter(window_size=list(CONSTANT.KERNEL.VISUALIZATION.WINDOW_SIZE))
 
         # Create faces list for pyvista
         # Create pyvista mesh
         meshes = self.get_mesh_case(case)
 
         for meshidx, mesh in enumerate(meshes):
-            plotter.add_mesh(
-                mesh, color=color_list[meshidx % len(color_list)], opacity=1.0
-            )
+            plotter.add_mesh(mesh, color=color_list[meshidx % len(color_list)], opacity=1.0)
 
         # Approximate view
         plotter.set_background("white")
@@ -284,11 +386,14 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
         Args:
             foldpath (str): Root log directory of the optimization run.
             iteration (int): Completed iteration shown in the history.
+
+        Returns:
+            None.
         """
         directory = Path(foldpath) / self.pathlog_required()[0]
-        self.fe.save_model(str(directory / f"femodel_{iteration}"))
+        self.fe.save_model(str(directory / f"femodel_{iteration}.tfea"))
         for case in self.fe_results:
-            self.fe_results[case].save(str(directory / f"result_{case}_iter_{iteration}.npz"))
+            self.fe_results[case].save(str(directory / f"result_{case}_iter_{iteration}.tres"))
 
         mapping = directory / "load_cases.json"
         temporary = mapping.with_suffix(".json.tmp")

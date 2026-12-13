@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import torch
 import torchfea
 
 from .base_part import BasePart
@@ -25,15 +26,18 @@ class FixedPart(BasePart):
     def __init__(
         self, part_name: str | None = None, exterior_surface: str | None = None,
     ) -> None:
-        """Initialize FixedPart and its configuration state.
+        """Configure a reusable mesh and its exterior surface selection.
 
         Args:
             part_name (str | None): Registered Part name referenced by instances, loads, or material
                 assignments.
             exterior_surface (str | None): Name assigned to the Part's exterior surface selection.
+
+        Returns:
+            None.
         """
         super().__init__(part_name=part_name, exterior_surface=exterior_surface)
-        self._part: torchfea.Part | None = None
+        self._part: torchfea.part.PartDefinition | None = None
         self._part_cache_key: object = None
 
     @BasePart.part_name.setter
@@ -42,12 +46,19 @@ class FixedPart(BasePart):
 
         Args:
             value (str | None): New Part name referenced by the assembly instances.
+
+        Returns:
+            None.
         """
         self._part_name = str(value).strip() if value else ""
         self.clear_mesh_cache()
 
     def clear_mesh_cache(self) -> None:
-        """Discard the mesh before rebuilding changed inputs."""
+        """Discard the mesh before rebuilding changed inputs.
+
+        Returns:
+            None.
+        """
         self._part = None
         self._part_cache_key = None
 
@@ -57,6 +68,9 @@ class FixedPart(BasePart):
         Args:
             *args: Additional positional arguments accepted by the shared interface.
             **kwargs: Additional keyword arguments accepted by the shared interface.
+
+        Returns:
+            None.
         """
         self.clear_mesh_cache()
         super().initialize(*args, **kwargs)
@@ -72,7 +86,7 @@ class FixedPart(BasePart):
 
     def get_part(
         self, path_result: str | None = None, pools: Pool | None = None,
-    ) -> torchfea.Part:
+    ) -> torchfea.part.PartDefinition:
         """Reuse this geometry's mesh until its inputs change or it is cleared.
 
         Args:
@@ -81,8 +95,8 @@ class FixedPart(BasePart):
             pools (Pool | None): Optional multiprocessing pool for geometry preparation or export.
 
         Returns:
-            torchfea.Part: Cached or newly generated TorchFEA Part for the current geometry
-                configuration.
+            torchfea.part.PartDefinition: Cached or newly generated TorchFEA Part for the current
+                geometry configuration.
         """
         key = self._mesh_cache_key()
         if self._part is None or key != self._part_cache_key:
@@ -92,13 +106,13 @@ class FixedPart(BasePart):
         return self._part
 
     @property
-    def node_sets(self) -> dict[str, np.ndarray]:
+    def node_sets(self) -> dict[str, torch.Tensor]:
         """Node sets owned by the cached mesh, built on first access.
 
         Returns:
-            dict[str, np.ndarray]: Node sets owned by the cached mesh, built on first access.
+            dict[str, torch.Tensor]: Zero-based node indices keyed by selection name.
         """
-        return self.get_part().set_nodes
+        return self.get_part().node_sets
 
     @property
     def surface_sets(self):
@@ -111,12 +125,12 @@ class FixedPart(BasePart):
 
     @property
     def element_sets(self) -> dict[str, np.ndarray]:
-        """Named element sets owned by the cached mesh.
+        """Enumerate the local element indices in each mesh block.
 
         Returns:
-            dict[str, np.ndarray]: Named element sets owned by the cached mesh.
+            dict[str, np.ndarray]: Zero-based local row numbers for each element block.
         """
-        return self.get_part().set_elements
+        return {name: np.arange(len(block.elems)) for name, block in self.get_part().elements.items()}
 
     @property
     def surface_set_names(self) -> tuple[str, ...]:

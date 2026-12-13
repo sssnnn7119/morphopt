@@ -104,12 +104,7 @@ def test_recorded_displacement_objective_includes_direction_and_target(direction
     }]
     problem.objective.metrics_terms = []
     objective = generated_objective(problem)
-    objective.set_step = lambda case: None
-    objective.fe = SimpleNamespace(assembly=SimpleNamespace(
-        device="cpu", _GC2RGC=lambda state: state,
-        get_reference_point=lambda name: SimpleNamespace(_RGC_index=slice(0, 6)),
-    ))
-    objective.fe_results = {case: SimpleNamespace(GC=torch.tensor([3., 0., 0., 0., 0., 0.]))}
+    objective.motion = lambda case, name: torch.tensor([3., 0., 0., 0., 0., 0.])
     assert objective.objective_function().item() == expected
     assert {name: value.item() for name, value in objective.get_metrics().items()} == {"objective_0": expected}
 

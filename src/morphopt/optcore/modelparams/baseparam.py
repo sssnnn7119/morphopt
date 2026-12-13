@@ -165,13 +165,13 @@ class BaseParams(
         ]
 
     def obtain_design_sensitivity_vars(
-        self, assembly: torchfea.Assembly
+        self, assembly: torchfea.assembly.Assembly
     ) -> torch.Tensor:
         """Concatenate the design sensitivity variables of every interface.
 
         Args:
-            assembly (torchfea.Assembly): TorchFEA assembly containing the registered Parts,
-                Instances, loads, and reference points.
+            assembly (torchfea.assembly.Assembly): TorchFEA assembly containing the registered
+                Parts, Instances, loads, and reference points.
 
         Returns:
             torch.Tensor: Concatenate the design sensitivity variables of every interface.
@@ -221,15 +221,18 @@ class BaseParams(
             interface.load(foldpath=foldpath, iteration=iteration)
 
     def modify_assembly(
-        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.Assembly
+        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.Assembly
     ) -> None:
         """Dispatch design sensitivity variables to every updateable interface.
 
         Args:
             design_sensitivity_vars (torch.Tensor): Differentiable design-variable tensor used to
                 modify the assembly.
-            assembly (torchfea.Assembly): TorchFEA assembly containing the registered Parts,
-                Instances, loads, and reference points.
+            assembly (torchfea.assembly.Assembly): TorchFEA assembly containing the registered
+                Parts, Instances, loads, and reference points.
+
+        Returns:
+            None: Updates the assembly in registration order.
         """
         values = torch.as_tensor(design_sensitivity_vars).flatten()
         offset = 0

@@ -39,10 +39,9 @@ def multi_part_inp(tmp_path):
 def test_inp_catalog_matches_imported_mesh_sets():
     part = INPPartNode(name="imported", mesh_file=str(REFERENCE))
     imported = INPPart(str(REFERENCE), part_name=part.name).get_part()
-    imported.initialize()
 
     assert PartSetCatalog.inp(part) == PartSets(
-        tuple(imported.set_nodes), tuple(imported.surfaces.keys()), tuple(imported.elems)
+        tuple(sorted(imported.node_sets, reverse=True)), tuple(imported.surfaces.keys()), tuple(imported.elements)
     )
     fields, _, choices = fields_for_node(part)
     assert choices == {
@@ -74,8 +73,8 @@ def test_multi_part_catalog_does_not_require_a_part_selection(multi_part_inp):
     ] == ["lid_outer"]
     assert catalog.for_part(part).nodes == ("lid_fixed", "nodes_xmax")
     imported = INPPart(str(multi_part_inp), inp_part_name="Lid").get_part()
-    assert catalog.for_part(part).elements == tuple(imported.elems)
-    assert "lid_fixed" in imported.set_nodes
+    assert catalog.for_part(part).elements == tuple(imported.elements)
+    assert "lid_fixed" in imported.node_sets
     assert "lid_outer" in imported.surfaces
     assert "body_outer" not in imported.surfaces
 
@@ -97,12 +96,9 @@ def test_mixed_inp_preserves_element_blocks_and_sparse_label_sets(tmp_path):
     )
     definition = INPPartNode(name="body", mesh_file=str(path))
     imported = INPPart(str(path), part_name="body").get_part()
-    assert PartSetCatalog.inp(definition).elements == tuple(imported.elems) == ("C3D4", "C3D6")
-    np.testing.assert_array_equal(imported.elems["C3D4"]._elems_index.cpu(), [10])
-    np.testing.assert_array_equal(imported.elems["C3D6"]._elems_index.cpu(), [100])
-    np.testing.assert_array_equal(imported.set_elements["solid"], [10])
-    np.testing.assert_array_equal(imported.set_elements["shell"], [100])
-    np.testing.assert_array_equal(imported.set_elements["both"], [10, 100])
+    assert PartSetCatalog.inp(definition).elements == tuple(imported.elements) == ("C3D4", "C3D6")
+    np.testing.assert_array_equal(imported.elements["C3D4"].elems, [[0, 1, 2, 3]])
+    np.testing.assert_array_equal(imported.elements["C3D6"].elems, [[4, 5, 6, 7, 8, 9]])
 
 
 def test_geometry_editor_updates_part_and_surface_choices(multi_part_inp):

@@ -76,7 +76,7 @@
 
 ```text
 Params.create_feamodel()
-├── GeometryParams.generate() → torchfea.Assembly
+├── GeometryParams.generate() → torchfea.assembly.AssemblyDefinition
 │   └── 每个 Part 接口 add_to_assembly()
 ├── FEAParams.create_fea(assembly) → FEAController + 载荷/边界/求解器
 ├── MaterialsParams.set_materials(fe)
@@ -89,7 +89,7 @@ Params.create_feamodel()
 
 ## 5 Part、Instance 与几何缓存
 
-一个 `BasePart` 接口构建一个 `torchfea.Part`，并声明该部件的一个或多个 Instance。固定几何继承 `FixedPart`，由它统一持有网格缓存和集合访问属性；通用 `BasePart` 每次构建当前网格。
+一个 `BasePart` 接口构建一个 `torchfea.part.PartDefinition`，并声明该部件的一个或多个 Instance。固定几何继承 `FixedPart`，由它统一持有网格缓存和集合访问属性；通用 `BasePart` 每次构建当前网格。
 
 | 成员 | 责任 |
 |---|---|
@@ -100,7 +100,7 @@ Params.create_feamodel()
 | `get_part()` | BasePart 构建当前网格；FixedPart 复用固定网格 |
 | `add_to_assembly()` | 添加 Part、外表面和已声明实例 |
 | `FixedPart` | 固定几何的基类，统一管理 `_part` 和缓存失效 |
-| `FixedPart.node_sets`、`surface_sets`、`element_sets` | 直接访问缓存的 `torchfea.Part` 内部集合，不复制数据 |
+| `FixedPart.node_sets`、`surface_sets`、`element_sets` | 直接访问缓存的 `torchfea.part.PartDefinition` 内部集合，不复制数据 |
 | `surface_set_names`、`node_set_names` | 集合名称；边界几何从曲面定义和拓扑描述名称，不缓存网格索引 |
 | `clear_mesh_cache()` | 清除固定几何的网格缓存，供下一次查询重新生成 |
 | `is_variable` | 标识几何或网格是否可能随优化变化 |
@@ -115,12 +115,12 @@ BoxPart、CADPart、INPPart 均继承 FixedPart，仅持有一份 `_part` 网格
 | 类型 | 实现位置 | 构建特点 |
 |---|---|---|
 | `BoxPart` | `parts/box_part.py` | 结构化长方体，单元块 `C3D8` 及坐标面集合 |
-| `CADPart` | `parts/cad_part.py` | 有序 `torchfea.cad` 操作历史及网格化 |
+| `CADPart` | `parts/cad_part.py` | 有序 `torchfea_cad` 操作历史及网格化 |
 | `INPPart` | `parts/inp_part.py` | 从支持的 INP 内容选择并导入 Part |
 | `BoundaryPart` | `shapeopt/boundary_part.py` | 参数化外边界与内腔，具体设计实现见[形状更新](optimization.md#shape) |
 | `OffsetBoundaryPart` | `codesign/offset_boundary_part.py` | 在内腔边界构造偏置实体层 |
 
-CAD 的 `define_operations()` 与有限元 `build_part()` 分离。STEP 导出直接使用 `torchfea.cad.export_step(operations, path)`，保存局部 CAD 实体，不要求生成体网格；UI 的操作解析见[应用服务](ui-application.md#cad)。
+CAD 的 `define_operations()` 与有限元 `build_part()` 分离。STEP 导出直接使用 `torchfea_cad.export_step(operations, path)`，保存局部 CAD 实体，不要求生成体网格；UI 的操作解析见[应用服务](ui-application.md#cad)。
 
 `CADMeshingMixin.build_part()` 按 `prepare_geometry → assemble_geometry → mesh_geometry → define_mesh_sets → postprocess_mesh` 组织公共构建流程。CADPart 与 BoundaryPart 通过该 mixin 共用建模流程，固定网格缓存仅由 CADPart 的 FixedPart 基类提供。各阶段通过实例方法调用，具体实现由子类重写。默认几何描述来自 CAD 操作历史；`BoundaryPart` 重写几何准备、边界组装、曲面集合定义和节点后处理。两类部件共用 TorchFEA 的体网格提取、面集命名和二阶转换，`OffsetBoundaryPart._postprocess_part()` 在二阶转换前添加偏置单元。
 
@@ -128,7 +128,7 @@ CAD 的 `define_operations()` 与有限元 `build_part()` 分离。STEP 导出�
 |---|---|---|
 | `prepare_geometry()` | 提供已声明的 CAD 操作 | 调用各 surface 的几何准备接口，返回有序曲面 |
 | `assemble_geometry()` | 从操作列表创建 `CADHistory` | 将自身边界组装方法接入同一个 `CADHistory` 执行入口 |
-| `mesh_geometry()` | 调用 `CADHistory.mesh()` | 继承公共实现 |
+| `mesh_geometry()` | 调用 `CADHistory.mesh_data()` | 继承公共实现 |
 | `define_mesh_sets()` | 定义几何面与节点集 | 调用父类定义面集，再增加 `surface_i_All` 分组 |
 | `postprocess_mesh()` | 执行单元扩展及网格阶次转换 | 匹配设计曲面节点后调用父类处理 |
 
@@ -136,7 +136,7 @@ CAD 的 `define_operations()` 与有限元 `build_part()` 分离。STEP 导出�
 
 启用 BREP 形状更新时，`BREPSurface` 将选定面的 NURBS 控制点汇总为部件设计变量，`NURBSFace` 使用 `bspmap` 基函数建立有限元节点 UV 到控制点的可微映射。边界相关控制点保持固定。每次重新剖分前，曲面将当前控制点写回 STEP，校验裁剪边与闭合实体，再由统一的 CADPart 剖分流程生成下一轮网格。优化归档保存控制点，显示预览和曲面导出读取当前形状。
 
-BREP 拓扑检查和 STEP 导出使用与预览、剖分共享锁的 `torchfea.cad.occ_session()` 会话，拓扑检查不生成网格。面转换先解除原实体的所属关系，再将更新的面组装为闭合壳体。平面转换同时迁移外轮廓和孔洞。`.brep.json` 保存逻辑身份和集合，Gmsh 实体 tag 仅在当前会话中使用。接口说明见[脚本参考](../script-reference.md#brep-topology)。
+BREP 拓扑检查和 STEP 导出使用与预览、剖分共享锁的 `torchfea_cad.occ_session()` 会话，拓扑检查不生成网格。面转换先解除原实体的所属关系，再将更新的面组装为闭合壳体。平面转换同时迁移外轮廓和孔洞。`.brep.json` 保存逻辑身份和集合，Gmsh 实体 tag 仅在当前会话中使用。接口说明见[脚本参考](../script-reference.md#brep-topology)。
 
 父类不根据 `BoundaryPart` 或其几何描述类型选择实现。曲面通过 `prepare_geometry()` 准备几何文件，再由 `load_geometry()` 调用 CADPart 的对应载入方法。BSP 和 `BREPSurface` 使用 STEP 载入，CPGEO 和固定 STL 使用离散网格载入。BoundaryPart 按这些方法返回的面编号组装外壳和内腔，并根据曲面的离散几何能力选择相应 Gmsh 内核。
 
@@ -167,12 +167,12 @@ flowchart TB
 
 | 方法 | 参数 | 返回值与处理内容 |
 |---|---|---|
-| `build_part(path_result, pools)` | `path_result: str \| None` 为结果目录；`pools: Pool \| None` 为曲面导出使用的进程池 | `torchfea.Part`；执行几何准备、实体组装、剖分、集合定义和网格后处理 |
+| `build_part(path_result, pools)` | `path_result: str \| None` 为结果目录；`pools: Pool \| None` 为曲面导出使用的进程池 | `torchfea.part.PartDefinition`；执行几何准备、实体组装、剖分、集合定义和网格后处理 |
 | `prepare_geometry(path_result, pools)` | 与 `build_part()` 相同 | CADPart 返回 `list[CADOperation]`；BoundaryPart 同步各曲面并准备几何输入，返回 `list[BaseSurface]` |
 | `assemble_geometry(geometry)` | CADPart 接收 CAD 操作序列；BoundaryPart 接收有序曲面列表 | `CADHistory`；声明当前部件的实体构建操作，尚未生成有限元体网格 |
-| `mesh_geometry(geometry)` | `geometry: CADHistory` | `torchfea.Part`；调用 TorchFEA 生成并提取有限元网格 |
-| `define_mesh_sets(part)` | `part: torchfea.Part` | `None`；原位定义 `face_N` 与 `face_N_nodes`，BoundaryPart 另行定义 `surface_i_All` |
-| `postprocess_mesh(part)` | `part: torchfea.Part` | `torchfea.Part`；BoundaryPart 先匹配设计曲面节点，公共实现再执行单元扩展和二阶转换 |
+| `mesh_geometry(geometry)` | `geometry: CADHistory` | `torchfea.part.PartDefinition`；调用 TorchFEA 生成并提取有限元网格 |
+| `define_mesh_sets(part)` | `part: torchfea.part.PartDefinition` | `None`；原位定义 `face_N` 与 `face_N_nodes`，BoundaryPart 另行定义 `surface_i_All` |
+| `postprocess_mesh(part)` | `part: torchfea.part.PartDefinition` | `torchfea.part.PartDefinition`；BoundaryPart 先匹配设计曲面节点，公共实现再执行单元扩展和二阶转换 |
 
 `path_result=None` 时，BoundaryPart 通过 `workdir()` 分配临时几何目录。`pools=None` 表示同步导出曲面；CADPart 的原生 CAD 操作不使用该进程池。
 
@@ -226,12 +226,12 @@ UI 的 `brep_surface` 节点在 `.morph` 内保存 Base64 STEP 数据和面映�
 | 方法 | 参数与返回类型 | 职责 |
 |---|---|---|
 | `_complete_face_names(tags)` | `tags: Iterable[int]`；返回 `None` | 为尚未命名的 Gmsh 面分配未使用的 `face_N`，保留已有源面身份 |
-| `_name_geometry_faces(part)` | `part: torchfea.Part`；返回 `None` | 将 TorchFEA 生成的 Gmsh 面集及节点集改为稳定的面名称 |
+| `_name_geometry_faces(part)` | `part: torchfea.part.PartDefinition`；返回 `None` | 将 TorchFEA 生成的 Gmsh 面集及节点集改为稳定的面名称 |
 | `_single_solid(operations)` | `operations: Sequence[CADOperation]`；返回 `tuple[int, list[int]]` | 执行源 CAD 历史，检查最终仅有一个实体，返回体编号和排序后的面编号 |
 | `_inspect_shells(context, *, operations, shells)` | 当前执行上下文、源操作元组及输出列表；返回 `list[tuple[int, int]]` | 查询封闭壳体，以包围体积从大到小排序，将各壳体的原始面索引写入 `shells` |
 | `_build_shell(context, *, operations, face_indices, face_map)` | 当前执行上下文、源操作元组、原始面索引及面映射输出字典；返回 `list[tuple[int, int]]` | 从源 CAD 中重建指定壳体的独立实体，记录面几何特征，供 STEP 导出调用 |
 | `BoundaryPart._assemble_surfaces(context, *, surfaces)` | `context: OCCBuilder`；`surfaces: list[BaseSurface]`；返回 `list[tuple[int, int]]` | 载入全部边界，以首个壳体定义外部实体，其余壳体定义内腔，同时记录曲面分组 |
-| `_postprocess_part(part)` | `part: torchfea.Part`；返回 `torchfea.Part` | 在线性网格上扩展单元；默认原样返回，OffsetBoundaryPart 在此添加偏置层 |
+| `_postprocess_part(part)` | `part: torchfea.part.PartDefinition`；返回 `torchfea.part.PartDefinition` | 在线性网格上扩展单元；默认原样返回，OffsetBoundaryPart 在此添加偏置层 |
 | `_Operation.apply_occ(context)` | `context: OCCBuilder`；返回 `list[tuple[int, int]]` | 执行保存的构建回调，将生成的实体交回 TorchFEA |
 
 回调返回项为 Gmsh 的 `(dimension, entity_tag)`，当前构建流程返回的体实体维度为 `3`。`_Operation.action` 的类型为 `Callable[[OCCBuilder], list[tuple[int, int]]]`。转换部件的配置复制统一由 `CADPart.to_boundary_part()` 完成。
@@ -245,13 +245,13 @@ UI 的 `brep_surface` 节点在 `.morph` 内保存 Base64 STEP 数据和面映�
 | 接口阶段 | 方法 | 责任 |
 |---|---|---|
 | 建模 | `modify_fea(fe, name)` | 向模型添加载荷、边界或连接对象 |
-| 工况应用 | `apply_fea_value(fe, name)` | 将当前数值覆盖传给已创建对象 |
+| 工况参数 | `load_parameters(values)` | 将幅值转换为原生载荷参数，无载荷参数的组件返回 `None` |
 | 工况配置 | `FEAParams.add_step(name)`、`set_step_params()` | 建立工况表并填写接口幅值 |
-| 求解前 | `FEAParams.process_fea(fe, step_name)` | 应用指定工况 |
+| 求解前 | `FEAParams.work_condition(step_name)` | 汇总指定工况的参数并返回 `torchfea.assembly.WorkCondition` |
 
 压力、集中力/力矩、体力、弹簧与自由度罚项具有数值列表；固定条件、RP、耦合与接触不通过相同列表接收幅值。当前 `ReferencePointBoundaryCondition.num_values` 为零，不能据外部求解器的功能推断其支持任意非零位移工况。
 
-`FEAParams.reinitialize()` 对接口与工况键进行规范排序。集合类型共享注册机制，不表示每类对象的执行顺序与数值含义完全一致。完整构造参数和载荷接口见[脚本 FEA 参考](../script-reference.md#section-feaparams-定义要点)。
+工况按注册顺序保存。完整构造参数和载荷接口见[脚本 FEA 参考](../script-reference.md#section-feaparams-定义要点)。
 
 <a id="section-材料分配与参数类型"></a>
 

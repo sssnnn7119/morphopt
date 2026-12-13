@@ -7,7 +7,7 @@ import json
 import runpy
 from pathlib import Path
 
-import torchfea
+import torchfea_cad
 
 from ...constants import CONSTANT
 from ...optcore.modelparams.parts import CADPart
@@ -24,7 +24,7 @@ from .expressions import DefinitionValues
 def cad_operation_from_node(
     operation: CADOperationNode,
     namespace: dict[str, object] | None = None,
-) -> torchfea.cad.CADOperation:
+) -> torchfea_cad.CADOperation:
     """Create the corresponding TorchFEA CAD object for one UI operation.
 
     Args:
@@ -34,20 +34,19 @@ def cad_operation_from_node(
             modules and auxiliary definitions.
 
     Returns:
-        torchfea.cad.CADOperation: Create the corresponding TorchFEA CAD object for one UI
-            operation.
+        torchfea_cad.CADOperation: Native operation with the evaluated node parameters.
     """
     operation_type = operation.operation_type
     spec = CAD_OPERATION_TYPES[operation_type]
 
     if isinstance(operation, StepImportOperationNode):
-        return torchfea.cad.StepImport(
+        return torchfea_cad.StepImport(
             operation.operation_id,
             filename=operation.filename or "import.step",
             data=operation.data or "",
         )
 
-    operation_class = getattr(torchfea.cad, operation_type)
+    operation_class = getattr(torchfea_cad, operation_type)
     kwargs: dict[str, object] = {"id": operation.operation_id}
     for field in spec.fields:
         key = field.key
@@ -61,7 +60,7 @@ def cad_operation_from_node(
 
 def cad_operations_from_node(
     node: CADPartNode, problem: ProblemDefinition | None = None
-) -> tuple[torchfea.cad.CADOperation, ...]:
+) -> tuple[torchfea_cad.CADOperation, ...]:
     """Resolve the current UI CAD operations for preview or export.
 
     Args:
@@ -70,8 +69,7 @@ def cad_operations_from_node(
             application services.
 
     Returns:
-        tuple[torchfea.cad.CADOperation, ...]: Resolve the current UI CAD operations for preview
-            or export.
+        tuple[torchfea_cad.CADOperation, ...]: Native operations in construction order.
     """
     namespace = DefinitionValues(problem).namespace
     return tuple(
@@ -156,7 +154,7 @@ def cad_brep_records_from_node(
     operations = cad_operations_from_node(node, problem)
     if not operations:
         return []
-    return torchfea.cad.preview_brep(operations)
+    return torchfea_cad.preview_brep(operations)
 
 
 def export_cad_step(
@@ -169,9 +167,12 @@ def export_cad_step(
         path (str | Path): Filesystem path read, restored, or written by this operation.
         problem (ProblemDefinition | None): Editable problem definition shared by the UI
             application services.
+
+    Returns:
+        None.
     """
     operations = cad_operations_from_node(node, problem)
-    torchfea.cad.export_step(operations, str(path))
+    torchfea_cad.export_step(operations, str(path))
 
 
 def convert_cad_to_boundary(

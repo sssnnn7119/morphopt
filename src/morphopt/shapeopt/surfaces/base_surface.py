@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from multiprocessing.pool import Pool
 
     import torchfea
-    from torchfea.cad.builder import OCCBuilder
+    from torchfea_cad.builder import OCCBuilder
 
     from ...optcore.modelparams.parts.cad_part import CADMeshingMixin
 
@@ -217,19 +217,27 @@ class BaseSurface(BaseModelComponent):
         """
         return {}
 
-    def define_mesh_sets(self, part: torchfea.Part, prefix: str) -> None:
+    def define_mesh_sets(self, part: torchfea.part.PartDefinition, prefix: str) -> None:
         """Add topology-owned sets after the Part's mesh has been extracted.
 
         Args:
-            part (torchfea.Part): Part whose geometry, mesh, or named sets are processed.
+            part (torchfea.part.PartDefinition): Part whose geometry, mesh, or named sets are
+                processed.
             prefix (str): Namespace or filename prefix applied to generated entries.
+
+        Returns:
+            None.
         """
 
-    def bind_mesh(self, part: torchfea.Part) -> None:
+    def bind_mesh(self, part: torchfea.part.PartDefinition) -> None:
         """Bind surface parameters after element-order processing is complete.
 
         Args:
-            part (torchfea.Part): Part whose geometry, mesh, or named sets are processed.
+            part (torchfea.part.PartDefinition): Part whose geometry, mesh, or named sets are
+                processed.
+
+        Returns:
+            None.
         """
 
     @property
@@ -1158,7 +1166,7 @@ class ControlPointSurface(BaseSurface):
         if num_pts is None:
             num_pts = indices[0].max().item() + 1
 
-        contributions = self._cps[indices[1]] * weights[:, None]
+        contributions = self._cps[indices[1]] * weights.to(self._cps)[:, None]
         return self._cps.new_zeros((num_pts, 3)).index_add_(0, indices[0], contributions)
 
     def apply_preload_data(self, preload: ControlPointSurface.PreLoadData) -> None:

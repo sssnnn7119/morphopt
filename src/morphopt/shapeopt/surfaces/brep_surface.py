@@ -13,7 +13,9 @@ import gmsh
 import numpy as np
 import pyvista as pv
 import torch
-from torchfea import cad
+import torchfea
+import torchfea_cad as cad
+from ...optcore.mesh import mesh_controller
 
 from ...optcore.modelparams.parts.cad_part import CADMeshingMixin
 from .base_surface import BaseSurface, SurfaceExportFormat
@@ -22,9 +24,8 @@ from .nurbs_face import NURBSFace, read_nurbs_faces, write_nurbs_faces
 if TYPE_CHECKING:
     from multiprocessing.pool import Pool
 
-    import torchfea
-    from torchfea.cad import BREPEdge, BREPFace, BREPTopology, BREPVertex
-    from torchfea.cad.builder import OCCBuilder
+    from torchfea_cad import BREPEdge, BREPFace, BREPTopology, BREPVertex
+    from torchfea_cad.builder import OCCBuilder
     from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 
@@ -788,12 +789,16 @@ class BREPSurface(BaseSurface):
         self._capture_topology(topology)
         return tags
 
-    def define_mesh_sets(self, part: torchfea.Part, prefix: str) -> None:
+    def define_mesh_sets(self, part: torchfea.part.PartDefinition, prefix: str) -> None:
         """Map face unions and edge/vertex selections onto the generated FE mesh.
 
         Args:
-            part (torchfea.Part): Part whose geometry, mesh, or named sets are processed.
+            part (torchfea.part.PartDefinition): Part whose geometry, mesh, or named sets are
+                processed.
             prefix (str): Namespace or filename prefix applied to generated entries.
+
+        Returns:
+            None.
         """
         topology = self._loaded_topology
         if topology is None:
@@ -803,21 +808,38 @@ class BREPSurface(BaseSurface):
         self._mesh_set_prefix = prefix
 
         def add_nodes(name: str, values: Sequence[np.ndarray]) -> None:
-            if name in part.set_nodes:
+            """Register the union of the selected face nodes.
+
+            Args:
+                name (str): New node-set name on the meshed part.
+                values (Sequence[np.ndarray]): Arrays of node indices to combine.
+
+            Returns:
+                None: Adds the unique node indices to the part definition.
+            """
+            if name in part.node_sets:
                 raise ValueError(f"Duplicate BREP node set: {name}")
-            part.add_node_set(name, np.unique(np.concatenate(values)).astype(int))
+            part.add_node_set(np.unique(np.concatenate(values)).astype(int), name)
 
         def surface_set(name: str, members: Sequence[str]) -> None:
+            """Combine bound BREP faces into one named surface.
+
+            Args:
+                name (str): New surface name on the meshed part.
+                members (Sequence[str]): BREP face names bound to mesh surfaces.
+
+            Returns:
+                None: Registers the surface and its corresponding node set.
+            """
             if name in part.surfaces:
                 raise ValueError(f"Duplicate BREP surface set: {name}")
             sides: dict[int, list[np.ndarray]] = defaultdict(list)
             for member in members:
-                for ids, side in part.surfaces[self._bound_face_names[member]]:
+                for _, ids, side in part.surfaces[self._bound_face_names[member]].groups:
                     sides[side].append(ids)
-            part.add_surface_set(
-                name,
-                [(np.unique(np.concatenate(ids)), side) for side, ids in sides.items()],
-            )
+            part.add_surface(torchfea.surface.SurfaceDefinition([
+                ("C3D4", np.unique(np.concatenate(ids)), side) for side, ids in sides.items()
+            ]), name)
             add_nodes(
                 name + "_nodes",
                 [
@@ -849,7 +871,7 @@ class BREPSurface(BaseSurface):
         for name, members in self.node_sets.items():
             add_nodes(f"{prefix}_{name}", [nodes[member] for member in members])
 
-    def bind_mesh(self, part: torchfea.Part) -> None:
+    def bind_mesh(self, part: torchfea.part.PartDefinition) -> None:
         """Match final FE face nodes to the current NURBS supports and freeze trim-influencing poles.
 
         Quadratic edge nodes are projected to their CAD edges before UV matching. Shared-node
@@ -857,11 +879,15 @@ class BREPSurface(BaseSurface):
         connectivity for subsequent differentiable evaluation and preview.
 
         Args:
-            part (torchfea.Part): Part whose geometry, mesh, or named sets are processed.
+            part (torchfea.part.PartDefinition): Part whose geometry, mesh, or named sets are
+                processed.
 
         Raises:
             RuntimeError: Named BREP mesh sets have not been defined.
             ValueError: CAD nodes cannot be reproduced, UV coordinates leave a trim domain, shared positions disagree, or no selected interior poles remain movable.
+
+        Returns:
+            None.
         """
         self._bound_preview = None
         models = self.nurbs_faces
@@ -871,7 +897,7 @@ class BREPSurface(BaseSurface):
         if self._mesh_set_prefix is None:
             raise RuntimeError("Define BREP mesh sets before binding nodes.")
         prefix = self._mesh_set_prefix
-        coordinates = part.nodes.detach().cpu().numpy()
+        coordinates = part.parameters.nodes.detach().cpu().numpy()
         updates: dict[int, np.ndarray] = {}
         with cad.occ_session("morphopt_nurbs_mesh_binding") as context:
             entities = context.occ.importShapes(str(self._geometry_path))
@@ -891,7 +917,7 @@ class BREPSurface(BaseSurface):
             )
             for name, model in models.items():
                 indices = np.asarray(
-                    part.set_nodes[f"{prefix}_{name}_nodes"], dtype=np.int64
+                    part.node_sets[f"{prefix}_{name}_nodes"], dtype=np.int64
                 )
                 nodes = coordinates[indices]
                 tag = active.face_tags[name]
@@ -905,7 +931,7 @@ class BREPSurface(BaseSurface):
                 for edge_name, edge in active.edges.items():
                     if name not in edge.faces:
                         continue
-                    on_edge = np.isin(indices, part.set_nodes[f"{prefix}_{edge_name}"])
+                    on_edge = np.isin(indices, part.node_sets[f"{prefix}_{edge_name}"])
                     if not on_edge.any():
                         continue
                     edge_tag = active.edge_tags[edge_name]
@@ -991,24 +1017,26 @@ class BREPSurface(BaseSurface):
             )
         if updates:
             indices = np.fromiter(updates, dtype=np.int64)
-            part.nodes[indices] = torch.as_tensor(
+            part.parameters.nodes[indices] = torch.as_tensor(
                 np.array(list(updates.values())),
-                dtype=part.nodes.dtype,
-                device=part.nodes.device,
+                dtype=part.parameters.nodes.dtype,
+                device=part.parameters.nodes.device,
             )
         self._point_weights = {}
-        element = part.elems["C3D4"]
+        mesh = mesh_controller(part).build_assembly().get_part("mesh")
+        element = part.elements["C3D4"]
+        face_nodes_by_side = mesh.get_element("C3D4").get_surface_nodes()
         for name, model in models.items():
             position = {
                 int(index): offset for offset, index in enumerate(model.surf_node_idx)
             }
             weights = torch.zeros(
-                len(position), dtype=part.nodes.dtype, device=part.nodes.device
+                len(position), dtype=part.parameters.nodes.dtype, device=part.parameters.nodes.device
             )
-            for element_ids, side in part.surfaces[f"{prefix}_{name}"]:
-                faces = element._elems[element_ids][:, element.surfaceid_map[int(side)]]
+            for _, element_ids, side in part.surfaces[f"{prefix}_{name}"].groups:
+                faces = element.elems[element_ids][:, list(face_nodes_by_side[int(side)])]
                 for face_nodes in faces:
-                    xyz = part.nodes[face_nodes[:3]]
+                    xyz = part.parameters.nodes[face_nodes[:3]]
                     area = (
                         torch.linalg.cross(xyz[1] - xyz[0], xyz[2] - xyz[0]).norm() / 2
                     )
@@ -1020,18 +1048,13 @@ class BREPSurface(BaseSurface):
         # previews. A fresh CAD tessellation can miss a localized pole update.
         triangles, face_indices = [], []
         for name in self.face_names:
-            cells = np.concatenate(
-                [
-                    surface.trimesh.detach().cpu().numpy()
-                    for surface in part.extract_surfaces(f"{prefix}_{name}")
-                ]
-            )
+            cells = mesh.get_surface(f"{prefix}_{name}").get_triangle_mesh().cpu().numpy()
             triangles.append(cells)
             face_indices.append(np.full(len(cells), int(name[5:]), dtype=np.int64))
         triangles = np.concatenate(triangles)
         nodes, local = np.unique(triangles, return_inverse=True)
         mesh = pv.PolyData(
-            part.nodes[nodes].detach().cpu().numpy().copy(),
+            part.parameters.nodes[nodes].detach().cpu().numpy().copy(),
             np.column_stack((np.full(len(triangles), 3), local.reshape(-1, 3))),
         )
         mesh.cell_data["face_index"] = np.concatenate(face_indices)

@@ -6,15 +6,14 @@ if __name__ == "__main__":
     import torchfea
     import torch
     import numpy as np
-    ext_inp = torchfea.FEA_INP()
-    ext_inp.read_inp('A:/MineData/Learning/Code/Projects/MorphOpt/examples/tmech2025contact/grasp/obj.inp')
-    fe = torchfea.from_inp(ext_inp)
-    fe.assembly.initialize()
-    inst = fe.assembly.get_instance('obj')
-    trans = [-3., 0., -5.]
-    inst._translation = torch.tensor(trans)
+    from morphopt.optcore.mesh import surface_mesh
 
-    exmesh = fe.assembly.get_instance('obj').get_mesh(surf_name='contact')
+    fe = torchfea.inp.from_inp(
+        "A:/MineData/Learning/Code/Projects/MorphOpt/examples/tmech2025contact/grasp/obj.inp"
+    )
+    fe.definition.instances["obj"].parameters.translation = torch.tensor([-3., 0., -5.], dtype=torch.float64)
+    inst = fe.initialize().get_instance("obj")
+    exmesh = surface_mesh(inst.get_part(), inst.get_runtime().nodes, "contact")
 
     # Output folder must exist; create it if missing
     out_dir = Path('Z:/temp')

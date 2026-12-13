@@ -34,7 +34,7 @@ Run a single-cavity bending actuator from Python, inspect the results and resume
 | Design Variables | Curved control points for outer boundaries and inner cavities |
 | Objective | Match a rotation of `ry=2 rad` by minimizing `(ry - 2) ** 2`. |
 | Geometric Control | xz Mirror symmetry, curvature regularization, minimum distance and cylindrical envelope |
-| Compute configuration | CPU, one solver process |
+| Compute configuration | CPU, one solver thread |
 
 Use consistent mm–N–MPa units. A pressure of `0.06 MPa` equals `60 kPa`. Enter rotation-vector components in radians. The script runs without opening the MorphOpt UI. Meshing and off-screen image capture require working Gmsh and VTK installations.
 
@@ -58,7 +58,7 @@ python examples/bending_actuator/bending_actuator.py
 
 To run the file separately, copy it to a task directory and run `python bending_actuator.py` there. For a source checkout, install the package first with `python -m pip install -e .` from the repository root.
 
-For a CPU-only run, use the complete script in the next section or edit a working copy of the repository script. Set the solver’s `process_devices` to `['cpu']` and the `device` argument of `start_optimization` to `'cpu'`. This configuration uses one CPU solver process. The first iteration initializes the surfaces, generates the volume mesh, solves the nonlinear FE problem, computes the sensitivities and updates the design. The history becomes available when the iteration is saved.
+For a CPU-only run, use the complete script in the next section or edit a working copy of the repository script. Set the solver’s `process_devices` to `['cpu']` and the `device` argument of `start_optimization` to `'cpu'`. This configuration uses one CPU solver thread. The first iteration initializes the surfaces, generates the volume mesh, solves the nonlinear FE problem, computes the sensitivities and updates the design. The history becomes available when the iteration is saved.
 
 <a id="section-完整任务脚本"></a>
 
@@ -91,24 +91,12 @@ class ThisController(morphopt.Controller):
 
         def _objective_values(self) -> list[Any]:
             def objective_term_0() -> Any:
-                self.set_step('load_case_1')
-                assembly = self.fe.assembly
-                state = assembly._GC2RGC(
-                    self.fe_results['load_case_1'].GC.to(assembly.device)
-                )
-                reference_point = assembly.get_reference_point('RP_1')
-                return state[reference_point._RGC_index].reshape(-1)[4]
+                return self.motion("load_case_1", "RP_1")[4]
             return [(1.0) * (objective_term_0() - 2.0) ** 2]
 
         def get_metrics(self) -> Any:
             def metric_term_0() -> Any:
-                self.set_step('load_case_1')
-                assembly = self.fe.assembly
-                state = assembly._GC2RGC(
-                    self.fe_results['load_case_1'].GC.to(assembly.device)
-                )
-                reference_point = assembly.get_reference_point('RP_1')
-                return state[reference_point._RGC_index].reshape(-1)[4]
+                return self.motion("load_case_1", "RP_1")[4]
             metrics = {}
             for name, value in [
                 ('', metric_term_0()),
@@ -246,10 +234,10 @@ The following table maps each part of the script to the model it defines.
 | `Params.FEAParams` | Register fixed conditions, reference points, couplings, and pressures, and then specify the amplitude of the load case. |
 | `Params.MaterialsParams` | Assign the constitutive model to `part1` |
 | `Params.__init__()` | Pass the three parameters into the framework. |
-| `Solver` | Use one CPU solver process |
+| `Solver` | Use one CPU solver thread |
 | `Updater` | Bind the geometry updater to `part1` and register the sensitivity with geometric constraints. |
 
-Read the reference-point response by name from the assembly. The component order is `[x, y, z, rx, ry, rz]`, so index `4` selects `ry`. The script uses the same backend coordinate mappings as the UI's reference-point data template. The mapping uses `_GC2RGC` and `_RGC_index`. Keep the objective as a tensor for differentiation. Convert the value to a Python number only when recording a metric.
+`self.motion("load_case_1", "RP_1")` returns reference-point motion in the order `[x, y, z, rx, ry, rz]`. Index `4` selects `ry`.
 
 <a id="section-查看输出与设计变化"></a>
 

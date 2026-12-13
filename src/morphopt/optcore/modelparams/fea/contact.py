@@ -1,10 +1,4 @@
-from torchfea import FEAController
-from torchfea.model.loads.contact import (
-    Contact as TorchFEAContact,
-)
-from torchfea.model.loads.contact import (
-    ContactSelf as TorchFEASelfContact,
-)
+import torchfea
 
 from ....constants import CONSTANT
 from .base_component import BaseFEAComponent
@@ -24,33 +18,31 @@ class Contact(BaseFEAComponent):
         instance_name2: str,
         surface_name2: str,
         penalty_threshold_h: float = CONSTANT.KERNEL.FEA.CONTACT_PENALTY_THRESHOLD,
-        penalty_start_f: float | None = None,
-        penalty_end_f: float | None = None,
+        penalty_distance_f: float = 1e-5,
+        penalty_factor_f: float = 40.0,
     ) -> None:
-        """Initialize Contact and its configuration state.
+        """Configure contact between two named instance surfaces.
 
         Args:
-            instance_name1 (str): Registered Instance name on the first contact side.
-            surface_name1 (str): Named surface set on the first contact side.
-            instance_name2 (str): Registered Instance name on the second contact side.
-            surface_name2 (str): Named surface set on the second contact side.
-            penalty_threshold_h (float): Contact transition distance in model length units; None
-                retains the backend default when accepted.
-            penalty_start_f (float | None): Optional contact force at the start of the penalty
-                transition.
-            penalty_end_f (float | None): Optional contact force at the end of the penalty
-                transition.
+            instance_name1 (str): Registered instance on the first contact side.
+            surface_name1 (str): Surface set on the first instance.
+            instance_name2 (str): Registered instance on the second contact side.
+            surface_name2 (str): Surface set on the second instance.
+            penalty_threshold_h (float): Interaction cutoff in model length units.
+            penalty_distance_f (float): Distance scale of the repulsive force.
+            penalty_factor_f (float): Exponent of the repulsive force law.
+
+        Returns:
+            None: Stores the surface pair and contact parameters for all load cases.
         """
         super().__init__()
         self.instance_name1 = instance_name1
-        self.surface_name1 = surface_name1
         self.instance_name2 = instance_name2
+        self.surface_name1 = surface_name1
         self.surface_name2 = surface_name2
         self.penalty_threshold_h = float(penalty_threshold_h)
-        self.penalty_start_f = (
-            None if penalty_start_f is None else float(penalty_start_f)
-        )
-        self.penalty_end_f = None if penalty_end_f is None else float(penalty_end_f)
+        self.penalty_distance_f = float(penalty_distance_f)
+        self.penalty_factor_f = float(penalty_factor_f)
 
     @property
     def num_values(self) -> int:
@@ -61,27 +53,42 @@ class Contact(BaseFEAComponent):
         """
         return 0
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the two-surface contact in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
-        """
-        kwargs = {
-            "instance_name1": self.instance_name1,
-            "instance_name2": self.instance_name2,
-            "surface_name1": self.surface_name1,
-            "surface_name2": self.surface_name2,
-            "penalty_threshold_h": self.penalty_threshold_h,
-        }
-        if self.penalty_start_f is not None:
-            kwargs["penalty_start_f"] = self.penalty_start_f
-        if self.penalty_end_f is not None:
-            kwargs["penalty_end_f"] = self.penalty_end_f
-        loadobj = TorchFEAContact(**kwargs)
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
 
-        fe.assembly.add_load(loadobj, name)
+        Returns:
+            None: Updates the controller definition in place.
+        """
+        fe.definition.add_load(
+            torchfea.loads.ContactDefinition(
+                self.instance_name1, self.instance_name2, self.surface_name1, self.surface_name2
+            ),
+            name,
+        )
+
+    def load_parameters(self, values: list[float]) -> torchfea.loads.ContactParameters:
+        """Build the two-surface contact parameters for one load case.
+
+        Args:
+            values (list[float]): Empty list because contact settings are shared by every
+                step.
+
+        Returns:
+            torchfea.loads.ContactParameters: Native parameters for the selected case.
+        """
+        return torchfea.loads.ContactParameters(
+            self.penalty_distance_f,
+            self.penalty_factor_f,
+            -0.4,
+            -0.85,
+            self.penalty_threshold_h,
+            0.9,
+        )
 
 
 class SelfContact(BaseFEAComponent):
@@ -97,13 +104,16 @@ class SelfContact(BaseFEAComponent):
         surface_name: str,
         penalty_threshold_h: float | None = None,
     ) -> None:
-        """Initialize SelfContact and its configuration state.
+        """Configure contact between regions of the same surface.
 
         Args:
             instance_name (str): Registered Instance name in the assembly.
             surface_name (str): Named surface set on the selected instance.
-            penalty_threshold_h (float | None): Contact transition distance in model length units;
-                None retains the backend default when accepted.
+            penalty_threshold_h (float | None): Contact cutoff in model length units.
+                None uses the default distance of 1.5.
+
+        Returns:
+            None.
         """
         super().__init__()
         self.instance_name = instance_name
@@ -121,19 +131,36 @@ class SelfContact(BaseFEAComponent):
         """
         return 0
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the self-contact in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
-        """
-        kwargs = {
-            "instance_name": self.instance_name,
-            "surface_name": self.surface_name,
-        }
-        if self.penalty_threshold_h is not None:
-            kwargs["penalty_threshold_h"] = self.penalty_threshold_h
-        loadobj = TorchFEASelfContact(**kwargs)
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
 
-        fe.assembly.add_load(loadobj, name)
+        Returns:
+            None: Updates the controller definition in place.
+        """
+        fe.definition.add_load(
+            torchfea.loads.ContactSelfDefinition(self.instance_name, self.surface_name), name
+        )
+
+    def load_parameters(self, values: list[float]) -> torchfea.loads.ContactSelfParameters:
+        """Build the self-contact parameters for one load case.
+
+        Args:
+            values (list[float]): Empty list because contact settings are shared by every
+                step.
+
+        Returns:
+            torchfea.loads.ContactSelfParameters: Native parameters for the selected case.
+        """
+        return torchfea.loads.ContactSelfParameters(
+            1e-5,
+            40.0,
+            -0.8,
+            -0.85,
+            1.5 if self.penalty_threshold_h is None else self.penalty_threshold_h,
+            0.9,
+        )

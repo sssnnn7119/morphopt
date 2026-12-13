@@ -736,6 +736,9 @@ class DefinitionActions(QObject):
         Args:
             operation_type (str): Registered CAD feature type used to create the operation.
             owner (Node): Owning definition node or collection.
+
+        Returns:
+            None.
         """
         if self._problem is None or not isinstance(owner, CADPartNode):
             return
@@ -807,7 +810,7 @@ class DefinitionActions(QObject):
             )
             if not path:
                 return
-            from torchfea.cad import StepImport
+            from torchfea_cad import StepImport
 
             try:
                 imported = StepImport.from_file(operation_id, path)

@@ -4,7 +4,6 @@ import torchfea
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'True'
 
 import numpy as np
-from torchfea import inp
 
 import morphopt
 import torch
@@ -38,20 +37,23 @@ if __name__ == "__main__":
     controller: morphopt.Controller = readhistoryparams(path_result, 130)
 
     fe = controller.params.create_feamodel()
-    fe.initialize()
-
-    controller.params.feamodel.process_fea(fe=fe, step_name="load_case_2")
-
-    # result: torchfea.solver.StaticResult = fe.solve()
-    U = fe.assembly._GC2RGC(fe.assembly.GC)[0]
-
-    elems: torchfea.elements.Element_3D = fe.assembly.get_instance('final_model').elems['C3D4']
-
-    gaussian_nodes = elems.get_gaussian_points(nodes=fe.assembly.get_instance('final_model').nodes).reshape(-1, 3)
-    strain_energy = elems.get_potential_energy_density(U=U).flatten()
-
-    mu = list(elems.materials.values())[0]._mu.flatten()
-
+    fe.solver.add_step(controller.params.feamodel.work_condition("load_case_2"))
+    result, = fe.solve()
+    runtime = fe.assembly.get_runtime()
+    instance = runtime.get_instance("final_model")
+    start, end = runtime.get_rgc_slice("final_model")
+    rotation = instance.get_rotation_matrix()
+    local = runtime.gc_to_rgc(result.gc)[start:end].reshape(-1,3) @ rotation
+    block = fe.assembly.get_instance("final_model").get_part().get_element("C3D4")
+    elems = block.get_runtime()
+    gaussian_nodes = (elems.get_gaussian_points() @ rotation.T + instance.get_translation()).reshape(-1, 3)
+    strain_energy = elems.get_strain_energy_density(local)
+    material = block.definition.material
+    if isinstance(material, torchfea.topology.WeightedMaterialDefinition):
+        mu = material.material.parameters.mu * material.parameters.material_ratio
+    else:
+        mu = material.parameters.mu
+    mu = mu.expand_as(strain_energy).flatten()
 
     import pyvista as pv
 

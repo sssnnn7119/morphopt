@@ -26,15 +26,20 @@ def test_history_inp_maps_lnj_to_standard_neo_hookean(iteration_model, tmp_path)
     import torchfea
 
     model, controller, _ = iteration_model
-    block = controller.assembly.get_part("body").elems["C3D8"]
+    block = controller.definition.get_part("body").elements["C3D8"]
     name, original = next(iter(block.materials.items()))
     output = tmp_path / "model.inp"
     export_history_inp(model.folder, model.iteration, model.case, str(output))
     standard = output.read_bytes()
     block.set_materials(
-        torchfea.materials.NeoHookeanLnJ(original.mu, original.kappa), name=name
+        torchfea.materials.NeoHookeanLnJDefinition(
+            torchfea.materials.NeoHookeanLnJParameters(
+                original.parameters.mu, original.parameters.kappa
+            )
+        ),
+        name=name,
     )
-    controller.save_model(str(model.model_path), if_save_source_code=False)
+    controller.save_model(str(model.model_path))
     export_history_inp(model.folder, model.iteration, model.case, str(output))
     assert output.read_bytes() == standard
 
@@ -158,18 +163,18 @@ def test_iteration_model_reads_named_cases_in_registered_order(tmp_path):
         json.dumps(["case_b", "case_a", "case_missing"]), encoding="utf-8"
     )
     for filename in (
-        "femodel_3.npz",
-        "femodel_7.npz",
-        "result_case_a_iter_3.npz",
-        "result_case_b_iter_3.npz",
+        "femodel_3.tfea",
+        "femodel_7.tfea",
+        "result_case_a_iter_3.tres",
+        "result_case_b_iter_3.tres",
     ):
         (folder / filename).touch()
 
     model = IterationModel(str(tmp_path), 3, "case_b")
     assert model.iterations(str(tmp_path)) == (3, 7)
     assert model.cases() == ("case_b", "case_a")
-    assert model.model_path == folder / "femodel_3.npz"
-    assert model.result_path == folder / "result_case_b_iter_3.npz"
+    assert model.model_path == folder / "femodel_3.tfea"
+    assert model.result_path == folder / "result_case_b_iter_3.tres"
 
 
 def test_simp_checkpoint_exports_sampled_density_field(tmp_path):
@@ -355,7 +360,8 @@ def test_vtk_snapshot_is_independent_of_task_and_checkpoints(
             scene,
             SimpleNamespace(fe=controller, fe_results={"load": solution}),
         )
-        (expected_mesh,) = controller.assembly.get_meshes(GC=solution.GC).values()
+        from morphopt.optcore.mesh import assembly_meshes
+        (expected_mesh,) = assembly_meshes(controller, solution).values()
     ((category, component),) = archive.visualizable_components(1)
     assert (category, component.name) == ("Part", "body")
     assert "surface:1:control-net" in [v.key for v in design_view_options(component)]
@@ -427,7 +433,7 @@ def test_snapshot_of_custom_plot_only_component():
     assert mesh.n_lines == 1
 
 
-def test_shared_exteriors_follow_instance_activation_and_node_order(tmp_path):
+def test_shared_exteriors_follow_instance_activation_and_node_order(tmp_path, monkeypatch):
     import numpy as np
     import torch
 
@@ -447,23 +453,28 @@ def test_shared_exteriors_follow_instance_activation_and_node_order(tmp_path):
         for i, name in enumerate(("left", "right"))
     }
 
-    def activate(names):
-        for name, instance in instances.items():
-            instance.enabled = name in names
+    # Exercise compact VTK indexing independently of native activation support.
+    class Fields:
+        def __init__(self, controller, result):
+            self.result = result
 
-    assembly = SimpleNamespace(
-        _instances=instances,
-        get_work_conditions=lambda: ("left", "right"),
-        set_work_conditions=activate,
-    )
-    fe = SimpleNamespace(assembly=assembly, GC2RGC=lambda gc: gc)
+        def instances(self):
+            for name in self.result.names:
+                instance = instances[name]
+                yield name, instance, self.result.gc[instance._RGC_index].reshape(-1, 3)
+    monkeypatch.setattr("morphopt.postprocess.snapshots.FiniteElementResults", Fields)
+    monkeypatch.setattr("morphopt.optcore.mesh.surface_mesh", lambda part, nodes, name: part.get_mesh())
+    for instance in instances.values():
+        instance.nodes = points
+    assembly = SimpleNamespace(get_instance=lambda name: SimpleNamespace(get_part=lambda:instances[name]))
+    fe = SimpleNamespace(assembly=assembly)
     cases = {
         "right_only": ("right",),
         "both": ("left", "right"),
         "left_only": ("left",),
     }
     results = {
-        case: SimpleNamespace(work_conditions=names, GC=torch.arange(24).double() * i)
+        case: SimpleNamespace(names=names, gc=torch.arange(24).double() * i)
         for i, (case, names) in enumerate(cases.items(), 1)
     }
     save_snapshot(
@@ -484,7 +495,7 @@ def test_shared_exteriors_follow_instance_activation_and_node_order(tmp_path):
         expected = []
         for name in names:
             instance = instances[name]
-            u = results[case].GC[instance._RGC_index].reshape(-1, 3).numpy()
+            u = results[case].gc[instance._RGC_index].reshape(-1, 3).numpy()
             expected.extend((instance.get_mesh().points + u)[1:])
         np.testing.assert_array_equal(
             sorted(map(tuple, mesh.points)), sorted(map(tuple, expected))

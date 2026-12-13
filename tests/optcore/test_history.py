@@ -134,18 +134,13 @@ def test_component_history_extensions_need_no_controller_or_schema_changes(tmp_p
 
 
 def test_params_records_all_initialized_instances_and_element_families(tmp_path):
-    assembly = SimpleNamespace(_instances={})
-    instances = {
-        "part1-1": SimpleNamespace(nodes=np.zeros((8, 3)), elems={
-            "C3D4": SimpleNamespace(_elems=np.zeros((3, 4))),
-            "C3D6": SimpleNamespace(_elems=np.zeros((2, 6))),
-        }),
-        "part2-1": SimpleNamespace(nodes=np.zeros((12, 3)), elems={
-            "C3D10": SimpleNamespace(_elems=np.zeros((4, 10))),
-        }),
-    }
-    fe = SimpleNamespace(assembly=assembly)
-    fe.initialize = lambda: assembly._instances.update(instances)
+    instances = {}
+    parts = {}
+    for name, nodes, sizes in (("part1-1",8,{"C3D4":3,"C3D6":2}), ("part2-1",12,{"C3D10":4})):
+        instances[name] = SimpleNamespace(part_name=name, get_runtime=lambda n=nodes:SimpleNamespace(nodes=np.zeros((n,3))))
+        parts[name] = SimpleNamespace(elements={key: SimpleNamespace(elems=range(size)) for key,size in sizes.items()})
+    assembly = SimpleNamespace(get_instance=instances.__getitem__)
+    fe = SimpleNamespace(assembly=assembly, definition=SimpleNamespace(instances=instances, parts=parts), initialize=lambda:None)
     params = Params(
         geometry=SimpleNamespace(generate=lambda **kwargs: assembly),
         feamodel=SimpleNamespace(create_fea=lambda assembly: fe),
@@ -156,7 +151,6 @@ def test_params_records_all_initialized_instances_and_element_families(tmp_path)
     snapshot = params.history_data()
     assert snapshot == {"num_elements": 9, "num_nodes": 20}
     # Later remeshing replaces the statistics while old snapshots stay intact.
-    assembly._instances.clear()
     instances.pop("part2-1")
     params.create_feamodel(path_result=str(tmp_path))
     assert params.history_data() == {"num_elements": 5, "num_nodes": 8}

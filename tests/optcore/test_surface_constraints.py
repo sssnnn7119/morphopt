@@ -363,10 +363,10 @@ def test_cpgeo_cap_node_sets_on_volume_mesh(order):
     part.initialize()
     part.reinitialize(0)
     mesh = part.get_part()
-    coords = mesh.nodes.detach().numpy()
+    coords = mesh.parameters.nodes.detach().numpy()
     ends = []
     for name, height in (("Bottom", 2), ("Head", 11)):
-        indices = mesh.set_nodes[f"surface_0_{name}"]
+        indices = mesh.node_sets[f"surface_0_{name}"]
         points = coords[indices]
         assert len(points) >= 3
         assert np.all(np.abs(points[:, 2] - height) < surface.init_size / 2)

@@ -3,6 +3,7 @@ os.environ["MPLBACKEND"] = "Agg"
 import math
 import morphopt
 import torchfea
+import torchfea_cad
 from typing import Any
 
 
@@ -12,10 +13,7 @@ import torch
 design_length = 16.0
 
 def tip_motion(objective, step):
-    objective.set_step(step)
-    assembly = objective.fe.assembly
-    state = assembly._GC2RGC(objective.fe_results[step].GC.to(assembly.device))
-    return state[assembly.get_reference_point("RP_tip")._RGC_index].reshape(-1)
+    return objective.motion(step, "RP_tip")
 
 
 class ThisController(morphopt.Controller):
@@ -35,29 +33,14 @@ class ThisController(morphopt.Controller):
 
         def _objective_values(self) -> list[Any]:
             def objective_term_0() -> Any:
-                self.set_step('load_case_1')
-                assembly = self.fe.assembly
-                state = assembly._GC2RGC(
-                    self.fe_results['load_case_1'].GC.to(assembly.device)
-                )
-                reference_point = assembly.get_reference_point('RP_tip')
-                return state[reference_point._RGC_index].reshape(-1)[0]
+                return self.motion('load_case_1', 'RP_tip')[
+            0]
             def objective_term_1() -> Any:
-                self.set_step('load_case_1')
-                assembly = self.fe.assembly
-                state = assembly._GC2RGC(
-                    self.fe_results['load_case_1'].GC.to(assembly.device)
-                )
-                reference_point = assembly.get_reference_point('RP_tip')
-                return state[reference_point._RGC_index].reshape(-1)[1]
+                return self.motion('load_case_1', 'RP_tip')[
+            1]
             def objective_term_2() -> Any:
-                self.set_step('load_case_1')
-                assembly = self.fe.assembly
-                state = assembly._GC2RGC(
-                    self.fe_results['load_case_1'].GC.to(assembly.device)
-                )
-                reference_point = assembly.get_reference_point('RP_tip')
-                return state[reference_point._RGC_index].reshape(-1)[2]
+                return self.motion('load_case_1', 'RP_tip')[
+            2]
             return [(44.44444444444444) * (objective_term_0() - 0.0) ** 2, (44.44444444444444) * (objective_term_1() - 0.0) ** 2, (44.44444444444444) * (objective_term_2() - 0.15) ** 2]
 
         def get_metrics(self) -> Any:

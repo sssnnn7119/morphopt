@@ -268,9 +268,8 @@ def finite_element_scene(
         Instance meshes and matching nodal arrays, keyed by instance name.
     """
     from .fields import FiniteElementResults
-    gc = result.GC if result is not None and deformed else None
-    meshes = {name: mesh for name, mesh in controller.assembly.get_meshes(GC=gc).items()
-              if controller.assembly._instances[name].enabled is not False}
+    from ..optcore.mesh import assembly_meshes
+    meshes = assembly_meshes(controller, result if deformed else None)
     values = {}
     if result is not None and field is not None:
         fields = FiniteElementResults(controller, result)

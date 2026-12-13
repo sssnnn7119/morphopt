@@ -52,4 +52,5 @@ def evaluation_defaults(result: Any) -> AbstractContextManager[None]:
         AbstractContextManager[None]: Scope that uses the saved solution's dtype and device,
             restoring the previous defaults on exit.
     """
-    return torch_defaults(result.GC.dtype, result.GC.device)
+    gc = result.gc
+    return torch_defaults(gc.dtype, gc.device)

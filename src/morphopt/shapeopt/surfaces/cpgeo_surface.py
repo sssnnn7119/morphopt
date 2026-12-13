@@ -25,7 +25,7 @@ from .mesh_surface import _save_triangle_stl
 if TYPE_CHECKING:
     from multiprocessing.pool import Pool
 
-    from torchfea.cad.builder import OCCBuilder
+    from torchfea_cad.builder import OCCBuilder
 
     from ...optcore.modelparams.parts.cad_part import CADMeshingMixin
 

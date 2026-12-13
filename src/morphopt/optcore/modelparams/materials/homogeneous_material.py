@@ -16,8 +16,11 @@ class HomogeneousMaterial(BaseMaterial):
 
         Args:
             fe (torchfea.FEAController): TorchFEA controller whose assembly is modified or solved.
+
+        Returns:
+            None.
         """
-        for _name, elements in self.target_elements(fe.assembly):
+        for _name, elements in self.target_elements(fe.definition):
             elements.delete_material()
             elements.set_materials(MaterialModels.create_material(
                 material_parameters=self.material_parameters,

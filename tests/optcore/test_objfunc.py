@@ -49,5 +49,5 @@ def test_save_persists_fea_model_for_every_iteration(tmp_path) -> None:
     objective.save(str(tmp_path), iteration=4)
 
     assert objective.fe.saved_paths == [
-        str(tmp_path / "femodel&results" / "femodel_4")
+        str(tmp_path / "femodel&results" / "femodel_4.tfea")
     ]

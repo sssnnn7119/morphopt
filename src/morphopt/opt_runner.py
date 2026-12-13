@@ -266,9 +266,5 @@ def _run_worker(
         )
         if pathqueue is not None:
             pathqueue.put({"failed": True})
-        pool = getattr(controller, "pools", None)
-        if pool is not None:
-            pool.terminate()
-            pool.join()
         raise
     return controller.path_result

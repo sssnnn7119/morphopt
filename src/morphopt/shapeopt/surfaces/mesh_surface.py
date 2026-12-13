@@ -13,7 +13,7 @@ from .base_surface import BaseSurface, SurfaceExportFormat
 if TYPE_CHECKING:
     from multiprocessing.pool import Pool
 
-    from torchfea.cad.builder import OCCBuilder
+    from torchfea_cad.builder import OCCBuilder
 
     from ...optcore.modelparams.parts.cad_part import CADMeshingMixin
 

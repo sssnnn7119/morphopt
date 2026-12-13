@@ -37,8 +37,8 @@ import numpy as np
 import pyvista as pv
 import torch
 import torchfea
-from torchfea.cad import CADHistory
-from torchfea.cad.builder import OCCBuilder
+from torchfea_cad import CADHistory
+from torchfea_cad.builder import OCCBuilder
 
 from ..constants import CONSTANT
 from ..optcore.modelparams.parts import BasePart
@@ -388,11 +388,15 @@ class BoundaryPart(CADMeshingMixin, BasePart, ProtocalUpdatable):
         )
         return [(3, volume)]
 
-    def define_mesh_sets(self, part: torchfea.Part) -> None:
+    def define_mesh_sets(self, part: torchfea.part.PartDefinition) -> None:
         """Extend geometric face sets with this Part's closed-surface groups.
 
         Args:
-            part (torchfea.Part): Part whose geometry, mesh, or named sets are processed.
+            part (torchfea.part.PartDefinition): Part whose geometry, mesh, or named sets are
+                processed.
+
+        Returns:
+            None.
         """
         super().define_mesh_sets(part)
         for name, tags in self._surface_groups.items():
@@ -400,34 +404,35 @@ class BoundaryPart(CADMeshingMixin, BasePart, ProtocalUpdatable):
             nodes = []
             for tag in tags:
                 face = self._face_names[tag]
-                for element_ids, side in part.surfaces[face]:
+                for _, element_ids, side in part.surfaces[face].groups:
                     sides[side].append(element_ids)
-                nodes.append(part.set_nodes[f"{face}_nodes"])
-            part.add_surface_set(
-                name,
-                [(np.unique(np.concatenate(ids)), side) for side, ids in sides.items()],
-            )
-            part.add_node_set(name, np.unique(np.concatenate(nodes)))
+                nodes.append(part.node_sets[f"{face}_nodes"])
+            part.add_surface(torchfea.surface.SurfaceDefinition([
+                ("C3D4", np.unique(np.concatenate(ids)), side) for side, ids in sides.items()
+            ]), name)
+            part.add_node_set(np.unique(np.concatenate(nodes)), name)
         for index, surface in enumerate(self.surfaceinterfaces):
             surface.define_mesh_sets(part, f"surface_{index}")
         exterior = self.exterior_surface or "extern"
         if exterior not in part.surfaces:
-            part.add_surface_set(exterior, part.surfaces["extern"])
+            part.add_surface(part.surfaces["extern"], exterior)
         part.exterior_surface = exterior
 
-    def postprocess_mesh(self, part: torchfea.Part) -> torchfea.Part:
+    def postprocess_mesh(self, part: torchfea.part.PartDefinition) -> torchfea.part.PartDefinition:
         """Map designable boundary nodes before element and order processing.
 
         Args:
-            part (torchfea.Part): Part whose geometry, mesh, or named sets are processed.
+            part (torchfea.part.PartDefinition): Part whose geometry, mesh, or named sets are
+                processed.
 
         Returns:
-            torchfea.Part: Map designable boundary nodes before element and order processing.
+            torchfea.part.PartDefinition: Mesh with design-node bindings and any requested quadratic
+                nodes.
         """
-        nodes = part.nodes.detach().cpu().numpy()
+        nodes = part.parameters.nodes.detach().cpu().numpy()
         for index, surface in enumerate(self.surfaceinterfaces):
             prefix = f"surface_{index}"
-            indices = np.sort(part.set_nodes[f"{prefix}_All"])
+            indices = np.sort(part.node_sets[f"{prefix}_All"])
             positions = nodes[indices]
             node_uv = None
             if surface.num_variables and not surface.uses_facewise_binding:
@@ -435,13 +440,19 @@ class BoundaryPart(CADMeshingMixin, BasePart, ProtocalUpdatable):
                 if np.array_equal(surface.surf_node_idx, indices):
                     node_uv = surface.surf_node_uv
                 parameters = torch.as_tensor(
-                    surface.surf_node_uv, device=part.nodes.device, dtype=part.nodes.dtype
+                    surface.surf_node_uv, device=part.parameters.nodes.device, dtype=part.parameters.nodes.dtype
                 )
-                part.nodes[surface.surf_node_idx] = surface.map(parameters)
-                positions = part.nodes[indices].detach().cpu().numpy()
+                part.parameters.nodes[surface.surf_node_idx] = surface.map(parameters).to(part.parameters.nodes)
+                positions = part.parameters.nodes[indices].detach().cpu().numpy()
             for name, local in surface.get_node_sets(positions, node_uv=node_uv).items():
-                part.add_node_set(f"{prefix}_{name}", indices[local])
+                part.add_node_set(indices[local], f"{prefix}_{name}")
         part = super().postprocess_mesh(part)
+        self._midpoints = None
+        if part.order == 2 and any(s.uses_facewise_binding and s.nurbs_faces for s in self.surfaceinterfaces):
+            # Explicit quadratic nodes are needed only where NURBS projects
+            # midside nodes onto curved supports instead of straight edges.
+            from ..optcore.mesh import expand_quadratic
+            self._midpoints = expand_quadratic(part)
         for surface in self.surfaceinterfaces:
             surface.bind_mesh(part)
         return part
@@ -584,13 +595,13 @@ class BoundaryPart(CADMeshingMixin, BasePart, ProtocalUpdatable):
 
     # ----------------------------------------------------- adjoint sensitivity
     def obtain_design_sensitivity_vars(
-        self, assembly: torchfea.Assembly
+        self, assembly: torchfea.assembly.Assembly
     ) -> torch.Tensor:
         """Concatenate the control points of every surface.
 
         Args:
-            assembly (torchfea.Assembly): TorchFEA assembly containing the registered Parts,
-                Instances, loads, and reference points.
+            assembly (torchfea.assembly.Assembly): TorchFEA assembly containing the registered
+                Parts, Instances, loads, and reference points.
 
         Returns:
             torch.Tensor: Concatenate the control points of every surface.
@@ -603,18 +614,21 @@ class BoundaryPart(CADMeshingMixin, BasePart, ProtocalUpdatable):
         return torch.cat(values, dim=0).detach() if values else torch.zeros(0)
 
     def modify_assembly(
-        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.Assembly
+        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.Assembly
     ) -> None:
         """Map the design variables onto the mesh nodes of this Part.
 
         Args:
             design_sensitivity_vars (torch.Tensor): Differentiable design-variable tensor used to
                 modify the assembly.
-            assembly (torchfea.Assembly): TorchFEA assembly containing the registered Parts,
-                Instances, loads, and reference points.
+            assembly (torchfea.assembly.Assembly): TorchFEA assembly containing the registered
+                Parts, Instances, loads, and reference points.
+
+        Returns:
+            None.
         """
         part = assembly.get_part(self.part_name)
-        nodes_new = part.nodes.clone()
+        nodes_new = part.parameters.nodes.clone()
 
         values = torch.as_tensor(design_sensitivity_vars).reshape(-1)
         offset = 0
@@ -629,21 +643,18 @@ class BoundaryPart(CADMeshingMixin, BasePart, ProtocalUpdatable):
                 continue
             surface.set_surface_parameters(parameters)
             indices, node_update = surface.map_design_nodes()
-            nodes_new[indices] = node_update
+            nodes_new[indices] = node_update.to(nodes_new)
             if surface.uses_facewise_binding:
                 facewise.append(surface)
 
-        if self.mesh_order == 2:
-            nodes_new[part.mid_pt_idxmap_torch[:, 2]] = (
-                nodes_new[part.mid_pt_idxmap_torch[:, 0]]
-                + nodes_new[part.mid_pt_idxmap_torch[:, 1]]
-            ) / 2
-
+        if self._midpoints is not None:
+            a, b, mid = self._midpoints
+            nodes_new[mid] = (nodes_new[a] + nodes_new[b]) / 2
         for surface in facewise:
             indices, node_update = surface.map_design_nodes()
-            nodes_new[indices] = node_update
+            nodes_new[indices] = node_update.to(nodes_new)
 
-        part.nodes = nodes_new
+        part.parameters = torchfea.part.PartParameters(nodes_new)
 
     # ---------------------------------------------------------------- io/plot
     def save(self, foldpath: str, iteration: int) -> None:

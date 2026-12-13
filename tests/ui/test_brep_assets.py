@@ -81,11 +81,11 @@ def test_morph_and_moved_script_restore_topology_sets_and_mesh(
     assert "nurbs_faces" not in metadata
     assert "design_faces" not in metadata
     mesh = boundary.build_part(str(tmp_path / "mesh"))
-    np.testing.assert_array_equal(mesh.set_nodes["surface_0_loaded_nodes"],
-                                 mesh.set_nodes[f"{metadata['surface_sets']['loaded'][0]}_nodes"])
-    assert len(mesh.set_nodes["surface_0_rim"]) > 2
+    np.testing.assert_array_equal(mesh.node_sets["surface_0_loaded_nodes"],
+                                 mesh.node_sets[f"{metadata['surface_sets']['loaded'][0]}_nodes"])
+    assert len(mesh.node_sets["surface_0_rim"]) > 2
     assert set(catalog.surfaces) <= set(mesh.surfaces.keys())
-    assert set(catalog.nodes) <= set(mesh.set_nodes)
+    assert set(catalog.nodes) <= set(mesh.node_sets)
     assert problem.to_dict() == definition
 
 

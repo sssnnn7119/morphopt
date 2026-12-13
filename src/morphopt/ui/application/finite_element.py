@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import torch
 import torchfea
+from ...postprocess.archive import validate_result
 
 from ...postprocess import IterationModel, cpu_torch_defaults, normalize_export_name
 from ..i18n import localized_message
@@ -108,6 +109,9 @@ class FiniteElementSession:
 
         Args:
             entry (FiniteElementResult): Navigation, schema, or history entry being inspected.
+
+        Returns:
+            None.
         """
         if not entry.model_path.is_file():
             raise FileNotFoundError(
@@ -116,49 +120,65 @@ class FiniteElementSession:
                 )
             )
         with cpu_torch_defaults():
-            if entry.result_path is None:
-                controller = torchfea.load_model(str(entry.model_path))
-                result = None
+            reuse = (self.selected_result is not None and self.result is not None
+                     and self.selected_result.model_path == entry.model_path)
+            if reuse:
+                controller = self.controller
             else:
-                reuse_model = (
-                    self.selected_result is not None
-                    and self.selected_result.model_path == entry.model_path
-                    and self.result is not None
-                )
-                controller = (
-                    self.controller
-                    if reuse_model
-                    else torchfea.load_model(str(entry.model_path))
-                )
-                result = torchfea.solver.StaticResult.load(str(entry.result_path))
-                previous = controller.assembly.get_work_conditions()
-                controller.assembly.set_work_conditions(result.work_conditions)
-                if result.model_hash != controller.get_model_hash():
-                    controller.assembly.set_work_conditions(previous)
-                    raise ValueError(localized_message("ui.fea.model_result_mismatch"))
+                controller = torchfea.load_model(entry.model_path, devices="cpu")
+                controller.initialize()
+            result = None
+            if entry.result_path is not None:
+                result = torchfea.solver.StaticResult.load(entry.result_path)
+                validate_result(controller, result)
                 if not result.converged:
                     result = None
+            steps = controller.solver.get_step_names()
+            self._condition = (
+                result.work_condition
+                if result is not None
+                else controller.solver.get_step(steps[0])
+                if steps
+                else torchfea.assembly.WorkCondition("analysis")
+            )
+            self._disabled = set()
         self.source, self.controller, self.result = entry.source, controller, result
         self.selected_result = entry
 
     def load_values(self) -> tuple[tuple[str, str, str, bool, np.ndarray], ...]:
-        """Load values.
+        """Flatten the active work condition into rows for the load editor.
 
         Returns:
-            tuple[tuple[str, str, str, bool, np.ndarray], ...]: Load values.
+            tuple[tuple[str, str, str, bool, np.ndarray], ...]: One row per load with its name,
+                type, target, enabled flag and parameter vector.
         """
         if self.controller is None:
             return ()
-        return tuple(
-            (
-                name,
-                type(load).__name__,
-                self._load_target(load),
-                load.enabled is not False,
-                load._parameters.detach().cpu().numpy().copy(),
-            )
-            for name, load in self.controller.assembly._loads.items()
-        )
+        rows = []
+        for name, params in self._condition.load_parameters.items():
+            load = self.controller.definition.get_load(name)
+            values = torch.cat([t.flatten() for t in self._parameter_fields(params).values()])
+            rows.append((name, type(load).__name__.removesuffix("Definition"),
+                         self._load_target(load), name not in self._disabled,
+                         values.detach().cpu().numpy().copy()))
+        return tuple(rows)
+
+    @staticmethod
+    def _parameter_fields(params):
+        # Match the component editor's order for spring stiffness, length and anchor.
+        """Order native load parameters for the component editor.
+
+        Args:
+            params: Parameters from one work condition.
+
+        Returns:
+            dict[str, torch.Tensor]: Named tensors in editor order, excluding absent optional
+                parameters.
+        """
+        keys = [field.name for field in fields(params)]
+        if isinstance(params, torchfea.loads.SpringRpPointParameters):
+            keys = ["k", "rest_length", "point"]
+        return {key: getattr(params, key) for key in keys if getattr(params, key) is not None}
 
     @staticmethod
     def _load_target(load) -> str:
@@ -190,49 +210,56 @@ class FiniteElementSession:
         Args:
             values (dict[str, tuple[bool, list[float]]]): Values aligned with the parameters or
                 records processed by this interface.
+
+        Returns:
+            None.
         """
-        loads = self.controller.assembly._loads
         parsed = {}
+        disabled = self._disabled.copy()
         for name, (enabled, data) in values.items():
-            load = loads[name]
-            numbers = np.asarray(data, dtype=float)
-            if (
-                numbers.size != load._parameters.numel()
-                or not np.isfinite(numbers).all()
-            ):
-                raise ValueError(
-                    localized_message(
-                        "ui.fea.invalid_load_values",
-                        name=name,
-                        count=load._parameters.numel(),
-                    )
-                )
-            issue = joint_parameter_issue(type(load).__name__, numbers)
+            params = self._condition.load_parameters[name]
+            tensors = self._parameter_fields(params)
+            count = sum(t.numel() for t in tensors.values())
+            numbers = np.asarray(data, dtype=float).reshape(-1)
+            if numbers.size != count or not np.isfinite(numbers).all():
+                raise ValueError(localized_message("ui.fea.invalid_load_values", name=name, count=count))
+            issue = joint_parameter_issue(type(params).__name__.removesuffix("Parameters"), numbers)
             if issue:
                 raise ValueError(localized_message(f"ui.validation.{issue}", name=name))
-            parsed[name] = (
-                bool(enabled),
-                torch.as_tensor(
-                    numbers,
-                    dtype=load._parameters.dtype,
-                    device=load._parameters.device,
-                ).reshape(load._parameters.shape),
-            )
-        for name, (enabled, tensor) in parsed.items():
-            loads[name]._parameters = tensor
-            loads[name].enabled = enabled
+            offset = 0
+            updated = {}
+            for key, tensor in tensors.items():
+                end = offset + tensor.numel()
+                updated[key] = torch.as_tensor(numbers[offset:end]).to(tensor).reshape_as(tensor)
+                offset = end
+            parsed[name] = type(params)(**{field.name: updated.get(field.name) for field in fields(params)})
+            if enabled:
+                disabled.discard(name)
+            else:
+                disabled.add(name)
+        self._condition = torchfea.assembly.WorkCondition(
+            self._condition.name, {**self._condition.load_parameters, **parsed}
+        )
+        self._disabled = disabled
         self.result = None
 
     def solve_request(self) -> Path:
-        """Return solve request.
+        """Save the enabled loads and prepare an independent static analysis.
 
         Returns:
-            Path: Solve request.
+            Path: Worker request file referencing the analysis model in the session directory.
         """
         with cpu_torch_defaults():
-            self.controller.save_model(
-                str(self.directory / "analysis.npz"), if_save_source_code=False
-            )
+            from copy import deepcopy
+            definition = deepcopy(self.controller.definition)
+            for name in self._disabled:
+                definition.delete_load(name)
+            model = torchfea.FEAController(definition, self.controller.solver.options)
+            model.solver.add_step(torchfea.assembly.WorkCondition(self._condition.name, {
+                name: params for name, params in self._condition.load_parameters.items()
+                if name not in self._disabled
+            }))
+            model.save_model(self.directory / "analysis.tfea")
         return self._write_request({"action": "solve"})
 
     def export_request(
@@ -244,7 +271,7 @@ class FiniteElementSession:
         location: str = "nodes",
         overwrite: bool = False,
     ) -> Path:
-        """Export request.
+        """Prepare a field export for the currently selected result.
 
         Args:
             path (str): Filesystem path read, restored, or written by this operation.
@@ -256,15 +283,16 @@ class FiniteElementSession:
             overwrite (bool): Allow replacing an existing output file when True.
 
         Returns:
-            Path: Export request.
+            Path: Worker request file containing the destination, selected fields and result
+                provenance.
         """
         if self.result is None:
             raise ValueError(localized_message("ui.fea.result_required"))
         with cpu_torch_defaults():
             self.controller.save_model(
-                str(self.directory / "export_model.npz"), if_save_source_code=False
+                str(self.directory / "export_model.tfea")
             )
-            self.result.save(str(self.directory / "export_result.npz"))
+            self.result.save(str(self.directory / "export_result.tres"))
         provenance = {
             "folder": self.source.folder,
             "iteration": self.source.iteration,
@@ -348,17 +376,17 @@ class FiniteElementSession:
             output (str): Output path or subprocess text produced by the operation.
 
         Returns:
-            FiniteElementResult: Archive a successful solve before publishing it to the result
-                selector.
+            FiniteElementResult: Newly selected analysis with paths to the archived model, solution
+                and worker output.
         """
         if self.source is None:
             raise ValueError(localized_message("ui.fea.result_required"))
         with cpu_torch_defaults():
-            controller = torchfea.load_model(str(self.directory / "solved_model.npz"))
-            result = torchfea.solver.StaticResult.load(
-                str(self.directory / "result.npz")
-            )
-            if not result.converged or result.model_hash != controller.get_model_hash():
+            controller = torchfea.load_model(self.directory / "solved_model.tfea", devices="cpu")
+            controller.initialize()
+            result = torchfea.solver.StaticResult.load(self.directory / "result.tres")
+            validate_result(controller, result)
+            if not result.converged:
                 raise ValueError(localized_message("ui.fea.model_result_mismatch"))
         number = len(self._analyses) + 1
         key = f"analysis_{number}"
@@ -366,9 +394,9 @@ class FiniteElementSession:
         directory.mkdir(parents=True)
         try:
             shutil.copyfile(
-                self.directory / "solved_model.npz", directory / "model.npz"
+                self.directory / "solved_model.tfea", directory / "model.tfea"
             )
-            shutil.copyfile(self.directory / "result.npz", directory / "result.npz")
+            shutil.copyfile(self.directory / "result.tres", directory / "result.tres")
             (directory / "output.txt").write_text(output, encoding="utf-8")
         except Exception:
             shutil.rmtree(directory)
@@ -376,14 +404,16 @@ class FiniteElementSession:
         entry = FiniteElementResult(
             key,
             self.source,
-            directory / "model.npz",
-            directory / "result.npz",
+            directory / "model.tfea",
+            directory / "result.tres",
             number,
             datetime.now().astimezone(),
             directory / "output.txt",
         )
         self._analyses.append(entry)
         self.controller, self.result = controller, result
+        self._condition = result.work_condition
+        self._disabled = set()
         self.selected_result = entry
         return entry
 

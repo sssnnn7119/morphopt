@@ -125,7 +125,7 @@ def test_simp_voxel_settings_reach_archived_obj(export_ui, tmp_path, monkeypatch
 def test_mixed_boundary_writes_step_and_stl_together(export_ui, design_archive, tmp_path, monkeypatch):
     import gmsh
     import pyvista as pv
-    from torchfea import cad
+    import torchfea_cad as cad
     from morphopt.postprocess import OptimizationArchive, cpu_torch_defaults, export_design_components
 
     geometry = design_archive.controller_class.Params.GeometryParams

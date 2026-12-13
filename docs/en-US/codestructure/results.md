@@ -102,8 +102,8 @@ The layout of the archive directory, controller loading, parameter state restora
 | Controller architecture | `scripts/MAIN_SCRIPT_FOR_RESTART.py` |
 | Iterative loss and metrics | `log/history_record.csv` |
 | Design components and deformed surfaces | `log/views/iteration_<NNNNNN>.vtm` |
-| Exact finite element model | `log/femodel&results/femodel_<iteration>.npz` |
-| Operating condition solutions | `result_<case>_iter_<iteration>.npz` |
+| Exact finite element model | `log/femodel&results/femodel_<iteration>.tfea` |
+| Operating condition solutions | `result_<case>_iter_<iteration>.tres` |
 
 Observe the consumption session data on the page, but do not scan or analyze the above files by yourself. The display of design parameters and the display of finite element archives are different reading paths; the finite element analysis uses the actual mesh saved in this round, and does not replace it with the mesh reconstructed using current parameters.
 
@@ -216,9 +216,9 @@ The physical extraction and writing are first completed in the temporary file. A
 
 ```text
 <User prefix: /
-├── <Prefix: _femodel.npz
-├── <Prefix: _case0.npz
-├── <Prefix: _analysis1.npz
+├── <Prefix: _femodel.tfea
+├── <Prefix: _case0.tres
+├── <Prefix: _analysis1.tres
 └── <Prefix: _manifest.json
 ```
 

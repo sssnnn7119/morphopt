@@ -1,22 +1,13 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QDockWidget, QTreeWidget, QWidget
 
 from morphopt.ui.application import ProblemLibrary
 from morphopt.ui.application.results import ResultSelection
 from morphopt.ui.application.runs import RunMode, RunSource, RunSourceKind
 from morphopt.ui.i18n import tr
-
-
-@pytest.fixture(autouse=True)
-def dispose_deferred_widgets():
-    yield
-    app = QApplication.instance()
-    if app is not None:
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        app.processEvents()
 
 
 def test_problem_list_updates_and_locates_invalid_definitions(monkeypatch):
@@ -323,7 +314,7 @@ def saved_result(tmp_path):
     models = log / 'femodel&results'
     models.mkdir()
     for iteration in (1, 2):
-        (models / f'femodel_{iteration}.npz').touch()
+        (models / f'femodel_{iteration}.tfea').touch()
     return str(tmp_path.resolve())
 
 

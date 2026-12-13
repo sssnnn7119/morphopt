@@ -112,7 +112,7 @@ def capture_reference(window, root, show, select, save):
         shot(node, "ui-reference/loads/" + filename)
     problem.set_jacobian_components(["ConcentratedForce", "ConcentratedMoment"])
     term = objective_term_config(CONSTANT.UI.OBJECTIVE.TYPE_CUSTOM_LOSS)
-    term["body"] = "self.set_step('load_case_1')\nreturn self.fe_results['load_case_1'].GC.square().sum()"
+    term["body"] = "self.set_step('load_case_1')\nreturn self.fe_results['load_case_1'].gc.square().sum()"
     problem.objective.objective_terms = [term]
     wb.set_problem(problem)
     shot(problem.objective, "ui-reference/objectives/custom-loss")

@@ -60,18 +60,18 @@ def test_case_embeds_assets_and_roundtrips(tmp_path: Path) -> None:
 
 def test_mixed_boundaries_mesh_and_preserve_sets(boundary: BoundaryPart, tmp_path: Path) -> None:
     mesh = boundary.build_part(str(tmp_path))
-    assert len(mesh.nodes) > 0
-    assert len(mesh.elems["C3D4"]._elems) > 0
+    assert len(mesh.parameters.nodes) > 0
+    assert len(mesh.elements["C3D4"].elems) > 0
     for name in ("surface_0_All", "surface_1_All"):
         assert mesh.surfaces[name]
-        assert len(mesh.set_nodes[name])
+        assert len(mesh.node_sets[name])
     for name in boundary.surface_interface(0).face_names:
         assert name in mesh.surfaces
-        assert f"{name}_nodes" in mesh.set_nodes
-        assert len(mesh.set_nodes[f"{name}_nodes"])
+        assert f"{name}_nodes" in mesh.node_sets
+        assert len(mesh.node_sets[f"{name}_nodes"])
     assert not any(name.startswith("gmsh_surface_") for name in mesh.surfaces.keys())
-    assert "surface_0_Bottom" not in mesh.set_nodes
-    assert "surface_0_Head" not in mesh.set_nodes
+    assert "surface_0_Bottom" not in mesh.node_sets
+    assert "surface_0_Head" not in mesh.node_sets
 
 
 def test_fixed_boundary_sampling_and_shape_derivative(boundary: BoundaryPart) -> None:

@@ -19,14 +19,15 @@ def test_joint_case_switch(kind, direction, translation_energy):
     params.add_interface(interface, "connector")
     params.add_step("default")
     params.add_step("working", {"connector": [100, 1, 0, 0, *direction]})
-    fe = params.create_fea(torchfea.Assembly())
-    fe.assembly.initialize()
-    joint = fe.assembly.get_load("connector")
-    assert type(joint).__name__ == kind
-    params.process_fea(fe, "working")
-    assert joint._parameters.tolist() == [100, 1, 0, 0, *direction]
-    displacement = [torch.zeros_like(q) for q in fe.assembly._RGC]
-    displacement[fe.assembly.get_reference_point("tip")._RGC_index][0] = 0.2
-    assert -joint.get_potential_energy(displacement).item() == pytest.approx(translation_energy)
-    params.process_fea(fe, "default")
-    assert joint._parameters.tolist() == list(interface.default_values)
+    fe = params.create_fea(torchfea.assembly.AssemblyDefinition())
+    runtime = fe.initialize().get_runtime()
+    joint = runtime.get_load("connector")
+    assert type(joint).__name__ == kind + "Runtime"
+    runtime.apply(None, params.work_condition("working"))
+    assert joint.get_parameter_values().tolist() == [100, 1, 0, 0, *direction]
+    gc = runtime.get_initial_gc()
+    start, _ = runtime.get_rgc_slice("tip")
+    gc[start] = 0.2
+    assert runtime.total_potential_energy(gc).item() == pytest.approx(translation_energy)
+    runtime.apply(None, params.work_condition("default"))
+    assert joint.get_parameter_values().tolist() == list(interface.default_values)

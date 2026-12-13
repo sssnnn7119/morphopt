@@ -3,6 +3,7 @@ os.environ["MPLBACKEND"] = "Agg"
 import math
 import morphopt
 import torchfea
+import torchfea_cad
 from typing import Any
 
 
@@ -12,10 +13,7 @@ import torch
 design_length = 16.0
 
 def tip_motion(objective, step):
-    objective.set_step(step)
-    assembly = objective.fe.assembly
-    state = assembly._GC2RGC(objective.fe_results[step].GC.to(assembly.device))
-    return state[assembly.get_reference_point("RP_tip")._RGC_index].reshape(-1)
+    return objective.motion(step, "RP_tip")
 
 
 class ThisController(morphopt.Controller):
@@ -35,18 +33,13 @@ class ThisController(morphopt.Controller):
 
         def _objective_values(self) -> list[Any]:
             def objective_term_0() -> Any:
-                self.set_step('compression')
-                assembly = self.fe.assembly
-                state = assembly._GC2RGC(
-                    self.fe_results['compression'].GC.to(assembly.device)
-                )
-                reference_point = assembly.get_reference_point('tip')
-                return state[reference_point._RGC_index].reshape(-1)[2]
+                return self.motion('compression', 'tip')[
+            2]
             return [(1.0) * objective_term_0()]
 
         def get_metrics(self) -> Any:
             def metric_term_0() -> Any:
-                return [self.fe_results["compression"].GC[-4].detach().cpu().item()]
+                return [self.fe_results["compression"].gc[-4].detach().cpu().item()]
             metrics = {}
             for name, value in [
                 ('', metric_term_0()),

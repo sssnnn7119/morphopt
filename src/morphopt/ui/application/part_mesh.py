@@ -10,7 +10,7 @@ from ..model.problem import PartNode, ProblemDefinition
 from .definitions import ProblemLibrary
 
 
-def build_part_mesh(node: PartNode, problem: ProblemDefinition) -> torchfea.Part:
+def build_part_mesh(node: PartNode, problem: ProblemDefinition) -> torchfea.part.PartDefinition:
     """Mesh one Part on demand, including its custom classes and embedded assets.
 
     Other incomplete Parts, loads and material assignments do not participate in a geometry
@@ -22,8 +22,7 @@ def build_part_mesh(node: PartNode, problem: ProblemDefinition) -> torchfea.Part
             services.
 
     Returns:
-        torchfea.Part: Mesh one Part on demand, including its custom classes and embedded
-            assets.
+        torchfea.part.PartDefinition: Editable mesh definition produced by the selected interface.
     """
     definition = ProblemLibrary.create_blank()
     definition.helper_code = problem.helper_code

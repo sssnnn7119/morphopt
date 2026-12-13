@@ -34,16 +34,9 @@ def evaluate_workspace(
             column[axes, 0] = jacobian[:, index]
             derivatives[load] = column
         results[name] = SimpleNamespace(GC=state, jacobian=derivatives)
-    assembly = SimpleNamespace(
-        device="cpu",
-        _GC_list_indexStart=[0],
-        _GC2RGC=lambda coordinates: [coordinates],
-        get_reference_point=lambda name: SimpleNamespace(_RGC_index=0),
-    )
     objective = SimpleNamespace(
-        fe=SimpleNamespace(assembly=assembly),
-        fe_results=results,
-        set_step=lambda name: None,
+        motion=lambda step, name: results[step].GC,
+        jacobian=lambda step, name, load: results[step].jacobian[load],
     )
     body = workspace_integral_body(
         reference_point_name="RP", axes=axes,

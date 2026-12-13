@@ -36,12 +36,14 @@ class DefinitionValues:
             import numpy as np
             import torch
             import torchfea
+            import torchfea_cad
 
             import morphopt
 
             namespace = {
                 "morphopt": morphopt,
                 "torchfea": torchfea,
+                "torchfea_cad": torchfea_cad,
                 "np": np,
                 "torch": torch,
             }

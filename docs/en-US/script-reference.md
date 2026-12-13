@@ -40,7 +40,7 @@ The script and UI use the same computational kernel. The correspondence between 
     - [7.2 Extract reference point responses by name](#section-按名称提取参考点响应)
     - [7.3 Load Jacobian](#section-载荷雅可比)
 - [8 Solver: Solving of load cases and computational resources](#section-solver-定义)
-    - [8.1 CPU and Single-Process Configuration](#section-cpu-与单进程配置)
+    - [8.1 CPU and Single-Process Configuration](#section-cpu-与单线程配置)
     - [8.2 Multi-loading Case Scheduling and GPU](#section-多工况调度与-gpu)
     - [8.3 Initial Solution and Geometric Changes](#section-初始解与几何变化)
 - [9 Updaters: Design variable updates](#section-updater-定义)
@@ -398,21 +398,22 @@ Material reference: `part_name`, load reference: `instance_name`. The registrati
 
 ```python
 import torchfea
+import torchfea_cad
 
 class Housing(morphopt.CADPart):
     def define_operations(self):
-        self.add_operation(torchfea.cad.Box("body", dx=40, dy=16, dz=8))
-        self.add_operation(torchfea.cad.Cylinder(
+        self.add_operation(torchfea_cad.Box("body", dx=40, dy=16, dz=8))
+        self.add_operation(torchfea_cad.Cylinder(
             "bore", x=20, y=8, z=-1, dz=10, radius=3,
         ))
-        self.add_operation(torchfea.cad.Cut(
+        self.add_operation(torchfea_cad.Cut(
             "housing", object_id="body", tool_id="bore",
         ))
 ```
 
 `self.add_interface(self.Housing(mesh_size=2.0, mesh_order=1), name="housing")` Register the nested `Housing` class to the geometric collection. CAD operations are performed in chronological order, with each operation using a valid ID; subsequent operations only reference objects that are still valid.
 
-| Category | `torchfea.cad` Operation Category |
+| Category | `torchfea_cad` Operation Category |
 |---|---|
 | Primitive | `Box`、`Wedge`、`Cylinder`、`Sphere`、`Cone`、`Torus` |
 | File import | `StepImport` |
@@ -428,10 +429,10 @@ For the reference of each operation parameter and its sequence, please refer to 
 ```python
 housing = Housing(part_name="housing")
 housing.initialize()
-torchfea.cad.export_step(housing.operations, "housing.stp")
+torchfea_cad.export_step(housing.operations, "housing.stp")
 ```
 
-The direct call of `torchfea.cad.export_step()` is allowed without the need for pre-generation of a finite element mesh. The results include the final solid from the current CAD history and the geometric transformations in the history. The coordinates are located in the local coordinate system of the component. The pose of the instance belongs to the assembly declaration. The extension can be `.stp` or `.step`. The script call is written directly to the target path. For directory selection, file naming, and overwrite confirmation in the UI, please refer to [STEP Export Process](ui-reference.md#cad-step-export).
+The direct call of `torchfea_cad.export_step()` is allowed without the need for pre-generation of a finite element mesh. The results include the final solid from the current CAD history and the geometric transformations in the history. The coordinates are located in the local coordinate system of the component. The pose of the instance belongs to the assembly declaration. The extension can be `.stp` or `.step`. The script call is written directly to the target path. For directory selection, file naming, and overwrite confirmation in the UI, please refer to [STEP Export Process](ui-reference.md#cad-step-export).
 
 <a id="cad-to-boundary"></a>
 
@@ -442,11 +443,11 @@ The direct call of `torchfea.cad.export_step()` is allowed without the need for 
 ```python
 class CavityPart(morphopt.CADPart):
     def define_operations(self):
-        self.add_operation(torchfea.cad.Box("outer", dx=20, dy=20, dz=20))
-        self.add_operation(torchfea.cad.Sphere(
+        self.add_operation(torchfea_cad.Box("outer", dx=20, dy=20, dz=20))
+        self.add_operation(torchfea_cad.Sphere(
             "cavity", x=10, y=10, z=10, radius=4,
         ))
-        self.add_operation(torchfea.cad.Cut(
+        self.add_operation(torchfea_cad.Cut(
             "body", object_id="outer", tool_id="cavity",
         ))
 
@@ -509,7 +510,7 @@ The component in the source file for `inp_part_name` is selected in `INPPart`. `
 
 The default block name for `BoxPart` is `C3D8`. Select this block through `elementname="C3D8"`. For second-order meshes, C3D20 elements are used, and the block name remains `C3D8`.
 
-Custom fixed geometry inheritance `morphopt.FixedPart` is rewritten to `build_part(path_result=None, pools=None)` and returns `torchfea.Part`; the base class is responsible for reusing the mesh and directly accessing the collections within it through properties. There is a general geometry inheritance `morphopt.BasePart` that requires mesh construction on a round-robin basis. `define_instance()` manages the assembly declaration. `is_variable=True` is set as the geometry or mesh changes with optimization; the material optimization on the fixed mesh does not require setting this flag to True.
+Custom fixed geometry inheritance `morphopt.FixedPart` is rewritten to `build_part(path_result=None, pools=None)` and returns `torchfea.part.PartDefinition`; the base class is responsible for reusing the mesh and directly accessing the collections within it through properties. There is a general geometry inheritance `morphopt.BasePart` that requires mesh construction on a round-robin basis. `define_instance()` manages the assembly declaration. `is_variable=True` is set as the geometry or mesh changes with optimization; the material optimization on the fixed mesh does not require setting this flag to True.
 
 <a id="section-feaparams-定义要点"></a>
 
@@ -725,11 +726,7 @@ The objective function does not use `.item()`, NumPy conversion, or `.detach()` 
 ```python
 class ObjectiveFunction(morphopt.ObjectiveFunction):
     def reference_point_motion(self, step_name="load_case_1"):
-        morphopt.controller.params.feamodel.process_fea(self.fe, step_name=step_name)
-        assembly = self.fe.assembly
-        coordinates = self.fe_results[step_name].GC.to(assembly.device)
-        reference_point = assembly.get_reference_point("RP_1")
-        return assembly._GC2RGC(coordinates)[reference_point._RGC_index].reshape(-1)
+        return self.motion(step_name, "RP_1")
 
     def objective_function(self):
         return -self.reference_point_motion()[4]
@@ -738,7 +735,7 @@ class ObjectiveFunction(morphopt.ObjectiveFunction):
         return {"tip_ry": self.reference_point_motion()[4]}
 ```
 
-`fe_results[i]` corresponds to the load case `i`. `GC` is the global generalized coordinate vector. It is not advisable to assume the position of a RP using the fixed offset at the end of the vector. This assumption may become invalid after adding new nodes, RPs, or constraints. The above extraction method is consistent with the UI template. When using the current TorchFEA backend, use `_GC2RGC` and `_RGC_index`. These members starting with an underscore are part of the backend internal interface. When upgrading the backend version, they should be checked together with the data templates of the same version.
+`self.fe_results[step_name].gc` holds generalized coordinates. Use `self.motion` with a reference-point name for six motion components or an instance name for nodal displacements.
 
 `get_metrics()` returns a list of indicators or a dictionary with "name → scalar value", without generating an optimization drive. `Controller.record_history()` converts the list `[a, b]` into `{"0": a, "1": b}`, with the dictionary retaining the specified names. The values can be Python scalars or single-element Torch tensors.
 
@@ -770,7 +767,7 @@ class ObjectiveFunction(morphopt.ObjectiveFunction):
         self.jacobian_needed = ["force_1", "moment_1"]
 ```
 
-This section extends the construction method of the aforementioned target class. Two loads must be registered in `FEAParams`. The results are accessed through `self.fe_results[step_name].jacobian[load_name]`, with rows corresponding to the global generalized coordinates and columns corresponding to the parameter components of the selected loads. When extracting the 6×6 force/moment response matrix of a particular RP, rows should be selected according to the coordinate range of that RP, and the forces and moments should be concatenated according to the declared load conditions. It is not advisable to directly consider any global matrix as the end response.
+Register both loads in `FEAParams`. The rows of `self.jacobian(step_name, "RP_1", load_name)` correspond to six reference-point components and the columns to load parameters. Concatenate the force and moment responses along the column axis to form a 6×6 matrix.
 
 Examples of data extraction for node displacements, energy, stress and strain, and Jacobian can be viewed and generated by [UI Finite Element Data Template](ui-reference.md#section-十二个有限元数据代码模板). When switching between load cases, quantities related to the current load, contact, or material conditions should be updated according to the new load case.
 
@@ -778,7 +775,7 @@ Examples of data extraction for node displacements, energy, stress and strain, a
 
 ## 8 Solver: Solving of load cases and computational resources
 
-<a id="section-cpu-与单进程配置"></a>
+<a id="section-cpu-与单线程配置"></a>
 
 ### 8.1 CPU and Single-Process Configuration
 
@@ -788,7 +785,7 @@ class Solver(morphopt.Solver):
         super().__init__(params=params, num_process=1, process_devices=["cpu"])
 ```
 
-`process_devices` Specify the devices in the order of the processes, with each process corresponding to a device name. The optimization side `device` is set separately from the devices used in the finite element solution process. The CUDA configuration should be checked in both places.
+`num_process` sets the number of native TorchFEA worker threads. Each `process_devices` entry selects a worker device. Set the optimization `device` separately.
 
 <a id="section-多工况调度与-gpu"></a>
 
@@ -805,13 +802,13 @@ class Solver(morphopt.Solver):
         )
 ```
 
-This example requires three defined load cases, two solving processes, and two available GPUs. The first process uses `cuda:0`, and the second process uses `cuda:1`. Each group in `task_step_list` represents a task, and the load cases within each group are solved in sequence. The process pool schedules the tasks to the available working processes, and the number of groups does not need to match the number of processes. All the load cases to be solved should be included in the configuration, and the number of concurrent GPUs should match the model's memory usage.
+Two workers use `cuda:0` and `cuda:1`. TorchFEA schedules groups independently and solves the cases within each group in order. Choose the worker count according to the memory required per case.
 
-The arrangement of each group in the `task_step_list` list corresponds to the execution order of the respective load cases. The UI displays the process groups as rows, allowing for adjustments of the order within each group, as well as moving load cases or splitting them into independent groups. When `task_step_list` is not configured, the framework creates a task for each load case. When some load cases are already grouped, the remaining cases are created individually in the registered order. The names of the load cases must be valid and unique. A single process can still complete multiple tasks in sequence.
+The arrangement of each group in the `task_step_list` list corresponds to the execution order of the respective load cases. The UI displays the task groups as rows, allowing for adjustments of the order within each group, as well as moving load cases or splitting them into independent groups. When `task_step_list` is not configured, the framework creates a task for each load case. When some load cases are already grouped, the remaining cases are created individually in the registered order. The names of the load cases must be valid and unique. A single worker can still complete multiple tasks in sequence.
 
-The load cases are represented as string names, and their order is determined by the registration order of `add_step()`. The results can be accessed through `self.fe_results["load_case_1"]`. The archiving is performed using `result_<case_name>_iter_<iteration>.npz`, and the registration order is saved using `load_cases.json`.
+The load cases are represented as string names, and their order is determined by the registration order of `add_step()`. The results can be accessed through `self.fe_results["load_case_1"]`. The archiving is performed using `result_<case_name>_iter_<iteration>.tres`, and the registration order is saved using `load_cases.json`.
 
-The workspace objective explicitly calculates the displacement and load Jacobian for each boundary Gaussian point under the load case in the task script, and sums them weighted by each item. The `samples` table records the load case name, Gaussian weight, boundary direction symbol, and tangential input number. Each iteration sets the current load case, extracts the response component of the reference point, and reads the corresponding parameter columns from `result.jacobian[load_name]`; the Jacobians of multiple load parameters in the same independent input are added together.
+The workspace objective explicitly calculates the displacement and load Jacobian for each boundary Gaussian point under the load case in the task script, and sums them weighted by each item. The `samples` table records the load case name, Gaussian weight, boundary direction symbol, and tangential input number. Each iteration sets the current load case, extracts the response component of the reference point, and reads the corresponding parameter columns from `self.jacobian(step_name, "RP_1", load_name)`; the Jacobians of multiple load parameters in the same independent input are added together.
 
 The single-point integral term in the two-dimensional working space is `motion[0] * tangent[1] - motion[1] * tangent[0]`, where `tangent` represents the displacement Jacobian corresponding to the current boundary tangential input. The values are accumulated according to `integral += weight * orientation * integrand`, and the area is `abs(integral) / 2`. This expression corresponds to the counterclockwise boundary orientation of the driving parameter domain; the absolute values are calculated after accumulating all Gaussian points. In the three-dimensional case, the integral term is expanded into a scalar triple product of displacement and two columns of tangential Jacobians, with a volume of `abs(integral) / 3`; the pure rotational working space retains the metric coefficients of `abs(integral) / 24`. The target value is multiplied by a negative sign, a target weight, and a normalization scale on the integral result. The two-dimensional working space is grouped according to the lower and upper bounds of the first input, the lower and upper bounds of the second input, and the boundary coefficients corresponding to the positive tangential Jacobian are `−、＋、＋、−`; when there are two Gaussian points on each side, the arrangement is `--++++--`. This coefficient defines the closed boundary orientation of the load domain, and the positive and negative directions in the response coordinates are determined by the Jacobian itself. The quick start working space indicators use the same explicit summation, returning unnormalized positive values.
 
@@ -822,7 +819,7 @@ The single-point integral term in the two-dimensional working space is `motion[0
 
 When `U_guess` is not explicitly input, the solver will only attempt to read the most recent saved result as an initial value if all parts are `is_variable=False`. In the first round or for corresponding working conditions without saved results, the initial value is `None`. For SIMP material optimization with a fixed mesh, the initial value can be reused; for boundary shape design with a variable mesh, the corresponding markings should be maintained.
 
-`U_guess` is arranged in the order of global working conditions, and then extracted by task groups. For example, task `[2, 0]` receives `[U_guess[2], U_guess[0]]`. When the initial value of a certain working condition in a task is `None`, the results of the previous working condition of the same task are used. The first working condition uses the initial coordinates of the model. Therefore, the task grouping also affects the continuity of the initial solution.
+`U_guess` maps load-case names to initial coordinates. Only the first case in each group takes an explicit or archived guess, defaulting to zero. Subsequent cases inherit the preceding solution.
 
 <a id="section-updater-定义"></a>
 
@@ -1159,11 +1156,7 @@ The Python task is implemented through inheritance and instantiation. `Objective
 ```python
 class RotationObjective(morphopt.ObjectiveFunction):
     def objective_function(self):
-        assembly = self.fe.assembly
-        reference_point = assembly.get_reference_point("RP_1")
-        coordinates = self.fe_results["load_case_1"].GC.to(assembly.device)
-        motion = assembly._GC2RGC(coordinates)[reference_point._RGC_index]
-        return -motion.reshape(-1)[4]
+        return -self.motion("load_case_1", "RP_1")[4]
 
 class ThisController(morphopt.Controller):
     class ObjectiveFunction(RotationObjective):
@@ -1207,8 +1200,8 @@ Both `restart_per_iteration` and `max_step_iter` do not represent the upper limi
 | `log/geometry/`、`log/materials/` | Geometry and Material Design Status |
 | `log/geometryupdater/`、`log/materialupdater/` | Updater Status Organized by Target Interface |
 | `log/views/iteration_000001.vtm` | Visualization snapshot for iteration 1. The adjacent directory with the same stem contains the mesh datasets. |
-| `log/femodel&results/femodel_<iteration>.npz` | The model used in this solution |
-| `log/femodel&results/result_<case>_iter_<iteration>.npz` | Native finite-element solution for this load case and iteration. |
+| `log/femodel&results/femodel_<iteration>.tfea` | The model used in this solution |
+| `log/femodel&results/result_<case>_iter_<iteration>.tres` | Native finite-element solution for this load case and iteration. |
 | `log/morphopt.log`、`log/torchfea.log` | Optimization and Finite Element Log |
 | `cache/` | Working files such as the intermediate grid. |
 | `scripts/MAIN_SCRIPT_FOR_RESTART.py` | Task script snapshot |

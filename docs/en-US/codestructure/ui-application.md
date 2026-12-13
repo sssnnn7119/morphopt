@@ -159,7 +159,7 @@ Creating a custom class does not automatically replace all objects of the same t
 
 ## 8 CAD conversion and STEP export
 
-`application/cad.py` converts CAD nodes into native `torchfea.cad` format for preview and export reuse. `export_cad_step(node, path, problem)` parses the ordered operations using the current expression context, and then calls `torchfea.cad.export_step()`. STEP export does not construct FE meshes, and does not change the problem tree or edit history. The save dialog box, file extension filtering, and overwrite confirmation are handled by `widgets/file_dialogs.py`.
+`application/cad.py` converts CAD nodes into native `torchfea_cad` format for preview and export reuse. `export_cad_step(node, path, problem)` parses the ordered operations using the current expression context, and then calls `torchfea_cad.export_step()`. STEP export does not construct FE meshes, and does not change the problem tree or edit history. The save dialog box, file extension filtering, and overwrite confirmation are handled by `widgets/file_dialogs.py`.
 
 `convert_cad_to_boundary(node: CADPartNode, problem: ProblemDefinition, asset_directory: str | Path) -> BoundaryPartNode` generates task source code and assets through the same `ProblemLibrary.export_python()`. It loads the geometric definitions of custom classes that are enabled. It only initializes the target CADPart, and then calls the `to_boundary_part()` of the kernel. Each enclosed shell is converted into STEP format and surface mapping. The service embeds them into `BREPSurfaceNode`, and returns the BoundaryPart that needs to be submitted. The service does not modify the original problem.
 

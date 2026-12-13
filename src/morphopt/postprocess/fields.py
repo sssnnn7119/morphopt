@@ -139,8 +139,12 @@ class FiniteElementResults:
         Args:
             controller (Any): Controller providing the current model and execution state.
             result (Any): Finite-element solution or completed operation result.
+
+        Returns:
+            None.
         """
         self.controller, self.result = controller, result
+        self.runtime = controller.assembly.get_runtime(controller.solver.options.worker_devices[0])
         self._contour_groups: dict[str, dict[str, np.ndarray]] = {}
 
     def available_fields(self, location: ResultLocation | str) -> tuple[str, ...]:
@@ -235,68 +239,79 @@ class FiniteElementResults:
                 reference-point degrees of freedom.
         """
         with evaluation_defaults(self.result):
-            return self.controller.GC2RGC(self.result.GC)
+            return self.runtime.gc_to_rgc(self.result.gc.to(self.runtime.device))
 
     def instances(self) -> Iterator[tuple[str, Any, torch.Tensor]]:
-        """Iterate enabled assembly instances and their solved nodal translations.
+        """Iterate instance translations in assembly coordinates.
 
-        Yields:
-            tuple: (instance_name, instance, displacement), where displacement has shape (num_nodes, 3) in assembly axes.
+        Returns:
+            Iterator[tuple[str, Any, torch.Tensor]]: Instance name, runtime and nodal
+                translations of shape (N, 3).
         """
-        for name, instance in self.controller.assembly._instances.items():
-            if instance.enabled is False:
-                continue
-            displacement = self.coordinates[instance._RGC_index].reshape(-1, 3)
-            yield name, instance, displacement
+        for name in self.controller.definition.instances:
+            start, end = self.runtime.get_rgc_slice(name)
+            yield name, self.runtime.get_instance(name), self.coordinates[start:end].reshape(-1, 3)
 
     def reference_points(self) -> Iterator[tuple[int, str, Any, np.ndarray]]:
-        """Iterate enabled reference points and their solved generalized displacements.
+        """Iterate reference-point displacements and rotations.
 
-        Yields:
-            tuple: (one_based_index, name, point, values), with translation followed by rotational degrees of freedom.
+        Returns:
+            Iterator[tuple[int, str, Any, np.ndarray]]: One-based index, name, runtime and
+                six motion components.
         """
-        for index, (name, point) in enumerate(self.controller.assembly._reference_points.items(), start=1):
-            if point.enabled is False:
-                continue
-            values = _as_array(self.coordinates[point._RGC_index]).reshape(-1)
-            yield index, name, point, values
+        for index, name in enumerate(sorted(self.controller.definition.reference_points), start=1):
+            start, end = self.runtime.get_rgc_slice(name)
+            yield index, name, self.runtime.get_reference_point(name), _as_array(self.coordinates[start:end])
 
     def element_blocks(self) -> Iterator[tuple[str, Any, str, Any, torch.Tensor]]:
-        """Iterate nonempty element blocks with instance-local nodal displacements.
+        """Iterate solid element blocks with local nodal translations.
 
-        Yields:
-            tuple: (instance_name, instance, block_name, element, local_displacement).
+        Returns:
+            Iterator[tuple[str, Any, str, Any, torch.Tensor]]: Instance name and runtime,
+                block name and runtime, and local displacement.
         """
         for name, instance, displacement in self.instances():
-            rotation = instance.rotation_matrix
-            local = (
-                displacement if rotation is None
-                else displacement @ rotation.to(displacement)
-            )
-            for block_name, element in instance.part.elems.items():
-                if len(element._elems):
-                    yield name, instance, block_name, element, local
+            local = displacement @ instance.get_rotation_matrix()
+            part = self.controller.definition.instances[name].part_name
+            for block in self.controller.definition.parts[part].elements:
+                element = self.runtime.get_part(part).get_element(block)
+                if element.get_num_elements():
+                    yield name, instance, block, element, local
+
+    def connectivity(self, name: str, block: str):
+        """Read the connectivity after native quadratic promotion.
+
+        Args:
+            name (str): Instance name.
+            block (str): Element block in the referenced part.
+
+        Returns:
+            torch.Tensor: Zero-based node indices in local element order.
+        """
+        part = self.controller.definition.instances[name].part_name
+        return self.controller.assembly.get_part(part).get_element(block).definition.elems
 
     @cached_property
     def gauss_positions(self) -> dict[tuple[str, str], np.ndarray]:
-        """Cache reference integration-point positions for supported element blocks.
+        """Transform integration points from part coordinates to assembly coordinates.
 
         Returns:
-            dict[tuple[str, str], np.ndarray]: Positions keyed by (instance_name,
-                element_block_name).
+            dict[tuple[str, str], np.ndarray]: Coordinates by instance and block with shape
+                (elements, points, 3).
         """
         positions = {}
         for name, instance, block, element, _ in self.element_blocks():
-            getter = getattr(element, 'get_gaussian_points', None)
-            if not callable(getter):
+            getter = getattr(element, "get_gaussian_points", None)
+            if getter is None:
                 continue
             try:
-                with evaluation_defaults(self.result):
-                    points = getter(instance.nodes)
+                points = getter()
             except NotImplementedError:
                 continue
-            if points is not None and _as_array(points).size:
-                positions[name, block] = _as_array(points)
+            if points is None or not points.numel():
+                continue
+            points = points @ instance.get_rotation_matrix().T
+            positions[name, block] = _as_array(points + instance.get_translation())
         return positions
 
     def gauss_blocks(
@@ -312,8 +327,8 @@ class FiniteElementResults:
         """
         required = {
             'gauss_coordinates': (),
-            'energy': ('get_potential_energy_density', 'gaussian_weight'),
-            'stress': ('get_deformation_gradient', 'components_Solid'),
+            'energy': ('get_strain_energy_density', 'get_weights'),
+            'stress': ('get_deformation_gradient', 'get_first_piola_stress'),
             'strain': ('get_deformation_gradient',),
         }[kind]
         for item in self.element_blocks():
@@ -324,14 +339,14 @@ class FiniteElementResults:
                 yield item
 
     def gauss_values(self, kind: str) -> Iterator[tuple[str, str, Any, np.ndarray]]:
-        """Yield block arrays (Gauss point, element, component) for export and display.
+        """Yield block arrays (element, Gauss point, component) for export and display.
 
         Args:
             kind (str): Registered category or provider identifier used to dispatch the operation.
 
         Returns:
-            Iterator[tuple[str, str, Any, np.ndarray]]: Yield block arrays (Gauss point, element,
-                component) for export and display.
+            Iterator[tuple[str, str, Any, np.ndarray]]: Instance name, block name, element runtime
+                and field array for each block.
         """
         for name, instance, block, element, local in self.gauss_blocks(kind):
             with evaluation_defaults(self.result):
@@ -339,8 +354,8 @@ class FiniteElementResults:
                 if kind == 'gauss_coordinates':
                     values = positions
                 elif kind == 'energy':
-                    energy = element.get_potential_energy_density(local)
-                    volume = element.gaussian_weight
+                    energy = element.get_strain_energy_density(local)
+                    volume = element.get_weights()
                     if volume.ndim == 1:
                         volume = volume[:, None].expand_as(energy)
                     values = torch.stack((energy, volume, energy * volume), dim=-1)
@@ -353,16 +368,11 @@ class FiniteElementResults:
                         jacobian = gradient.det()
                         if torch.any(jacobian <= 0):
                             raise ValueError('Cannot export Cauchy stress for an inverted element.')
-                        # torchfea returns the transpose of first Piola stress.
-                        piola_transpose, _ = element.components_Solid(local)
-                        tensor = (
-                            piola_transpose.transpose(-1, -2)
-                            @ gradient.transpose(-1, -2)
-                        ) / jacobian[..., None, None]
+                        piola = element.get_first_piola_stress(local)
+                        tensor = (piola @ gradient.transpose(-1, -2)) / jacobian[..., None, None]
                         tensor = (tensor + tensor.transpose(-1, -2)) * 0.5
-                    if instance.rotation_matrix is not None:
-                        rotation = instance.rotation_matrix.to(tensor)
-                        tensor = rotation @ tensor @ rotation.T
+                    rotation = instance.get_rotation_matrix()
+                    tensor = rotation @ tensor @ rotation.T
                     values = torch.stack(tuple(tensor[..., a, b] for a, b in _GAUSS_COMPONENTS), dim=-1)
                     if kind == 'stress':
                         identity = torch.eye(3, dtype=tensor.dtype, device=tensor.device)
@@ -394,24 +404,24 @@ class FiniteElementResults:
         columns = len(_GAUSS_COLUMNS[source])
         sums: dict[str, np.ndarray] = {}
         counts: dict[str, np.ndarray] = {}
-        for name, _block, element, values in self.gauss_values(source):
+        for name, block, element, values in self.gauss_values(source):
             if name not in sums:
-                nodes = len(self.controller.assembly._instances[name].nodes)
+                nodes = len(self.runtime.get_instance(name).nodes)
                 sums[name] = np.zeros((nodes, columns))
                 counts[name] = np.zeros((nodes, 1))
-            weights = _as_array(element.gaussian_weight)
+            weights = _as_array(element.get_weights())
             if weights.ndim == 1:
                 weights = weights[:, None]
             weights = np.broadcast_to(weights, values.shape[:2])
-            volumes = weights.sum(axis=0)
-            means = np.full(values.shape[1:], np.nan)
+            volumes = weights.sum(axis=1)
+            means = np.full((values.shape[0], values.shape[2]), np.nan)
             np.divide(
-                (values * weights[..., None]).sum(axis=0),
+                (values * weights[..., None]).sum(axis=1),
                 volumes[:, None],
                 out=means,
                 where=volumes[:, None] > 0,
             )
-            nodes = _as_array(element._elems).astype(np.intp)
+            nodes = _as_array(self.connectivity(name, block)).astype(np.intp)
             valid = np.isfinite(means).all(axis=1)
             np.add.at(
                 sums[name], nodes[valid].ravel(),
@@ -446,11 +456,11 @@ class FiniteElementResults:
         else:
             for name, _, block, element, _ in self.element_blocks():
                 points = self.gauss_positions.get((name, block))
-                for element_id in _as_array(element._elems_index).reshape(-1):
+                for element_id in range(element.get_num_elements()):
                     if points is None:
                         yield name, block, int(element_id) + 1, None
                     else:
-                        for point in range(points.shape[0]):
+                        for point in range(points.shape[1]):
                             yield name, block, int(element_id) + 1, point + 1
 
     def _nodal_table(self, kind: str) -> ResultTable:
@@ -490,11 +500,16 @@ class FiniteElementResults:
                 point when supported.
         """
         def rows() -> Iterator[tuple]:
+            """Repeat each element centroid for its integration points.
+
+            Returns:
+                Iterator[tuple]: Instance, block, element and point identifiers followed by CX, CY and CZ.
+            """
             for name, instance, block, element, _ in self.element_blocks():
-                centers = _as_array(instance.nodes[element._elems].mean(dim=1))
+                centers = _as_array(instance.nodes[self.connectivity(name, block)].mean(dim=1))
                 points = self.gauss_positions.get((name, block))
-                for index, element_id in enumerate(_as_array(element._elems_index).reshape(-1)):
-                    for point in range(points.shape[0]) if points is not None else (None,):
+                for index, element_id in enumerate(range(element.get_num_elements())):
+                    for point in range(points.shape[1]) if points is not None else (None,):
                         yield (
                             name, block, int(element_id) + 1,
                             point + 1 if point is not None else None,
@@ -520,8 +535,13 @@ class FiniteElementResults:
         }[kind]
 
         def rows() -> Iterator[tuple]:
+            """Stream the selected field for each reference point.
+
+            Returns:
+                Iterator[tuple]: Point index, name and the requested coordinates or motion components.
+            """
             for index, name, point, values in self.reference_points():
-                position = _as_array(point.node).reshape(-1)
+                position = _as_array(point.get_node()).reshape(-1)
                 if kind == 'coordinates':
                     data = position
                 elif kind == 'deformed_coordinates':
@@ -543,12 +563,17 @@ class FiniteElementResults:
                 requested physical components.
         """
         def rows() -> Iterator[tuple]:
+            """Stream field components in element and integration-point order.
+
+            Returns:
+                Iterator[tuple]: Instance, block, one-based element and point IDs, and field components.
+            """
             for name, block, element, values in self.gauss_values(kind):
-                element_ids = _as_array(element._elems_index).reshape(-1)
+                element_ids = range(element.get_num_elements())
                 for element_index, element_id in enumerate(element_ids):
-                    for point in range(values.shape[0]):
+                    for point in range(values.shape[1]):
                         yield (name, block, int(element_id) + 1, point + 1,
-                               *values[point, element_index])
+                               *values[element_index, point])
 
         return ResultTable('gauss_' + kind, (*_ELEMENT_KEYS, *_GAUSS_COLUMNS[kind]), rows())
 
