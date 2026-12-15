@@ -1505,5 +1505,10 @@
   "ui.scene_layers.edges": "显示网格边线",
   "ui.history_export.current_view": "导出当前视图中的可见对象，沿用图层设置。",
   "ui.scene_layers.preset": "视图预设",
-  "ui.scene_layers.custom": "自定义"
+  "ui.scene_layers.custom": "自定义",
+  "ui.scene_layers.density_threshold": "隐藏阈值（相对密度）",
+  "ui.scene_layers.density_threshold_hint": "范围为 0–1，仅影响显示。低于阈值的区域隐藏；单元中至少一个节点达到阈值时保留该单元。",
+  "ui.scene_layers.density_scalars": "显示密度云图",
+  "ui.scene_layers.colormap": "色图",
+  "ui.scene_layers.scalar_bar": "显示色标"
 }

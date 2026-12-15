@@ -142,13 +142,14 @@ def add_design_component(
                 mesh = component.mesh(layer['mesh_key'])
                 if "density_max" in mesh.field_data and "density" in mesh.point_data:
                     from ..simp.simpmaterial import plot_density
-                    existing = set(plotter.actors)
-                    plot_density(plotter, mesh, float(mesh.field_data["density_max"][0]))
-                    for key in set(plotter.actors) - existing:
-                        actor = plotter.actors[key]
-                        if isinstance(actor, Actor):
-                            actor.prop.opacity = layer['opacity']
-                            actor.prop.lighting = layer['lighting']
+                    plot_density(
+                        plotter, mesh, float(mesh.field_data["density_max"][0]), name=name,
+                        threshold=layer['density_threshold'], colormap=layer['colormap'],
+                        show_scalar_bar=layer['scalar_bar'],
+                        color=None if layer['scalars'] else layer['color'],
+                        opacity=layer['opacity'], lighting=layer['lighting'],
+                        show_edges=layer['edges'], line_width=layer['line_width'],
+                    )
                 else:
                     add_scene_layer(plotter, mesh, layer, name=name)
         return
