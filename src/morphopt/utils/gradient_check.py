@@ -33,8 +33,8 @@ def _run_once(
     fe = torchfea.FEAController(
         copy.deepcopy(fe_template.definition), copy.deepcopy(fe_template.solver.options)
     )
+    controller.params.modify_assembly(design_vars, fe.definition)
     fe.initialize()
-    controller.params.modify_assembly(design_vars, fe.assembly)
     controller.objfun.fe = fe
     controller.objfun.fe_results = controller.solver.solve({})
     return controller.objfun.evaluate()

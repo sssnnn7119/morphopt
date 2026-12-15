@@ -260,6 +260,9 @@ class FiniteElementSession:
                 if name not in self._disabled
             }))
             model.save_model(self.directory / "analysis.tfea")
+        # Failed native steps produce no result file; discard earlier staging outputs.
+        for name in ("solved_model.tfea", "result.tres"):
+            (self.directory / name).unlink(missing_ok=True)
         return self._write_request({"action": "solve"})
 
     def export_request(

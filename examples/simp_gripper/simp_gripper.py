@@ -15,7 +15,7 @@ minratio = 1e-7
 cylinder_x = [80.0, 70.0, 60.0, 50.0]
 
 def _get_volume_fraction(objective):
-    runtime = objective.runtime(next(iter(objective.fe_results)))
+    runtime = objective.assembly(next(iter(objective.fe_results)))
     block = runtime.get_part("final_model").get_element("C3D4")
     ratio = block.get_material("matrix").get_material_ratio()
     weights = block.get_weights()
@@ -61,7 +61,7 @@ class GripperObjective(morphopt.ObjectiveFunction):
         loss_list = []
         for stepidx in range(self.num_tasks):
             step = f"load_case_{stepidx + 1}"
-            runtime = self.runtime(step)
+            runtime = self.assembly(step)
             total_force = runtime.assemble_rgc_force(self.fe_results[step].gc.to(runtime.device))
             start, end = runtime.get_rgc_slice("final_model")
             force = total_force[start:end].reshape(-1, 3)
@@ -72,7 +72,7 @@ class GripperObjective(morphopt.ObjectiveFunction):
         metrics = []
         for stepidx in range(self.num_tasks):
             step = f"load_case_{stepidx + 1}"
-            runtime = self.runtime(step)
+            runtime = self.assembly(step)
             total_force = runtime.assemble_rgc_force(self.fe_results[step].gc.to(runtime.device))
             start, end = runtime.get_rgc_slice("final_model")
             force = total_force[start:end].reshape(-1, 3)

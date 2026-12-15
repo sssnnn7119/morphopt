@@ -20,9 +20,10 @@ def test_joint_case_switch(kind, direction, translation_energy):
     params.add_step("default")
     params.add_step("working", {"connector": [100, 1, 0, 0, *direction]})
     fe = params.create_fea(torchfea.assembly.AssemblyDefinition())
-    runtime = fe.initialize().get_runtime()
+    runtime = fe.initialize()
+    runtime.prepare()
     joint = runtime.get_load("connector")
-    assert type(joint).__name__ == kind + "Runtime"
+    assert type(joint).__name__ == kind
     runtime.apply(None, params.work_condition("working"))
     assert joint.get_parameter_values().tolist() == [100, 1, 0, 0, *direction]
     gc = runtime.get_initial_gc()

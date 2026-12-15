@@ -130,7 +130,7 @@ class Params(ProtocalInitializable, ProtocalSavable, ProtocalVisualizable, Proto
                 for block in fe.definition.parts[instance.part_name].elements.values()
             ),
             "num_nodes": sum(
-                len(fe.assembly.get_instance(name).get_runtime().nodes) for name in instances
+                len(fe.assembly.get_instance(name).nodes) for name in instances
             ),
         }
         return fe
@@ -156,13 +156,13 @@ class Params(ProtocalInitializable, ProtocalSavable, ProtocalVisualizable, Proto
         return design_sensitivity_vars
 
     def modify_assembly(
-        self, design_sensitivity_vars: dict[str, torch.Tensor], assembly: torchfea.assembly.Assembly
+        self, design_sensitivity_vars: dict[str, torch.Tensor], assembly: torchfea.assembly.AssemblyDefinition
     ) -> None:
         """Modify the assembly for sensitivity analysis.
 
         Args:
             design_sensitivity_vars (dict[str, torch.Tensor]): The design sensitivity variables.
-            assembly (torchfea.assembly.Assembly): The assembly to modify.
+            assembly (torchfea.assembly.AssemblyDefinition): The assembly to modify.
 
         Returns:
             None.

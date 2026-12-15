@@ -614,14 +614,14 @@ class BoundaryPart(CADMeshingMixin, BasePart, ProtocalUpdatable):
         return torch.cat(values, dim=0).detach() if values else torch.zeros(0)
 
     def modify_assembly(
-        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.Assembly
+        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.AssemblyDefinition
     ) -> None:
         """Map the design variables onto the mesh nodes of this Part.
 
         Args:
             design_sensitivity_vars (torch.Tensor): Differentiable design-variable tensor used to
                 modify the assembly.
-            assembly (torchfea.assembly.Assembly): TorchFEA assembly containing the registered
+            assembly (torchfea.assembly.AssemblyDefinition): TorchFEA assembly containing the registered
                 Parts, Instances, loads, and reference points.
 
         Returns:

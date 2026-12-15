@@ -116,7 +116,7 @@ def test_saved_result_export_restores_its_load_case(iteration_model, tmp_path):
         result, = controller.solve()
         result_path = tmp_path / "different_case.tres"
         result.save(str(result_path))
-        runtime = controller.assembly.get_runtime()
+        runtime = controller.assembly
         start, end = runtime.get_rgc_slice("body-1")
         expected = runtime.gc_to_rgc(result.gc)[start:end].reshape(-1, 3).numpy()
 
@@ -160,7 +160,7 @@ def test_elements_without_gauss_points_export_only_element_data(
     iteration_model, tmp_path, monkeypatch
 ):
     _, controller, result = iteration_model
-    element = controller.assembly.get_runtime().get_part("body").get_element("C3D8")
+    element = controller.assembly.get_part("body").get_element("C3D8")
 
     def no_gauss(_self):
         raise NotImplementedError
@@ -204,13 +204,13 @@ def rotated_extension(controller, extension):
     controller.definition.instances["body-1"] = torchfea.assembly.InstanceDefinition(
         "body", torchfea.assembly.InstanceParameters([2.,3.,4.], [0.,0.,math.pi/2])
     )
-    runtime = controller.initialize().get_runtime()
+    runtime = controller.initialize()
     nodes = runtime.get_part("body").nodes
     local = torch.zeros_like(nodes)
     local[:,0] = nodes[:,0] * extension
     full = (local @ runtime.get_instance("body-1").get_rotation_matrix().T).flatten()
     gc = full[runtime.get_free_rgc_indices()]
-    return SimpleNamespace(name="stretch", gc=gc, GC=gc, converged=True, work_condition=controller.solver.get_step("0"))
+    return SimpleNamespace(name="stretch", model_hash=controller.definition.get_model_hash(), gc=gc, GC=gc, converged=True, work_condition=controller.solver.get_step("0"))
 
 
 def test_gauss_strain_uses_global_axes_for_rotated_instances(iteration_model, tmp_path):
@@ -254,14 +254,15 @@ def mixed_model(name, nodes, blocks):
     instance = SimpleNamespace(nodes=nodes, part_name=name, get_rotation_matrix=lambda:torch.eye(3,dtype=nodes.dtype),
                                get_translation=lambda:torch.zeros(3,dtype=nodes.dtype))
     part = SimpleNamespace(elements=blocks,get_element=blocks.__getitem__)
-    runtime = SimpleNamespace(device="cpu",get_instance=lambda _:instance, get_part=lambda _:part,
+    runtime = SimpleNamespace(prepare=lambda:None, apply=lambda *args:None, device="cpu",get_instance=lambda _:instance, get_part=lambda _:part,
                               get_num_gc_dofs=nodes.numel,get_rgc_slice=lambda _:(0,nodes.numel()), gc_to_rgc=lambda gc:gc)
-    controller = SimpleNamespace(assembly=SimpleNamespace(get_runtime=lambda _: runtime,get_part=lambda _:part),
+    controller = SimpleNamespace(assembly=runtime,
                                  solver=SimpleNamespace(options=SimpleNamespace(worker_devices=["cpu"])),
-                                 definition=SimpleNamespace(instances={name:instance},parts={name:part},loads={}))
+                                 definition=SimpleNamespace(instances={name:instance},parts={name:part},loads={},get_model_hash=lambda:"mixed"))
     gc = nodes.new_zeros(nodes.numel())
     return controller, SimpleNamespace(
         name="mixed",
+        model_hash="mixed",
         gc=gc,
         GC=gc,
         converged=True,
@@ -366,7 +367,7 @@ def test_contours_match_exported_gauss_fields_and_cache_by_group(iteration_model
     _, controller, result = iteration_model
     path = export_fields(controller, result, tmp_path / 'contours.npz',
                           location='elements', fields=['energy', 'stress', 'strain'])
-    runtime = controller.assembly.get_runtime()
+    runtime = controller.assembly
     instance = runtime.get_instance('body-1')
     contours = FiniteElementResults(controller, result)
     previous_dtype = torch.get_default_dtype()

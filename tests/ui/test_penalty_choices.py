@@ -140,7 +140,8 @@ def test_selected_node_direction_is_the_only_penalized_mesh_coordinate(definitio
     model.definition.add_load(
         torchfea.loads.PenaltyDofDefinition(penalty.obj_name, penalty.s, "instance"), "spring"
     )
-    runtime = model.initialize().get_runtime()
+    runtime = model.initialize()
+    runtime.prepare()
     runtime.apply(
         None,
         torchfea.assembly.WorkCondition(

@@ -1023,7 +1023,7 @@ class BREPSurface(BaseSurface):
                 device=part.parameters.nodes.device,
             )
         self._point_weights = {}
-        mesh = mesh_controller(part).build_assembly().get_part("mesh")
+        mesh = mesh_controller(part).initialize().get_part("mesh")
         element = part.elements["C3D4"]
         face_nodes_by_side = mesh.get_element("C3D4").get_surface_nodes()
         for name, model in models.items():

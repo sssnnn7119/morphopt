@@ -1375,7 +1375,7 @@ def _inp_mesh_faces(
         MeshFaces: Triangle-to-set mapping retaining every matching INP surface name.
     """
     memberships: dict[tuple[int, ...], list[str]] = {}
-    part_view = mesh_controller(model).build_assembly().get_part("mesh")
+    part_view = mesh_controller(model).initialize().get_part("mesh")
     for name in model.surfaces.keys():
         if not model.surfaces[name].groups:
             continue

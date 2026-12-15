@@ -512,7 +512,7 @@ FEA Solve it─→ Objective function ──→ Accompanying verbs ──→ dJ/
 from morphopt.optcore.mesh import mesh_controller
 
 def _build_shell_c3d6(self, part: torchfea.part.PartDefinition) -> torchfea.part.PartDefinition:
-    mesh = mesh_controller(part).build_assembly().get_part("mesh")
+    mesh = mesh_controller(part).initialize().get_part("mesh")
     # Obtaining the triangular mesh at the CPGEO interface (where C3D4/C3D6 boundaries occur).
     tri_by_surface = {}
     for sidx in range(1, int(self.num_surface_interfaces)):
@@ -813,7 +813,8 @@ materials.modify_assembly(dv['materials'], assembly)
 After solving the FEA problem once, the gradient of the objective function with respect to all design variables can be obtained using the adjoint method.
 
 ```python
-design_gradients = self.fe.sensitivity_analyzer.get_jacobian_sensitivity(
+analyzer = torchfea.StaticSensitivityAnalyzer(self.fe.definition, list(self.fe_results.values()))
+design_gradients = analyzer.get_jacobian_sensitivity(
     steps=list(self.fe_results),
     loads=self.jacobian_needed,
     design=torch.cat([Φ_G, Φ_M], dim=0),

@@ -558,7 +558,7 @@ $$
 
 1. **获取设计变量**：调用 `params.obtain_design_sensitivity_vars()` 将几何控制点 $\mathbf{\Phi}_G$ 和材料密度控制点 $\mathbf{\Phi}_M$ 拼接为统一的设计向量。
 2. **定义可微映射**：`apply_func` 回调将设计变量应用到装配体（修改节点坐标、更新材料属性），所有操作保持 PyTorch 计算图可追踪。
-3. **调用灵敏度求解器**：`self.fe.sensitivity_analyzer.get_jacobian_sensitivity()` 自动完成：
+3. **调用灵敏度求解器**：以模型定义和已收敛结果构造 `torchfea.StaticSensitivityAnalyzer`；其 `get_jacobian_sensitivity()` 方法自动完成：
    - 自动微分计算 $\partial\mathcal{J}/\partial U_k$ 和 $\partial\mathcal{J}/\partial J_{in}$
    - 组装并求解伴随方程组 (5.5)、(5.15)、(5.16)
    - 沿计算图反向传播计算全部偏导数
@@ -852,7 +852,7 @@ while 未收敛:
     获取设计变量（控制点坐标）
     定义 apply_func：设计变量 → 修改装配体
     定义 compute_objective_func：目标函数
-    调用 self.fe.sensitivity_analyzer.get_jacobian_sensitivity()
+    调用 analyzer.get_jacobian_sensitivity()
     ├── 自动微分求 ∂Obj/∂U
     ├── 求解伴随方程（复用刚度矩阵分解）
     └── 自动回传梯度至控制点
@@ -888,7 +888,7 @@ Controller                    → 优化主循环控制 (optcore/controller.py)
 ├── ObjectiveFunction         → 目标函数 + 灵敏度分析 (optcore/objfunc.py)
 │   ├── objective_function() → 多工况目标定义
 │   ├── sensitivity_analysis()        → 自动微分灵敏度求解
-│   │   └── self.fe.sensitivity_analyzer.get_jacobian_sensitivity()
+│   │   └── analyzer.get_jacobian_sensitivity()
 │   │       ├── apply_func (修改装配体)
 │   │       ├── compute_objective_funcs (目标回调)
 │   │       ├── 自动伴随求解 (复用 K 矩阵分解)

@@ -36,7 +36,7 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
         """
 
         self._fe_results: dict[str, torchfea.solver.StaticResult] = {}
-        self._states: dict[str, torchfea.solver.StaticSensitivityState] | None = None
+        self._states: dict[str, torchfea.StaticSensitivityState] | None = None
         self._jacobians: dict[str, dict[str, torch.Tensor]] | None = None
 
         self.jacobian_needed: list[str] = []
@@ -48,7 +48,7 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
     def fe_results(
         self,
     ) -> (
-        dict[str, torchfea.solver.StaticResult] | dict[str, torchfea.solver.StaticSensitivityState]
+        dict[str, torchfea.solver.StaticResult] | dict[str, torchfea.StaticSensitivityState]
     ):
         """Select equilibrium data for the current objective evaluation.
 
@@ -130,22 +130,22 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
             "The objective_function method should be implemented in subclass."
         )
 
-    def runtime(self, step: str) -> torchfea.assembly.AssemblyRuntime:
-        """Select the runtime for evaluation or the current adjoint callback.
+    def assembly(self, step: str) -> torchfea.assembly.Assembly:
+        """Select the solved load case on a working assembly.
 
         Args:
-            step (str): Name of the solved load case.
+            step (str): Registered load-case name.
 
         Returns:
-            torchfea.assembly.AssemblyRuntime: Runtime on the step device, valid only for the
-                current evaluation.
+            torchfea.assembly.Assembly: Read-only model for this evaluation. During an
+                adjoint callback the view expires when the callback returns.
         """
         if self._states is not None:
-            return self._states[step].runtime
-        result = self.fe_results[step]
-        runtime = self.fe.assembly.get_runtime(result.execution_device)
-        runtime.apply(None, result.work_condition)
-        return runtime
+            return self._states[step].apply()
+        assembly = self.fe.assembly
+        assembly.prepare()
+        assembly.apply(None, self.fe_results[step].work_condition)
+        return assembly
 
     def set_step(self, step: str) -> None:
         """Activate a solved load case for manual assembly.
@@ -154,9 +154,9 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
             step (str): Name of the solved load case.
 
         Returns:
-            None: The selected runtime receives the saved load parameters.
+            None: The selected assembly receives the saved load parameters.
         """
-        self.runtime(step)
+        self.assembly(step)
 
     def motion(self, step: str, name: str) -> torch.Tensor:
         """Extract global displacement or reference-point motion.
@@ -169,10 +169,10 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
             torch.Tensor: Nodal translations of shape (N, 3) or six reference-point
                 components.
         """
-        runtime = self.runtime(step)
-        start, end = runtime.get_rgc_slice(name)
-        gc = self.fe_results[step].gc.to(runtime.device)
-        values = runtime.gc_to_rgc(gc)[start:end].to(torch.get_default_device())
+        assembly = self.assembly(step)
+        start, end = assembly.get_rgc_slice(name)
+        gc = self.fe_results[step].gc.to(assembly.device)
+        values = assembly.gc_to_rgc(gc)[start:end].to(torch.get_default_device())
         return values.reshape(-1, 3) if name in self.fe.definition.instances else values
 
     def jacobian(self, step: str, name: str, load: str) -> torch.Tensor:
@@ -187,17 +187,17 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
             torch.Tensor: Response rows in full coordinate order, one column per load
                 parameter.
         """
-        runtime = self.runtime(step)
-        start, end = runtime.get_rgc_slice(name)
+        assembly = self.assembly(step)
+        start, end = assembly.get_rgc_slice(name)
         if self._states is not None:
             matrix = self._states[step].jacobian[load]
         else:
             if self._jacobians is None:
-                self._jacobians = self.fe.sensitivity_analyzer.get_jacobian(
-                    list(self.fe_results), self.jacobian_needed
-                )
+                self._jacobians = torchfea.StaticSensitivityAnalyzer(
+                    self.fe.definition, list(self._fe_results.values())
+                ).get_jacobian(list(self.fe_results), self.jacobian_needed)
             matrix = self._jacobians[step][load]
-        rows = runtime.get_free_rgc_indices().to(matrix.device)
+        rows = assembly.get_free_rgc_indices().to(matrix.device)
         keep = (rows >= start) & (rows < end)
         response = matrix.new_zeros(end - start, matrix.shape[1]).index_copy(
             0, rows[keep] - start, matrix[keep]
@@ -205,13 +205,13 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
         return response.to(torch.get_default_device())
 
     def _adjoint_objective(
-        self, states: dict[str, torchfea.solver.StaticSensitivityState]
+        self, states: dict[str, torchfea.StaticSensitivityState]
     ) -> torch.Tensor:
         # Native state views expire as soon as this callback returns.
         """Evaluate the objective while TorchFEA owns the differentiable state views.
 
         Args:
-            states (dict[str, torchfea.solver.StaticSensitivityState]): Borrowed states by load
+            states (dict[str, torchfea.StaticSensitivityState]): Borrowed states by load
                 case.
 
         Returns:
@@ -265,11 +265,11 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
                 for key, chunk in zip(variables, vector.split(sizes), strict=True)
             }
 
-        def apply_func(assembly: torchfea.assembly.Assembly, design: torch.Tensor) -> None:
+        def apply_func(assembly: torchfea.assembly.AssemblyDefinition, design: torch.Tensor) -> None:
             """Apply a differentiable design to the adjoint assembly.
 
             Args:
-                assembly (torchfea.assembly.Assembly): Working assembly owned by the analyzer.
+                assembly (torchfea.assembly.AssemblyDefinition): Temporary definition rebuilt by the analyzer.
                 design (torch.Tensor): Native design leaf with gradients enabled.
 
             Returns:
@@ -277,7 +277,9 @@ class ObjectiveFunction(ProtocalInitializable, ProtocalSavable, ProtocalHistory)
             """
             params.modify_assembly(unpack(design), assembly)
 
-        analyzer = self.fe.sensitivity_analyzer
+        analyzer = torchfea.StaticSensitivityAnalyzer(
+            self.fe.definition, list(self._fe_results.values())
+        )
         kwargs = dict(
             steps=list(self.fe_results),
             design=torch.cat([value.cpu() for value in variables.values()]),

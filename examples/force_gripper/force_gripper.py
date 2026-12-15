@@ -120,7 +120,7 @@ def _force_displacement(objective, step_index):
 
 
 def _volume_fraction(objective):
-    runtime = objective.runtime(next(iter(objective.fe_results)))
+    runtime = objective.assembly(next(iter(objective.fe_results)))
     elements = runtime.get_part("finger").get_element("design")
     ratio = elements.get_material("matrix").get_material_ratio()
     weights = elements.get_weights()

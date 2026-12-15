@@ -512,7 +512,7 @@ FEA 求解 ──→ 目标函数 ──→ 伴随法 ──→ dJ/dΦ_G + dJ/d�
 from morphopt.optcore.mesh import mesh_controller
 
 def _build_shell_c3d6(self, part: torchfea.part.PartDefinition) -> torchfea.part.PartDefinition:
-    mesh = mesh_controller(part).build_assembly().get_part("mesh")
+    mesh = mesh_controller(part).initialize().get_part("mesh")
     # 获取 CPGEO 分界面上的三角网格（C3D4/C3D6 交界）
     tri_by_surface = {}
     for sidx in range(1, int(self.num_surface_interfaces)):
@@ -813,7 +813,8 @@ materials.modify_assembly(dv['materials'], assembly)
 单次 FEA 求解后，通过伴随法自动求导得到目标对所有设计变量的梯度：
 
 ```python
-design_gradients = self.fe.sensitivity_analyzer.get_jacobian_sensitivity(
+analyzer = torchfea.StaticSensitivityAnalyzer(self.fe.definition, list(self.fe_results.values()))
+design_gradients = analyzer.get_jacobian_sensitivity(
     steps=list(self.fe_results),
     loads=self.jacobian_needed,
     design=torch.cat([Φ_G, Φ_M], dim=0),

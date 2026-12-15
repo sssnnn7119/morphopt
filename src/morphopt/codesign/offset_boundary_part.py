@@ -146,8 +146,10 @@ class OffsetBoundaryPart(BoundaryPart):
         """
         part = super().build_part(path_result=path_result, pools=pools)
         from ..optcore.mesh import mesh_controller
-        shell = mesh_controller(part).initialize().get_part("mesh").get_element("C3D6")
-        weights = shell.get_runtime().get_weights()
+        assembly = mesh_controller(part).initialize()
+        assembly.prepare()
+        shell = assembly.get_part("mesh").get_element("C3D6")
+        weights = shell.get_weights()
         if not torch.isfinite(weights).all() or (weights <= 0).any():
             raise ValueError(f"Invalid offset shell mesh on Part {self.part_name!r}.")
         return part
@@ -165,7 +167,7 @@ class OffsetBoundaryPart(BoundaryPart):
                 named boundary selections.
         """
         from ..optcore.mesh import mesh_controller
-        mesh = mesh_controller(part).build_assembly().get_part("mesh")
+        mesh = mesh_controller(part).initialize().get_part("mesh")
 
         tri_by_surface: dict[int, np.ndarray] = {}
         tri_local_by_surface: dict[int, np.ndarray] = {}
@@ -270,14 +272,14 @@ class OffsetBoundaryPart(BoundaryPart):
 
     # ------------------------------------------------------------ variables
     def modify_assembly(
-        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.Assembly
+        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.AssemblyDefinition
     ) -> None:
         """Update the Part nodes and keep the offset layers consistent.
 
         Args:
             design_sensitivity_vars (torch.Tensor): Differentiable design-variable tensor used to
                 modify the assembly.
-            assembly (torchfea.assembly.Assembly): TorchFEA assembly containing the registered
+            assembly (torchfea.assembly.AssemblyDefinition): TorchFEA assembly containing the registered
                 Parts, Instances, loads, and reference points.
 
         Returns:

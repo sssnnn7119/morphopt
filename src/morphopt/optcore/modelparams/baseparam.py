@@ -221,14 +221,14 @@ class BaseParams(
             interface.load(foldpath=foldpath, iteration=iteration)
 
     def modify_assembly(
-        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.Assembly
+        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.AssemblyDefinition
     ) -> None:
         """Dispatch design sensitivity variables to every updateable interface.
 
         Args:
             design_sensitivity_vars (torch.Tensor): Differentiable design-variable tensor used to
                 modify the assembly.
-            assembly (torchfea.assembly.Assembly): TorchFEA assembly containing the registered
+            assembly (torchfea.assembly.AssemblyDefinition): TorchFEA assembly containing the registered
                 Parts, Instances, loads, and reference points.
 
         Returns:

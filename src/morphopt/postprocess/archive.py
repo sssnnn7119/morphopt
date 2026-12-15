@@ -373,9 +373,10 @@ def validate_result(controller, result) -> None:
     Returns:
         None: Raises ValueError for incompatible state dimensions or unknown loads.
     """
-    runtime = controller.assembly.get_runtime(controller.solver.options.worker_devices[0])
+    assembly = controller.assembly
     condition = result.work_condition
-    if (result.converged and (result.gc is None or result.gc.numel() != runtime.get_num_gc_dofs())
+    if (result.model_hash != controller.definition.get_model_hash()
+            or result.converged and (result.gc is None or result.gc.numel() != assembly.get_num_gc_dofs())
             or not condition.load_parameters.keys() <= controller.definition.loads.keys()):
         raise ValueError("The result does not belong to this finite-element model.")
 

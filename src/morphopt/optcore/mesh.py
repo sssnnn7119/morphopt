@@ -67,7 +67,7 @@ def preview_mesh(model: torchfea.part.PartDefinition, surface: str | None = None
     name = surface or getattr(model, "exterior_surface", None) or "part_extern"
     if name == "extern" and name not in model.surfaces:
         name = "part_extern"
-    return surface_mesh(part, part.get_runtime().nodes, name)
+    return surface_mesh(part, part.get_reference_nodes(), name)
 
 
 def assembly_meshes(
@@ -84,15 +84,16 @@ def assembly_meshes(
         dict[str, pv.PolyData]: Reference or deformed surfaces indexed by instance name.
     """
     assembly = controller.assembly
-    device = controller.solver.options.worker_devices[0]
-    runtime = assembly.get_runtime(device)
-    rgc = runtime.gc_to_rgc(result.gc.to(device)) if result is not None else None
+    assembly.prepare()
+    if result is not None:
+        assembly.apply(None, result.work_condition)
+    rgc = assembly.gc_to_rgc(result.gc.to(assembly.device)) if result is not None else None
     meshes = {}
     for name, instance in controller.definition.instances.items():
         part = assembly.get_part(instance.part_name)
-        nodes = runtime.get_instance(name).nodes
+        nodes = assembly.get_instance(name).nodes
         if rgc is not None:
-            start, end = runtime.get_rgc_slice(name)
+            start, end = assembly.get_rgc_slice(name)
             nodes = nodes + rgc[start:end].reshape(-1, 3)
         meshes[name] = surface_mesh(part, nodes, "part_extern")
     return meshes
@@ -127,7 +128,7 @@ def expand_quadratic(
             4: torchfea.elements.C3D10Definition,
             6: torchfea.elements.C3D15Definition,
         }[corners](expanded)
-    nodes = mesh.get_runtime().nodes
+    nodes = mesh.get_reference_nodes()
     mapping = torch.empty((len(nodes), 2), dtype=torch.long, device="cpu")
     rows = torch.cat(endpoints)
     mapping[rows[:, 2]] = rows[:, :2]

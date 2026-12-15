@@ -137,7 +137,7 @@ def test_params_records_all_initialized_instances_and_element_families(tmp_path)
     instances = {}
     parts = {}
     for name, nodes, sizes in (("part1-1",8,{"C3D4":3,"C3D6":2}), ("part2-1",12,{"C3D10":4})):
-        instances[name] = SimpleNamespace(part_name=name, get_runtime=lambda n=nodes:SimpleNamespace(nodes=np.zeros((n,3))))
+        instances[name] = SimpleNamespace(part_name=name, nodes=np.zeros((nodes,3)))
         parts[name] = SimpleNamespace(elements={key: SimpleNamespace(elems=range(size)) for key,size in sizes.items()})
     assembly = SimpleNamespace(get_instance=instances.__getitem__)
     fe = SimpleNamespace(assembly=assembly, definition=SimpleNamespace(instances=instances, parts=parts), initialize=lambda:None)

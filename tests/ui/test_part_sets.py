@@ -353,7 +353,7 @@ def test_offset_catalog_matches_the_exported_kernel_part(order):
     for name, element in model.elements.items():
         assert element.elems.shape[0] > 0
         from morphopt.optcore.mesh import mesh_controller
-        block = mesh_controller(model).build_assembly().get_part("mesh").get_element(name)
+        block = mesh_controller(model).initialize().get_part("mesh").get_element(name)
         assert type(block).__name__ == PartSetCatalog.element_type(part, name)
 
 

@@ -570,7 +570,9 @@ class SIMP_BSPFieldMaterials(BaseMaterial, ProtocalUpdatable):
             None: Updates the selected element blocks and optional void energy in place.
         """
         part = fe.definition.get_part(self.part_name)
-        mesh = mesh_controller(part).build_assembly().get_part("mesh")
+        mesh_assembly = mesh_controller(part).initialize()
+        mesh_assembly.prepare()
+        mesh = mesh_assembly.get_part("mesh")
         for name, block in self.target_elements(fe.definition):
             points = mesh.get_element(name).get_gaussian_points().to(self._cps)
             field = self._map_bsp_designfield(points.reshape(-1, 3)).reshape(points.shape[:2])
@@ -607,7 +609,7 @@ class SIMP_BSPFieldMaterials(BaseMaterial, ProtocalUpdatable):
         return self._cps.flatten().clone().detach()
 
     def modify_assembly(
-        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.Assembly
+        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.AssemblyDefinition
     ) -> None:
         """Update the Gauss-point material weights and optional void penalties for the adjoint.
 
@@ -629,9 +631,11 @@ class SIMP_BSPFieldMaterials(BaseMaterial, ProtocalUpdatable):
             .numpy()
         )
         part = assembly.get_part(self.part_name)
-        for name, _ in self.target_elements(assembly.definition):
-            block = part.get_element(name)
-            points = block.get_gaussian_points().to(self._cps)
+        mesh_assembly = mesh_controller(part).initialize()
+        mesh_assembly.prepare()
+        mesh = mesh_assembly.get_part("mesh")
+        for name, block in self.target_elements(assembly):
+            points = mesh.get_element(name).get_gaussian_points().to(self._cps)
             field = self._map_bsp_designfield_with_spartial_derivative(
                 points.reshape(-1, 3)
             ).reshape(points.shape[:2])

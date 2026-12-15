@@ -119,13 +119,13 @@ class Solver(ProtocalInitializable, ProtocalSavable, ProtocalHistory):
             for name, value in (U_guess or {}).items()
             if name in roots and value is not None
         }
-        # Keep the initialized assembly, including any finite-difference perturbations.
-        solved = fe.solver.solve(fe.assembly, gc0=guesses or None)
+        fe.solver.set_initial_guess(guesses)
+        solved = fe.solve()
         results = {result.name: result for result in solved}
         for result in results.values():
             if not result.converged:
                 raise ValueError(
-                    f"FEA did not converge for load case {result.name!r} (factor {result.factor:g})"
+                    f"FEA did not converge for load case {result.name!r} (backend {result.backend})"
                 )
         return {name: results[name] for name in self.params.feamodel.fea_steps_params}
 

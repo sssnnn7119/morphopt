@@ -229,8 +229,9 @@ def test_two_worker_adjoint_matches_finite_difference(monkeypatch, tmp_path, dev
         params = Parameters()
 
         def evaluate(modulus):
-            params.modify_assembly({"materials": torch.tensor([modulus])}, fe.assembly)
-            objective.fe_results = {s.name: s for s in fe.solver.solve(fe.assembly)}
+            params.modify_assembly({"materials": torch.tensor([modulus])}, fe.definition)
+            fe.initialize()
+            objective.fe_results = {s.name: s for s in fe.solve()}
             return objective.evaluate().item()
 
         initial = evaluate(10.0)

@@ -144,7 +144,9 @@ class FiniteElementResults:
             None.
         """
         self.controller, self.result = controller, result
-        self.runtime = controller.assembly.get_runtime(controller.solver.options.worker_devices[0])
+        self.assembly = controller.assembly
+        self.assembly.prepare()
+        self.assembly.apply(None, result.work_condition)
         self._contour_groups: dict[str, dict[str, np.ndarray]] = {}
 
     def available_fields(self, location: ResultLocation | str) -> tuple[str, ...]:
@@ -239,7 +241,7 @@ class FiniteElementResults:
                 reference-point degrees of freedom.
         """
         with evaluation_defaults(self.result):
-            return self.runtime.gc_to_rgc(self.result.gc.to(self.runtime.device))
+            return self.assembly.gc_to_rgc(self.result.gc.to(self.assembly.device))
 
     def instances(self) -> Iterator[tuple[str, Any, torch.Tensor]]:
         """Iterate instance translations in assembly coordinates.
@@ -249,8 +251,8 @@ class FiniteElementResults:
                 translations of shape (N, 3).
         """
         for name in self.controller.definition.instances:
-            start, end = self.runtime.get_rgc_slice(name)
-            yield name, self.runtime.get_instance(name), self.coordinates[start:end].reshape(-1, 3)
+            start, end = self.assembly.get_rgc_slice(name)
+            yield name, self.assembly.get_instance(name), self.coordinates[start:end].reshape(-1, 3)
 
     def reference_points(self) -> Iterator[tuple[int, str, Any, np.ndarray]]:
         """Iterate reference-point displacements and rotations.
@@ -260,8 +262,8 @@ class FiniteElementResults:
                 six motion components.
         """
         for index, name in enumerate(sorted(self.controller.definition.reference_points), start=1):
-            start, end = self.runtime.get_rgc_slice(name)
-            yield index, name, self.runtime.get_reference_point(name), _as_array(self.coordinates[start:end])
+            start, end = self.assembly.get_rgc_slice(name)
+            yield index, name, self.assembly.get_reference_point(name), _as_array(self.coordinates[start:end])
 
     def element_blocks(self) -> Iterator[tuple[str, Any, str, Any, torch.Tensor]]:
         """Iterate solid element blocks with local nodal translations.
@@ -274,7 +276,7 @@ class FiniteElementResults:
             local = displacement @ instance.get_rotation_matrix()
             part = self.controller.definition.instances[name].part_name
             for block in self.controller.definition.parts[part].elements:
-                element = self.runtime.get_part(part).get_element(block)
+                element = self.assembly.get_part(part).get_element(block)
                 if element.get_num_elements():
                     yield name, instance, block, element, local
 
@@ -406,7 +408,7 @@ class FiniteElementResults:
         counts: dict[str, np.ndarray] = {}
         for name, block, element, values in self.gauss_values(source):
             if name not in sums:
-                nodes = len(self.runtime.get_instance(name).nodes)
+                nodes = len(self.assembly.get_instance(name).nodes)
                 sums[name] = np.zeros((nodes, columns))
                 counts[name] = np.zeros((nodes, 1))
             weights = _as_array(element.get_weights())

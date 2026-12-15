@@ -127,10 +127,12 @@ def test_result_options_keep_sparse_original_cases_and_separate_model_contexts(
         with cpu_torch_defaults():
             controller.solver.options.maximum_iteration = 1
             controller.solver.options.maximum_cutbacks = 0
+            session.solve_request()
             rejected, = controller.solve()
             assert not rejected.converged
             rejected.save(session.directory / "result.tres")
-        with pytest.raises(ValueError):
+            assert not (session.directory / "result.tres").exists()
+        with pytest.raises(torchfea.Error, match="Cannot open archive"):
             session.accept_solution()
         assert len(session.result_options(source.folder, 3)) == 3
         session.select_result(entry)
@@ -304,7 +306,7 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
             for entry, expected in zip(native_manifest['results'], expected_results, strict=True):
                 model = torchfea.load_model(str(archive / entry['model']))
                 result = torchfea.solver.StaticResult.load(str(archive / entry['result']))
-                runtime = model.initialize().get_runtime()
+                runtime = model.initialize()
                 runtime.apply(None, result.work_condition)
                 assert result.gc.numel() == runtime.get_num_gc_dofs()
                 assert torch.allclose(result.GC, expected)
@@ -372,11 +374,12 @@ def test_reference_point_exports_use_solved_six_dof_state(
         controller.solver.get_step("0").load_parameters["moment"] = torchfea.loads.MomentParameters(
             [0.0, 1e-4, 0.0]
         )
+        controller.initialize()
         result, = controller.solve()
         assert result.converged
         controller.save_model(str(source.model_path))
         result.save(str(source.model_path.parent / "result_0_iter_3.tres"))
-        runtime = controller.assembly.get_runtime()
+        runtime = controller.assembly
         start, end = runtime.get_rgc_slice("RP_tip")
         tip_dofs = runtime.gc_to_rgc(result.gc)[start:end].detach().cpu().numpy()
         assert np.linalg.norm(tip_dofs[3:]) > 0

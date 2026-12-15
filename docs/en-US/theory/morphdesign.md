@@ -558,7 +558,7 @@ In the MorphOpt framework, the above calculations were performed automatically b
 
 1. **Obtain design variables**: Call `params.obtain_design_sensitivity_vars()` to merge the geometric control point $\mathbf{\Phi}_G$ with the material density control point $\mathbf{\Phi}_M$ into a unified design vector.
 2. **Defining differentiable mappings**: `apply_func` callback applies design variables to the assembly (modifies node coordinates, updates material properties). All operations ensure that the PyTorch computational graph remains traceable.
-3. **Call the sensitivity solver**: `self.fe.sensitivity_analyzer.get_jacobian_sensitivity()` Auto-complete functionality:
+3. **Call the sensitivity solver**: Construct `torchfea.StaticSensitivityAnalyzer` from the model definition and converged results. Its `get_jacobian_sensitivity()` method performs the following operations:
    - Automatic differential calculation for $\partial\mathcal{J}/\partial U_k$ and $\partial\mathcal{J}/\partial J_{in}$
    - Assemble and solve the accompanying system of equations (5.5), (5.15), and (5.16).
    - Propagate all partial derivatives along the reverse direction of the computational graph.
@@ -852,7 +852,7 @@ while Not converged:
     Obtain design variables (control point coordinates).
     Defined apply_func: Design variables. → Modify the assembly
     Defined compute_objective_func: Objective function.
-    Call self.fe.sensitivity_analyzer.get_jacobian_sensitivity()
+    Call analyzer.get_jacobian_sensitivity()
     ├── Automatic differentiation: calculating ∂Obj/∂U.
     ├── Solving adjoint equations (reusing the stiffness matrix decomposition method)
     └── Automatically send the gradient back to the control point.
@@ -888,7 +888,7 @@ Controller                    → Optimized main loop control (optcore/controlle
 ├── ObjectiveFunction         → Objective function + sensitivity analysis (optcore/objfunc.py)
 │   ├── objective_function() → Definition of objectives for various operating conditions
 │   ├── sensitivity_analysis()        → Automatic differential sensitivity calculation
-│   │   └── self.fe.sensitivity_analyzer.get_jacobian_sensitivity()
+│   │   └── analyzer.get_jacobian_sensitivity()
 │   │       ├── apply_func (Modify the assembly.)
 │   │       ├── compute_objective_funcs (Target callback)
 │   │       ├── Automated solution generation (reusing K-matrix decomposition techniques)

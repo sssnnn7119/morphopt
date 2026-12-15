@@ -870,7 +870,7 @@ def _contact_setup(problem, options, geometry, loads, materials):
         "contact_force",
         "objective, step",
         """
-        assembly = objective.runtime(step)
+        assembly = objective.assembly(step)
         force = assembly.assemble_rgc_force(objective.fe_results[step].gc.to(assembly.device))
         start, end = assembly.get_rgc_slice("object-1")
         return force[start:end].reshape(-1, 3)[:, 0].sum().abs()

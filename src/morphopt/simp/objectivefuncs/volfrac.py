@@ -73,7 +73,7 @@ class VolFrac(BaseConstraints):
             raise KeyError(
                 f"Elems {self.elementname!r} does not exist on Part "
                 f"{material.part_name!r}.")
-        elems = part.get_element(self.elementname).get_runtime(morphopt.controller.objfun.fe.solver.options.worker_devices[0])
+        elems = part.get_element(self.elementname)
         self.gaussian_points = elems.get_gaussian_points().reshape(-1, 3).to(material._cps)
         self.gaussian_weights = elems.get_weights().flatten().to(material._cps)
 
