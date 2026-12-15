@@ -1004,25 +1004,61 @@ class SIMP_BSPFieldMaterials(BaseMaterial, ProtocalUpdatable):
         return plotter
 
 
-def plot_density(plotter: pv.Plotter, grid: pv.DataSet, maximum: float) -> None:
-    """Render the same material threshold and color scale for live and archived grids."""
+def plot_density(
+    plotter: pv.Plotter,
+    grid: pv.DataSet,
+    maximum: float,
+    *,
+    threshold: float = CONSTANT.KERNEL.VISUALIZATION.SIMP_DENSITY_THRESHOLD_RATIO,
+    colormap: str = "viridis",
+    show_scalar_bar: bool = True,
+    color: str | None = None,
+    opacity: float = 1.,
+    lighting: bool = True,
+    show_edges: bool = False,
+    line_width: float = 1.,
+    name: str | None = None,
+) -> None:
+    """Render a density field with the same controls in live views and history exports.
+
+    Args:
+        plotter (pv.Plotter): Plotter receiving the filtered material cells.
+        grid (pv.DataSet): Unmodified density grid; density values use the maximum's units.
+        maximum (float): Solid-material value corresponding to relative density one.
+        threshold (float): Relative density cutoff in [0, 1]. A cell remains visible
+            when at least one node reaches the cutoff; an empty selection adds no actor.
+        colormap (str): Color map used for the density contours.
+        show_scalar_bar (bool): Display the density color legend when contours are enabled.
+        color (str | None): Uniform color, or None to show density contours.
+        opacity (float): Material opacity in [0, 1].
+        lighting (bool): Apply scene lighting to the material surface.
+        show_edges (bool): Display the retained cells' mesh edges.
+        line_width (float): Mesh-edge width in pixels.
+        name (str | None): Stable actor identifier, or None for a plotter-generated name.
+    """
     # Threshold to convert ImageData → UnstructuredGrid with all cells
     # preserved, so per-element opacity works (add_mesh on raw ImageData
     # only renders the outer surface).
     thresh = grid.threshold(
-        value=(
-            CONSTANT.KERNEL.VISUALIZATION.SIMP_DENSITY_THRESHOLD_RATIO * maximum
-        ),
+        value=threshold * maximum,
         scalars="density",
     )
 
     if thresh.n_cells > 0:
         plotter.add_mesh(
             thresh,
-            scalars="density",
-            cmap="viridis",
-            show_edges=False,
-            lighting=True,
+            name=name,
+            scalars="density" if color is None else None,
+            color=color,
+            cmap=colormap,
+            show_scalar_bar=show_scalar_bar and color is None,
+            scalar_bar_args={
+                'color': 'black' if sum(plotter.background_color.float_rgb) > 1.5 else 'white',
+            },
+            show_edges=show_edges,
+            line_width=line_width,
+            opacity=opacity,
+            lighting=lighting,
             clim=[0, maximum],
             smooth_shading=True,
         )

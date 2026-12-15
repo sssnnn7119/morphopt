@@ -1505,5 +1505,10 @@
   "ui.scene_layers.edges": "Mesh edges",
   "ui.history_export.current_view": "Export the visible objects in the current view using its layer settings.",
   "ui.scene_layers.preset": "View preset",
-  "ui.scene_layers.custom": "Custom"
+  "ui.scene_layers.custom": "Custom",
+  "ui.scene_layers.density_threshold": "Visibility threshold (relative density)",
+  "ui.scene_layers.density_threshold_hint": "Range: 0–1. Affects visualization only. Cells remain visible when at least one node reaches the threshold.",
+  "ui.scene_layers.density_scalars": "Density contours",
+  "ui.scene_layers.colormap": "Color map",
+  "ui.scene_layers.scalar_bar": "Show color bar"
 }

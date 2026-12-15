@@ -508,7 +508,8 @@ class UpdatableStructurePage(QWidget):
             for key in self._component.files:
                 if key.startswith('mesh_'):
                     entries.append((prefix + '/' + key, self._component.name,
-                                    layer_style(key, 'surface', geometry.uninstanced_color)))
+                                    layer_style(key, 'surface', geometry.uninstanced_color,
+                                                density=self._component.category == 'Material')))
             if surfaces:
                 for view in design_view_options(self._component):
                     visible = {}

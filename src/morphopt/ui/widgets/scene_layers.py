@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QColor, QIcon, QPixmap
 
+from ...constants import CONSTANT
 from ..i18n import tr
 from ..theme import theme_manager
 
@@ -50,18 +51,28 @@ class SceneLayers(QWidget):
         self.lighting = QCheckBox()
         self.scalars = QCheckBox()
         self.edges = QCheckBox()
+        self.density_threshold = self._number(0, 1, .05)
+        self.density_threshold.setDecimals(3)
+        self.colormap = QComboBox()
+        for name in theme_manager.palette.viewer.render.material_colormaps:
+            self.colormap.addItem(name, name)
+        self.scalar_bar = QCheckBox()
         self._labels = []
         for key, widget in (("color", self.color), ("opacity", self.opacity),
                             ("line_width", self.line_width), ("point_size", self.point_size),
-                            ("lighting", self.lighting), ("scalars", self.scalars), ("edges", self.edges)):
+                            ("lighting", self.lighting), ("scalars", self.scalars), ("edges", self.edges),
+                            ("density_threshold", self.density_threshold), ("colormap", self.colormap),
+                            ("scalar_bar", self.scalar_bar)):
             form.addRow(tr('ui.scene_layers.' + key), widget)
             self._labels.append((form.labelForField(widget), key))
         for key, widget in (("opacity", self.opacity), ("line_width", self.line_width),
-                            ("point_size", self.point_size)):
+                            ("point_size", self.point_size), ("density_threshold", self.density_threshold)):
             widget.valueChanged.connect(lambda value, key=key: self._set(key, value))
         self.lighting.toggled.connect(lambda value: self._set('lighting', value))
         self.scalars.toggled.connect(lambda value: self._set('scalars', value))
         self.edges.toggled.connect(lambda value: self._set('edges', value))
+        self.colormap.currentIndexChanged.connect(lambda: self._set('colormap', self.colormap.currentData()))
+        self.scalar_bar.toggled.connect(lambda value: self._set('scalar_bar', value))
         layout.addWidget(self.appearance)
         self.appearance.setEnabled(False)
 
@@ -92,7 +103,8 @@ class SceneLayers(QWidget):
             for key, label, defaults in entries:
                 previous = self._styles.get(key, {})
                 style = defaults.copy()
-                for option in ('visible', 'color', 'opacity', 'line_width', 'point_size', 'lighting', 'scalars', 'edges'):
+                for option in ('visible', 'color', 'opacity', 'line_width', 'point_size', 'lighting', 'scalars', 'edges',
+                               'density_threshold', 'colormap', 'scalar_bar'):
                     if option in previous:
                         style[option] = previous[option]
                 self._styles[key] = style
@@ -194,6 +206,8 @@ class SceneLayers(QWidget):
             self.preset.setItemText(index, tr('ui.scene_layers.custom'))
         for label, key in self._labels:
             label.setText(tr('ui.scene_layers.' + key))
+        self.density_threshold.setToolTip(tr('ui.scene_layers.density_threshold_hint'))
+        self._selection_changed()
 
     def _selection_changed(self, *_args) -> None:
         item = self.tree.currentItem()
@@ -203,17 +217,31 @@ class SceneLayers(QWidget):
         style = self._styles[item.data(0, Qt.ItemDataRole.UserRole)]
         self._show_color(style['color'])
         representation = style['representation']
+        density = 'density_threshold' in style
+        self.form.labelForField(self.scalars).setText(tr(
+            'ui.scene_layers.density_scalars' if density else 'ui.scene_layers.scalars'
+        ))
+        self.density_threshold.setToolTip(tr('ui.scene_layers.density_threshold_hint'))
+        self.form.setRowVisible(self.density_threshold, density)
+        self.form.setRowVisible(self.colormap, density and style['scalars'])
+        self.form.setRowVisible(self.scalar_bar, density and style['scalars'])
         self.form.setRowVisible(self.color, not style['scalars'])
         self.form.setRowVisible(self.line_width, representation != 'surface' or style['edges'])
         self.form.setRowVisible(self.point_size, representation == 'control-net')
         self.form.setRowVisible(self.lighting, representation == 'surface')
-        self.form.setRowVisible(self.scalars, 'case' in style)
-        self.form.setRowVisible(self.edges, representation == 'surface' and 'case' in style)
+        self.form.setRowVisible(self.scalars, 'case' in style or density)
+        self.form.setRowVisible(self.edges, representation == 'surface' and ('case' in style or density))
         for key, widget in (("opacity", self.opacity), ("line_width", self.line_width),
                             ("point_size", self.point_size), ("lighting", self.lighting),
-                            ("scalars", self.scalars), ("edges", self.edges)):
+                            ("scalars", self.scalars), ("edges", self.edges),
+                            ("density_threshold", self.density_threshold), ("colormap", self.colormap),
+                            ("scalar_bar", self.scalar_bar)):
+            if key not in style:
+                continue
             widget.blockSignals(True)
-            if key in ('lighting', 'scalars', 'edges'):
+            if key == 'colormap':
+                widget.setCurrentIndex(widget.findData(style[key]))
+            elif key in ('lighting', 'scalars', 'edges', 'scalar_bar'):
                 widget.setChecked(style[key])
             else:
                 widget.setValue(style[key])
@@ -257,9 +285,14 @@ class SceneLayers(QWidget):
 
 
 def layer_style(mesh_key: str, representation: str, color: str, *, visible: bool = True,
-                opacity: float = 1.) -> dict:
+                opacity: float = 1., density: bool = False) -> dict:
     """Describe a layer without depending on Qt or VTK actor instances."""
     geometry = theme_manager.palette.viewer.geometry
-    return dict(mesh_key=mesh_key, representation=representation, color=color, visible=visible,
-                opacity=opacity, line_width=geometry.result_line_width,
-                point_size=geometry.control_point_size, lighting=True, scalars=False, edges=False)
+    style = dict(mesh_key=mesh_key, representation=representation, color=color, visible=visible,
+                 opacity=opacity, line_width=geometry.result_line_width,
+                 point_size=geometry.control_point_size, lighting=True, scalars=False, edges=False)
+    if density:
+        style.update(density_threshold=CONSTANT.KERNEL.VISUALIZATION.SIMP_DENSITY_THRESHOLD_RATIO,
+                     colormap=theme_manager.palette.viewer.render.result_colormap,
+                     scalar_bar=True, scalars=True)
+    return style
