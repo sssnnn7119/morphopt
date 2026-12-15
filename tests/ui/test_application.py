@@ -34,6 +34,23 @@ def test_result_logs_are_available_without_completed_iterations(tmp_path):
     assert results.log_files == ()
 
 
+@pytest.mark.parametrize("chunks", [
+    [b"first\r\nsecond\r\n"],
+    [b"first\r", b"\nsecond\r", b"\n"],
+    [b"first\nsecond\n"],
+])
+def test_result_log_reader_normalizes_line_endings_across_poll_boundaries(tmp_path, chunks):
+    path = tmp_path / "morphopt.log"
+    reader = ResultLogReader()
+    received = []
+    for chunk in chunks:
+        with path.open("ab") as stream:
+            stream.write(chunk)
+        _, text = reader.read(path)
+        received.append(text)
+    assert "".join(received) == "first\nsecond\n"
+
+
 def test_result_log_reader_handles_appends_partial_utf8_and_new_runs(tmp_path):
     path = tmp_path / "morphopt.log"
     path.write_bytes(b"initial\n")

@@ -94,7 +94,7 @@ jobs:
       - name: Install Linux CAD runtime, fonts and floating window manager
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y libglu1-mesa fonts-noto-cjk openbox
+          sudo apt-get install -y libglu1-mesa fonts-noto-cjk openbox python3-gi
           openbox > "$RUNNER_TEMP/openbox.log" 2>&1 &
       - uses: actions/download-artifact@v7
         with:

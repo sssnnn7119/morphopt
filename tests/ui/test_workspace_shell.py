@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QDockWidget, QTreeWidget, QWidget
@@ -655,7 +657,7 @@ def test_fea_page_constructs_and_can_be_left_during_worker_start(monkeypatch):
     assert page.export_location.currentData() == 'nodes'
     assert set(page.field_checks) == {'coordinates', 'displacement', 'deformed_coordinates', 'rp_coordinates', 'rp_displacement', 'rp_rotation', 'rp_deformed_coordinates', 'element_coordinates', 'gauss_coordinates', 'energy', 'stress', 'strain'}
     # Starting is an active QProcess state even before the child has launched.
-    page._process.start('/bin/sleep', ['1'])
+    page._process.start(sys.executable, ['-c', 'import time; time.sleep(30)'])
     window.navigation.setCurrentIndex(0)
     assert page.is_running()
     page.close_cleanup()

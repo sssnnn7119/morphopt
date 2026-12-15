@@ -102,7 +102,7 @@ def test_asset_list_is_lazy_updates_references_and_preserves_selection(app, tmp_
     path.unlink()
     browser.reload_button.click()
     assert browser.stack.currentWidget() is browser.message
-    assert str(path) in browser.message.text()
+    assert repr(str(path)) in browser.message.text()
     browser.close()
 
 

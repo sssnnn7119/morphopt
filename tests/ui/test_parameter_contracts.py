@@ -8,6 +8,7 @@ import ast
 import base64
 import inspect
 import os
+from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 
@@ -122,7 +123,10 @@ def test_part_fields_reach_constructor_or_explicit_base_parameter(kind, spec, tm
             str(tmp_path / "morphopt_assets" / "selected.inp")
             if key == "mesh_file" else part.get_field(key)
         )
-        assert kwargs[key] == expected
+        if key == "mesh_file":
+            assert Path(kwargs[key]) == Path(expected)
+        else:
+            assert kwargs[key] == expected
 
 
 @pytest.mark.parametrize("kind,spec", R.LOAD_TYPES.items())
