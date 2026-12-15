@@ -17,6 +17,8 @@ def dialog():
     app = QApplication.instance() or QApplication([])
     widget = QuickstartDialog(ProblemLibrary.create_blank())
     widget.show()
+    widget.activateWindow()
+    assert QTest.qWaitForWindowActive(widget)
     app.processEvents()
     yield widget
     widget.close()

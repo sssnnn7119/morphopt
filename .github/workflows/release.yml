@@ -1,0 +1,160 @@
+name: Build, test and publish
+
+on:
+  push:
+    branches: [main, develop]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, develop]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build distributions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check release version
+        shell: python
+        run: |
+          import os
+          import tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          if os.environ["GITHUB_REF_TYPE"] == "tag":
+              tag = os.environ["GITHUB_REF_NAME"]
+              if tag != f"v{version}":
+                  raise SystemExit(f"Tag {tag} must match package version v{version}")
+          print(f"MorphOpt {version}")
+      - name: Build sdist and wheel from sdist
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v6
+        with:
+          name: distributions
+          path: dist/*
+          if-no-files-found: error
+
+  tests:
+    name: Test (${{ matrix.name }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-24.04
+            arch: x64
+            qt: xcb
+          - name: windows-x86_64
+            os: windows-2022
+            arch: x64
+            qt: windows
+          - name: macos-arm64
+            os: macos-15
+            arch: arm64
+            qt: cocoa
+    env:
+      PYTHONUTF8: "1"
+      QT_API: pyside6
+      QT_QPA_PLATFORM: ${{ matrix.qt }}
+      QT_SCALE_FACTOR: "1"
+      MPLBACKEND: Agg
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.arch }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Configure Qt and OpenGL display
+        uses: pyvista/setup-headless-display-action@v3
+        with:
+          qt: true
+          pyvista: false
+      - name: Install Linux CAD runtime, fonts and floating window manager
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y libglu1-mesa fonts-noto-cjk openbox
+          openbox > "$RUNNER_TEMP/openbox.log" 2>&1 &
+      - uses: actions/download-artifact@v7
+        with:
+          name: distributions
+          path: dist
+      - name: Install CPU PyTorch
+        if: runner.os != 'macOS'
+        run: python -m pip install "torch==2.9.1" --index-url https://download.pytorch.org/whl/cpu
+      - name: Install the built wheel and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary=:all: dist/*.whl "pytest>=8"
+          python -m pip check
+      - name: Check installed package, UI resources and entry points
+        working-directory: ${{ runner.temp }}
+        run: python -I "$GITHUB_WORKSPACE/scripts/ci/check_install.py"
+      - name: Run the full suite against the installed wheel
+        working-directory: ${{ runner.temp }}
+        run: >-
+          python -m pytest "$GITHUB_WORKSPACE/tests"
+          -o pythonpath= -o faulthandler_timeout=120
+          --junitxml="$RUNNER_TEMP/tests.xml"
+      - name: Retain test reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: tests-${{ matrix.name }}
+          path: ${{ runner.temp }}/tests.xml
+          if-no-files-found: warn
+
+  ci:
+    name: CI
+    needs: [build, tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all build and test jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json
+          import os
+          results = json.loads(os.environ["RESULTS"])
+          if any(job["result"] != "success" for job in results.values()):
+              raise SystemExit("Distribution build and all three platform tests must pass")
+
+  publish-pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: ci
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/p/morphopt
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

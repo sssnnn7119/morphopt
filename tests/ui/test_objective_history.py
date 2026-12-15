@@ -39,6 +39,8 @@ def test_numeric_objective_edits_commit_once_after_complete_input(kind, key, tex
     editor = ObjectiveEditor()
     editor.set_problem(problem)
     editor.show()
+    editor.activateWindow()
+    assert QTest.qWaitForWindowActive(editor)
     app.processEvents()
     fields = editor._term_fields[0]
     if kind == "workspace":
