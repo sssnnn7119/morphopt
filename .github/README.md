@@ -10,7 +10,7 @@
 
 Each target installs the published native dependencies, runs `pip check`, verifies the installed UI resources and both UI entry points, and runs the complete test suite against the wheel. Linux uses Xvfb and Openbox; Windows uses Mesa; macOS uses its native display. CUDA-only tests skip on hosted runners without a GPU. ARM64 Linux and Windows are outside this matrix.
 
-Pushes and pull requests to `main` or `develop`, merge queues, and manual runs execute these checks. Protect the release branch with the aggregate **CI** check. A failure or cancellation on any platform blocks publication.
+Pull requests targeting `main` or `develop`, pushes to `main` (including PR merges), merge queues, version tags, and manual runs execute these checks. Direct pushes to `develop` do not start a separate CI run; updates to an open PR still run its PR checks. Protect the release branch with the aggregate **CI** check. A failure or cancellation on any platform blocks publication.
 
 ## PyPI setup
 
@@ -39,6 +39,8 @@ The tag must match the package version exactly. All three platform tests must pa
 ## 中文说明
 
 流水线覆盖 Linux x64、Windows x64 和 macOS ARM64，均使用 Python 3.12。先构建源码包，再从源码包构建通用 wheel；三个平台安装同一个 wheel，检查依赖、中文和英文资源、UI 入口，并运行完整测试。Linux 使用 Xvfb 和 Openbox 浮动窗口管理器，Windows 使用 Mesa，macOS 使用原生显示。无 GPU 的运行器跳过 CUDA 专项测试，Linux ARM64 和 Windows ARM64 不在当前支持矩阵中。
+
+直接推送 `develop` 不触发独立的 CI。面向 `main` 或 `develop` 的 PR 及其后续更新、合并到 `main`、合并队列、版本标签和手动执行均触发检查。
 
 首次发布前，在 PyPI 的 `morphopt` 项目中配置可信发布者：所有者 `sssnnn7119`、仓库 `morphopt`、工作流 `release.yml`、环境 `pypi`；同时在 GitHub 建立同名环境。认证采用 OIDC，无需保存 PyPI 密钥。
 
