@@ -128,7 +128,7 @@ flowchart TD
 
 `BoundaryPart` 与 `CADPart` 共用 `CADMeshingMixin`，并继承 `BasePart` 与可更新协议，管理有序曲面。曲面 0 为外边界，后续曲面为内腔，法向按此顺序设置，用户不输入 `flip`；`define_surfaces()` 声明曲面。子类重写 `prepare_geometry()`、`assemble_geometry()` 和 `define_mesh_sets()`，提供封闭边界、外壳与内腔组装及逐曲面集合，并在网格后处理中匹配设计曲面的节点。公共 mixin 通过模板流程调度这些方法，共用体网格生成、面集命名和阶次转换。
 
-CAD/STEP 边界使用 OCC 表面环；包含 CPGEO/STL 的边界使用离散几何表面环。两种表示均构成带内腔的体，通过同一 `CADHistory.mesh()` 入口交给 TorchFEA 划分并提取有限元网格。原有独立的 INP 写入与回读管线已移除。曲面输出显式接收 `pools`，省略时同步输出，不访问全局控制器的进程池。
+CAD/STEP 边界使用 OCC 表面环；包含 CPGEO/STL 的边界使用离散几何表面环。两种表示均构成带内腔的体，通过同一 `CADHistory.mesh_data()` 入口交给 TorchFEA 划分并提取有限元网格。原有独立的 INP 写入与回读管线已移除。曲面输出显式接收 `pools`，省略时同步输出，不访问全局控制器的进程池。
 
 `CADPart.to_boundary_part(asset_directory="morphopt_assets")` 将一个最终 CAD 实体拆为外壳与内腔壳体，各自保存为 STEP 与面名称映射文件，并创建引用这些资产的 `BREPSurface`。转换保留 `face_N` 和 `face_N_nodes`，另建立逐壳体的 `surface_i_All` 表面集与同名节点集。显示三角网格由 STEP 按需生成，不参与体几何重建。转换不自动拟合控制点；需要形状优化时，可将指定面转换为 NURBS 并启用内部控制点更新。使用方式见[CAD 转换接口](../script-reference.md#cad-to-boundary)。
 
@@ -171,7 +171,7 @@ CAD/STEP 边界使用 OCC 表面环；包含 CPGEO/STL 的边界使用离散几�
        → 正则化单元与本构 → 有限元响应
 ```
 
-`SIMPScaledMaterial` 缩放基准本构的能量、应力与切线。`SIMPElementFgrad`、`SIMPElementFskew`、`SIMPElementHuHu_LuLu` 表达不同正则化实现，具体体单元通过相应组合类接入。
+`torchfea.topology.WeightedMaterialDefinition` 按高斯点权重缩放材料响应。启用空域正则化时，`torchfea.topology.FSkewPenaltyDefinition` 为同一单元块添加独立能量项。
 
 `initial_ratio` 是初始设计场控制值，不直接等于体积分数。`VolFrac` 对高斯点的 `ρ` 进行体积加权；`MinValue/MaxValue` 约束控制变量。`Sensitivity` 传递材料梯度，`DensityFieldMinimize` 为辅助正则化项。
 

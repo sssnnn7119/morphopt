@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-import torch
 import torchfea
 
 from ....constants import CONSTANT
@@ -17,6 +16,9 @@ def _positive(**values: float) -> None:
 
     Args:
         **values: Additional keyword arguments accepted by the shared interface.
+
+    Returns:
+        None.
     """
     for name, value in values.items():
         if not math.isfinite(value) or value <= 0:
@@ -35,16 +37,19 @@ class BoxPart(FixedPart):
         mesh_order: int = CONSTANT.UI.SCHEMA_FIELDS.PARTS.BOXPART.MESH_ORDER.DEFAULT,
         **kwargs,
     ) -> None:
-        """Initialize BoxPart and its configuration state.
+        """Set the box dimensions, target spacing and interpolation order.
 
         Args:
             length (float): Axial or geometric length in model length units.
             height (float): Geometric height in model length units.
-            depth (float): Current recursion or tree depth.
+            depth (float): Box extent along the z-axis in model length units.
             mesh_size (float): Target finite-element edge length in model length units.
             mesh_order (int): Finite-element interpolation order: 1 for linear, 2 for quadratic
                 elements.
             **kwargs: Additional keyword arguments accepted by the shared interface.
+
+        Returns:
+            None.
         """
         super().__init__(**kwargs)
         _positive(length=length, height=height, depth=depth, mesh_size=mesh_size)
@@ -59,18 +64,24 @@ class BoxPart(FixedPart):
         Returns:
             tuple: Dimensions, target size, interpolation order, and exterior selection name.
         """
-        return (self.length, self.height, self.depth, self.mesh_size, self.mesh_order, self.exterior_surface)
+        return (
+            self.length,
+            self.height,
+            self.depth,
+            self.mesh_size,
+            self.mesh_order,
+            self.exterior_surface,
+        )
 
-    def build_part(self, path_result=None, pools=None) -> torchfea.Part:
-        """Build part.
+    def build_part(self, path_result=None, pools=None) -> torchfea.part.PartDefinition:
+        """Generate a structured hexahedral mesh with named node and face sets.
 
         Args:
             path_result: Optimization result directory containing scripts and log subdirectories.
             pools: Optional multiprocessing pool for geometry preparation or export.
 
         Returns:
-            torchfea.Part: TorchFEA Part with geometry-derived selections and the requested element
-                order.
+            torchfea.part.PartDefinition: Box mesh with a C3D8 block and six face selections.
         """
         dimensions = [self.length, self.height, self.depth]
         axes = [
@@ -100,79 +111,33 @@ class BoxPart(FixedPart):
             ],
             axis=1,
         )
-        part = torchfea.Part(
-            torch.as_tensor(
-                nodes,
-                dtype=torch.get_default_dtype(),
-                device=torch.get_default_device(),
-            )
+        part = torchfea.part.PartDefinition(
+            torchfea.part.PartParameters(nodes), order=self.mesh_order
         )
-        part.add_element(
-            torchfea.elements.C3D8(
-                elems_index=torch.arange(len(cells), device=part.nodes.device),
-                elems=torch.as_tensor(cells, device=part.nodes.device),
-            ),
-            name="C3D8",
-        )
-        if self.mesh_order == 2:
-            part.convert_linear_to_quadratic_elements(["C3D8"], ["C3D8"])
-
-        node_coordinates = part.nodes.detach().cpu().numpy()
+        part.add_element(torchfea.elements.C3D8Definition(cells), "C3D8")
+        node_coordinates = nodes
         bounds = np.array(
             [[0.0, self.length], [0.0, self.height], [0.0, self.depth]],
             dtype=float,
         )
-        part.add_node_set("all", np.arange(len(node_coordinates), dtype=int))
-        axis_names = ("x", "y", "z")
-        for axis, axis_name in enumerate(axis_names):
-            part.add_node_set(
-                f"nodes_{axis_name}min",
-                np.flatnonzero(np.isclose(node_coordinates[:, axis], bounds[axis, 0])),
-            )
-            part.add_node_set(
-                f"nodes_{axis_name}max",
-                np.flatnonzero(np.isclose(node_coordinates[:, axis], bounds[axis, 1])),
-            )
-
-        all_surface_groups: list[tuple[np.ndarray, int]] = []
-        face_groups: dict[str, list[tuple[np.ndarray, int]]] = {
-            f"surface_{axis_name}{side}": []
-            for axis_name in axis_names
-            for side in ("min", "max")
-        }
-        for element in part.elems.values():
-            for element_indices, surface_index in element.extract_boundary_surface_set():
-                element_indices = np.asarray(element_indices, dtype=np.int64).reshape(-1)
-                if not len(element_indices):
-                    continue
-                element_index_tensor = torch.as_tensor(
-                    element_indices, dtype=torch.long, device=element._elems.device
-                )
-                local_face = element.surfaceid_map[int(surface_index)]
-                face_nodes = (
-                    element._elems[element_index_tensor][:, local_face]
-                    .detach()
-                    .cpu()
-                    .numpy()
-                )
-                face_coordinates = node_coordinates[face_nodes]
-                spans = np.ptp(face_coordinates.reshape(-1, 3), axis=0)
-                axis = int(np.argmin(spans))
-                coordinate = float(face_coordinates[..., axis].mean())
-                lower, upper = bounds[axis]
-                side = "min" if abs(coordinate - lower) <= abs(coordinate - upper) else "max"
-                group = (element_indices, int(surface_index))
-                all_surface_groups.append(group)
-                face_groups[f"surface_{axis_names[axis]}{side}"].append(group)
-
-        exterior_name = self.exterior_surface or "extern"
-        if exterior_name in face_groups:
+        part.add_node_set(np.arange(len(nodes)), "all")
+        # TorchFEA local face indices in the C3D8 connectivity above.
+        face_numbers = ((5, 3), (2, 4), (0, 1))
+        exterior = torchfea.surface.SurfaceDefinition()
+        for axis, label in enumerate("xyz"):
+            for end, suffix in enumerate(("min", "max")):
+                mask = np.isclose(node_coordinates[:, axis], bounds[axis, end])
+                part.add_node_set(np.flatnonzero(mask), f"nodes_{label}{suffix}")
+                rows = np.flatnonzero(mask[cells[:, 0 if end == 0 else 6]])
+                side = face_numbers[axis][end]
+                surface = torchfea.surface.SurfaceDefinition()
+                surface.add_group("C3D8", rows, side)
+                exterior.add_group("C3D8", rows, side)
+                part.add_surface(surface, f"surface_{label}{suffix}")
+        part.exterior_surface = self.exterior_surface or "extern"
+        if part.exterior_surface in part.surfaces:
             raise ValueError(
-                f"exterior_surface {exterior_name!r} conflicts with a box face set."
+                f"exterior_surface {part.exterior_surface!r} conflicts with a box face set."
             )
-        part.exterior_surface = exterior_name
-        part.add_surface_set(exterior_name, all_surface_groups)
-        for name, groups in face_groups.items():
-            if groups:
-                part.add_surface_set(name, groups)
+        part.add_surface(exterior, part.exterior_surface)
         return part

@@ -1,6 +1,4 @@
-import torch
-from torchfea import FEAController
-from torchfea.model.loads.body_force import BodyForce as TorchFEABodyForce
+import torchfea
 
 from .base_component import BaseFEAComponent
 
@@ -16,11 +14,14 @@ class BodyForce(BaseFEAComponent):
     """
 
     def __init__(self, element_name: str, instance_name: str = "final_model"):
-        """Initialize the BodyForce class.
+        """Select an instance and element block for a distributed body force.
 
         Args:
             element_name (str): Name of the selected element block.
             instance_name (str): Registered Instance name in the assembly.
+
+        Returns:
+            None.
         """
         super().__init__()
         self.instance_name = instance_name
@@ -38,11 +39,13 @@ class BodyForce(BaseFEAComponent):
 
     @force_density.setter
     def force_density(self, value: list[float]) -> None:
-        """
-        Set the force density values.
+        """Set the force density values.
 
         Args:
             value (list[float]): The new force density values [fx, fy, fz].
+
+        Returns:
+            None.
         """
         if len(value) != 3:
             raise ValueError("Force density must be a list of 3 floats.")
@@ -58,39 +61,28 @@ class BodyForce(BaseFEAComponent):
         """
         return 3
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the body force in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
-        """
-        body_force = TorchFEABodyForce(
-            instance_name=self.instance_name,
-            element_name=self.element_name,
-            force_density=self.force_density,
-        )
-        fe.assembly.add_load(body_force, name)
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
 
-    def apply_fea_value(self, fe: FEAController, name: str) -> None:
-        """Apply this load case's parameter values to the registered FE component.
+        Returns:
+            None: Updates the controller definition in place.
+        """
+        fe.definition.add_load(
+            torchfea.loads.BodyForceDefinition(self.instance_name, self.element_name), name
+        )
+
+    def load_parameters(self, values: list[float]) -> torchfea.loads.BodyForceParameters:
+        """Build the body force parameters for one load case.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
-        """
-        body_force: TorchFEABodyForce = fe.assembly.get_load(name)
-        device = body_force.force_density.device
-        body_force.force_density = torch.tensor(
-            self.force_density, dtype=torch.float64, device=device
-        )
+            values (list[float]): Force density components along the global axes.
 
-        # Update the cached values once the load has been initialized (the
-        # assembly sets ``_assembly`` before the element data exists)
-        if body_force._assembly is not None:
-            body_force._pdU_values = torch.einsum(
-                "i, ge, gea->eai",
-                body_force.force_density,
-                body_force._element.gaussian_weight,
-                body_force._element.shape_function_d0_gaussian,
-            ).flatten()
+        Returns:
+            torchfea.loads.BodyForceParameters: Native parameters for the selected case.
+        """
+        return torchfea.loads.BodyForceParameters(values)

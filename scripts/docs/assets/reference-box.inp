@@ -1,0 +1,33 @@
+*Heading
+Reference box
+*Part, name=ReferenceBox
+*Node
+1, 0, 0, 0
+2, 1, 0, 0
+3, 1, 1, 0
+4, 0, 1, 0
+5, 0, 0, 1
+6, 1, 0, 1
+7, 1, 1, 1
+8, 0, 1, 1
+*Element, type=C3D8
+1, 1, 2, 3, 4, 5, 6, 7, 8
+*Nset, nset=nodes_xmin
+1, 4, 5, 8
+*Nset, nset=nodes_xmax
+2, 3, 6, 7
+*Elset, elset=design
+1
+*Surface, type=ELEMENT, name=extern
+design, S1
+design, S2
+design, S3
+design, S4
+design, S5
+design, S6
+*Solid Section, elset=design, material=Rubber
+,
+*End Part
+*Material, name=Rubber
+*Hyperelastic, neo hooke
+0.5, 0.2

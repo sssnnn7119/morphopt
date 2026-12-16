@@ -1,6 +1,4 @@
-from torchfea import FEAController
-from torchfea.model.loads import Penalty_DoF
-from torchfea.model.loads.spring import Spring_RP_Point, Spring_RP_RP
+import torchfea
 
 from .base_component import BaseFEAComponent
 
@@ -15,10 +13,13 @@ class SpringToGround(BaseFEAComponent):
     """
 
     def __init__(self, rp_name: str) -> None:
-        """Initialize SpringToGround and its configuration state.
+        """Connect a reference point to a fixed anchor with a spring.
 
         Args:
             rp_name (str): Registered reference-point name.
+
+        Returns:
+            None.
         """
         self.rp_name = rp_name
         super().__init__()
@@ -48,6 +49,9 @@ class SpringToGround(BaseFEAComponent):
 
         Args:
             value (float): New spring stiffness coefficient.
+
+        Returns:
+            None.
         """
         self._values[0] = float(value)
 
@@ -66,6 +70,9 @@ class SpringToGround(BaseFEAComponent):
 
         Args:
             value (float): New undeformed spring length in model length units.
+
+        Returns:
+            None.
         """
         self._values[1] = float(value)
 
@@ -84,37 +91,37 @@ class SpringToGround(BaseFEAComponent):
 
         Args:
             value (list[float]): New ground-anchor coordinates [x, y, z] in model length units.
+
+        Returns:
+            None.
         """
         if len(value) != 3:
             raise ValueError("point must be a list of 3 floats [x, y, z].")
         self._values[2:5] = [float(value[0]), float(value[1]), float(value[2])]
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the ground spring in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
-        """
-        loadobj = Spring_RP_Point(
-            rp_name=self.rp_name,
-            point=self.point,
-            k=self.k,
-            rest_length=self.rest_length,
-        )
-        fe.assembly.add_load(loadobj, name)
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
 
-    def apply_fea_value(self, fe: FEAController, name: str) -> None:
-        """Apply this load case's parameter values to the registered FE component.
+        Returns:
+            None: Updates the controller definition in place.
+        """
+        fe.definition.add_load(torchfea.loads.SpringRpPointDefinition(self.rp_name), name)
+
+    def load_parameters(self, values: list[float]) -> torchfea.loads.SpringRpPointParameters:
+        """Build the ground spring parameters for one load case.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            values (list[float]): Stiffness, rest length and three anchor coordinates.
+
+        Returns:
+            torchfea.loads.SpringRpPointParameters: Native parameters for the selected case.
         """
-        loadobj: Spring_RP_Point = fe.assembly.get_load(name)
-        loadobj.k = self.k
-        loadobj.rest_length = self.rest_length
-        loadobj.point = self.point
+        return torchfea.loads.SpringRpPointParameters(values[0], values[2:5], values[1])
 
 
 class SpringBetweenRPs(BaseFEAComponent):
@@ -127,11 +134,14 @@ class SpringBetweenRPs(BaseFEAComponent):
     """
 
     def __init__(self, rp_name1: str, rp_name2: str) -> None:
-        """Initialize SpringBetweenRPs and its configuration state.
+        """Connect two reference points with a spring.
 
         Args:
             rp_name1 (str): Registered reference-point name at the first spring endpoint.
             rp_name2 (str): Registered reference-point name at the second spring endpoint.
+
+        Returns:
+            None.
         """
         self.rp_name1 = rp_name1
         self.rp_name2 = rp_name2
@@ -161,6 +171,9 @@ class SpringBetweenRPs(BaseFEAComponent):
 
         Args:
             value (float): New spring stiffness coefficient.
+
+        Returns:
+            None.
         """
         self._values[0] = float(value)
 
@@ -179,34 +192,37 @@ class SpringBetweenRPs(BaseFEAComponent):
 
         Args:
             value (float): New undeformed spring length in model length units.
+
+        Returns:
+            None.
         """
         self._values[1] = float(value)
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the reference-point spring in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
+
+        Returns:
+            None: Updates the controller definition in place.
         """
-        loadobj = Spring_RP_RP(
-            rp_name1=self.rp_name1,
-            rp_name2=self.rp_name2,
-            k=self.k,
-            rest_length=self.rest_length,
+        fe.definition.add_load(
+            torchfea.loads.SpringRpRpDefinition(self.rp_name1, self.rp_name2), name
         )
-        fe.assembly.add_load(loadobj, name)
 
-    def apply_fea_value(self, fe: FEAController, name: str) -> None:
-        """Apply this load case's parameter values to the registered FE component.
+    def load_parameters(self, values: list[float]) -> torchfea.loads.SpringRpRpParameters:
+        """Build the reference-point spring parameters for one load case.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            values (list[float]): Stiffness and rest length.
+
+        Returns:
+            torchfea.loads.SpringRpRpParameters: Native parameters for the selected case.
         """
-        loadobj: Spring_RP_RP = fe.assembly.get_load(name)
-        loadobj.k = self.k
-        loadobj.rest_length = self.rest_length
+        return torchfea.loads.SpringRpRpParameters(*values)
 
 
 class PenaltyDoF(BaseFEAComponent):
@@ -219,12 +235,15 @@ class PenaltyDoF(BaseFEAComponent):
     """
 
     def __init__(self, obj_name: str, s: int, obj_type: str = "auto") -> None:
-        """Initialize PenaltyDoF and its configuration state.
+        """Apply a quadratic penalty to one local degree of freedom.
 
         Args:
-            obj_name (str): Registered name of the objective or penalty term.
-            s (int): Design-variable displacement used in the curvature update.
-            obj_type (str): Expected interface class used to validate the supplied objective.
+            obj_name (str): Registered instance or reference-point name.
+            s (int): Zero-based degree-of-freedom index local to the target.
+            obj_type (str): Target kind, one of "auto", "instance" or "rp".
+
+        Returns:
+            None.
         """
         self.obj_name = obj_name
         self.s = int(s)
@@ -255,6 +274,9 @@ class PenaltyDoF(BaseFEAComponent):
 
         Args:
             value (float): New penalty coefficient applied to the selected degree of freedom.
+
+        Returns:
+            None.
         """
         self._values[0] = float(value)
 
@@ -274,32 +296,34 @@ class PenaltyDoF(BaseFEAComponent):
         Args:
             value (float): New prescribed generalized displacement of the constrained degree of
                 freedom.
+
+        Returns:
+            None.
         """
         self._values[1] = float(value)
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the degree-of-freedom penalty in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
+
+        Returns:
+            None: Updates the controller definition in place.
         """
-        loadobj = Penalty_DoF(
-            obj_name=self.obj_name,
-            s=self.s,
-            target=self.target,
-            k=self.k,
-            obj_type=self.obj_type,
+        fe.definition.add_load(
+            torchfea.loads.PenaltyDofDefinition(self.obj_name, self.s, self.obj_type), name
         )
-        fe.assembly.add_load(loadobj, name)
 
-    def apply_fea_value(self, fe: FEAController, name: str) -> None:
-        """Apply this load case's parameter values to the registered FE component.
+    def load_parameters(self, values: list[float]) -> torchfea.loads.PenaltyDofParameters:
+        """Build the degree-of-freedom penalty parameters for one load case.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            values (list[float]): Penalty stiffness and target displacement.
+
+        Returns:
+            torchfea.loads.PenaltyDofParameters: Native parameters for the selected case.
         """
-        loadobj: Penalty_DoF = fe.assembly.get_load(name)
-        loadobj.k = self.k
-        loadobj.target = self.target
+        return torchfea.loads.PenaltyDofParameters(*values)

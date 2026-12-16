@@ -1,5 +1,4 @@
-import copy
-import multiprocessing as mp
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -8,18 +7,12 @@ import torchfea
 import morphopt
 
 from ..constants import CONSTANT
-from .modelparams import FEAParams, Params
+from .modelparams import Params
 from .protocal import ProtocalHistory, ProtocalInitializable, ProtocalSavable
 
 
 class Solver(ProtocalInitializable, ProtocalSavable, ProtocalHistory):
-    """Solve ordered groups of named load cases on explicitly assigned worker devices.
-
-    Groups are independent tasks; cases within one group run sequentially and can warm-start
-    from the preceding result. Results are returned in load-case registration order. Debug mode
-    executes every group once in the calling process and restores the caller's default tensor
-    device and dtype.
-    """
+    """Submit independent chains of load cases to the native TorchFEA scheduler."""
 
     def __init__(
         self,
@@ -33,28 +26,31 @@ class Solver(ProtocalInitializable, ProtocalSavable, ProtocalHistory):
         Args:
             params (Params): Model parameters containing geometry, finite-element declarations, and
                 materials.
-            num_process (int): The number of processes to use for parallel computation. Defaults to
-                one process.
-            process_devices (list[str] | None): One device name for each process. Defaults to CPU
-                for every process.
+            num_process (int): The number of native workers to use for parallel computation. Defaults to
+                one worker.
+            process_devices (list[str] | None): One device name for each worker. Defaults to CPU
+                for every worker.
             task_step_list (list[list[str]] | None): Ordered groups of named load cases; cases
                 within a group use sequential warm starts.
+
+        Returns:
+            None.
         """
 
         super().__init__()
 
         self.params: Params = params
 
+        if num_process < 1:
+            raise ValueError("At least one TorchFEA worker is required.")
         self.num_process = num_process
         """
-        int: The number of processes to use for parallel computation.
+        int: The number of native workers to use for parallel computation.
         """
 
         self.process_devices = list(process_devices or [])
         if len(self.process_devices) > num_process:
-            raise ValueError(
-                "process_devices cannot contain more entries than num_process"
-            )
+            raise ValueError("process_devices cannot contain more entries than num_process")
         self.process_devices.extend(["cpu"] * (num_process - len(self.process_devices)))
 
         self.task_step_list = task_step_list
@@ -63,15 +59,21 @@ class Solver(ProtocalInitializable, ProtocalSavable, ProtocalHistory):
         """
 
     def initialize(self) -> None:
-        """Initialize the Solver state."""
+        """Initialize the Solver state.
+
+        Returns:
+            None.
+        """
         names = list(self.params.feamodel.fea_steps_params)
         if not names:
             raise ValueError("At least one named load case is required.")
         groups = self.task_step_list or []
         registered = [name for group in groups for name in group]
         if len(set(registered)) != len(registered) or not set(registered) <= set(names):
-            raise ValueError("Solver task groups must reference existing load cases without duplicates.")
-        # Each nested list is one pool task; unassigned cases default to
+            raise ValueError(
+                "Solver task groups must reference existing load cases without duplicates."
+            )
+        # Each nested list is one native step chain; unassigned cases default to
         # separate singleton tasks in load-case registration order.
         self.task_step_list = [*groups, *[[name] for name in names if name not in registered]]
 
@@ -80,89 +82,52 @@ class Solver(ProtocalInitializable, ProtocalSavable, ProtocalHistory):
 
         Args:
             iteration (int): The current iteration number.
-        """
-
-    def solve(self, U_guess: dict[str, np.ndarray | None] | None = None) -> dict[str, torchfea.solver.StaticResult]:
-        """Solve every configured load-case group and restore registration-order results.
-
-        When no explicit guesses are supplied, try previous-iteration solutions only for fixed
-        geometry. Each worker group solves its cases sequentially; an absent case guess uses the
-        preceding case's solution within that group.
-
-        Args:
-            U_guess (dict[str, np.ndarray | None] | None): Optional mapping from every requested
-                load-case name to generalized coordinates or None. None enables automatic
-                previous-iteration guesses.
 
         Returns:
-            dict[str, torchfea.solver.StaticResult]: Converged results keyed in load-case
-                registration order, moved to the caller's default device.
-
-        Raises:
-            ValueError: A finite-element load case fails to converge.
+            None.
         """
+
+    def solve(
+        self, U_guess: dict[str, np.ndarray | None] | None = None
+    ) -> dict[str, torchfea.solver.StaticResult]:
+        """Solve chains of load cases using the native TorchFEA workers.
+
+        Args:
+            U_guess (dict[str, np.ndarray | None] | None): Initial coordinates by root name.
+                None loads the previous iteration when geometry is fixed. Child steps inherit
+                their parent solution.
+
+        Returns:
+            dict[str, torchfea.solver.StaticResult]: Converged results in load-case registration
+                order.
+        """
+        fe = morphopt.controller.objfun.fe
+        options = fe.solver.options
+        options.worker_devices = self.process_devices
+        fe.set_solver(torchfea.solver.StaticImplicitSolver(options))
+        for group in self.task_step_list:
+            parent = None
+            for name in group:
+                fe.solver.add_step(self.params.feamodel.work_condition(name), parent=parent)
+                parent = name
 
         if U_guess is None:
             U_guess = self._previous_solution()
-
-        pool = morphopt.controller.pools
-        debug_mode = morphopt.controller._debug_mode
-        process_devices = (
-            {mp.current_process().name: self.process_devices[0]}
-            if debug_mode else {
-                worker.name: self.process_devices[index]
-                for index, worker in enumerate(pool._pool)
-            }
-        )
-
-        fe_cpu = copy.deepcopy(morphopt.controller.objfun.fe)
-        fe_cpu.change_device(torch.device("cpu"))
-
-        tasks = [
-            {
-                "fe": fe_cpu,
-                "feamodel": self.params.feamodel,
-                "step_names": group,
-                "process_devices": process_devices,
-                "U_guess": [U_guess[step] for step in group] if U_guess is not None else None,
-                "path_result": morphopt.controller.path_result,
-            }
-            for group in self.task_step_list
-        ]
-        if debug_mode:
-            # Keep every case in the debugger process and solve it only once.
-            device, dtype = torch.get_default_device(), torch.get_default_dtype()
-            try:
-                grouped_results = [
-                    self._solve_FEA(**{**task, "fe": copy.deepcopy(fe_cpu)})
-                    for task in tasks
-                ]
-            finally:
-                torch.set_default_device(device)
-                torch.set_default_dtype(dtype)
-        else:
-            pending = [pool.apply_async(self._solve_FEA, kwds=task) for task in tasks]
-            grouped_results = [result.get() for result in pending]
-        indexed_results = {
-            name: result
-            for group, results in zip(self.task_step_list, grouped_results)
-            for name, result in zip(group, results)
+        roots = {group[0] for group in self.task_step_list if group}
+        guesses = {
+            name: torch.as_tensor(value, dtype=torch.float64, device="cpu")
+            for name, value in (U_guess or {}).items()
+            if name in roots and value is not None
         }
-
-        output: dict[str, torchfea.solver.StaticResult] = {}
-        for step_name in self.params.feamodel.fea_steps_params:
-            step_result = indexed_results[step_name]
-            morphopt.controller.objfun.fe._change_device_recursive(
-                step_result, torch.get_default_device()
-            )
-            if not step_result.converged:
+        fe.solver.set_initial_guess(guesses)
+        solved = fe.solve()
+        results = {result.name: result for result in solved}
+        for result in results.values():
+            if not result.converged:
                 raise ValueError(
-                    f"FEA did not converge for load case {step_name!r}"
+                    f"FEA did not converge for load case {result.name!r} (backend {result.backend})"
                 )
-            output[step_name] = step_result
-
-        del fe_cpu
-        return output
+        return {name: results[name] for name in self.params.feamodel.fea_steps_params}
 
     def _previous_solution(self) -> dict[str, np.ndarray | None] | None:
         """Load previous-iteration coordinates only for fixed-geometry models.
@@ -184,79 +149,11 @@ class Solver(ProtocalInitializable, ProtocalSavable, ProtocalHistory):
         for step_name in self.params.feamodel.fea_steps_params:
             path = (
                 morphopt.controller.path_result
-                + f"/log/femodel&results/result_{step_name}_iter_{iteration}.npz"
+                + f"/log/femodel&results/result_{step_name}_iter_{iteration}.tres"
             )
-            try:
-                result = torchfea.solver.StaticResult.load(path)
-            except FileNotFoundError:
+            if not Path(path).is_file():
                 guesses[step_name] = None
             else:
-                guesses[step_name] = result.GC.detach().cpu().numpy()
+                result = torchfea.solver.StaticResult.load(path)
+                guesses[step_name] = result.gc.detach().cpu().numpy() if result.converged else None
         return guesses if any(guess is not None for guess in guesses.values()) else None
-
-    @classmethod
-    def _solve_FEA(
-        cls,
-        fe: torchfea.FEAController,
-        feamodel: FEAParams,
-        step_names: list[str],
-        process_devices: dict[str, str],
-        U_guess: list[np.ndarray | None] | None = None,
-        path_result: str | None = None,
-    ) -> list[torchfea.solver.StaticResult]:
-        """Solve one ordered load-case group on its assigned worker device.
-
-        Args:
-            fe (torchfea.FEAController): TorchFEA controller whose assembly is modified or solved.
-            feamodel (FEAParams): Finite-element declarations and named load-case parameters.
-            step_names (list[str]): Load-case names in the order solved within this worker task.
-            process_devices (dict[str, str]): Worker process names mapped to their assigned PyTorch
-                device strings. This worker's process name must be present.
-            U_guess (list[np.ndarray | None] | None): Optional per-case initial generalized
-                coordinate arrays in step_names order; a None entry uses the preceding solved state
-                or the assembly initial state.
-            path_result (str | None): Existing optimization result directory containing the log
-                subdirectory used for solver output.
-
-        Returns:
-            list[torchfea.solver.StaticResult]: Solutions in step_names order; each converged state
-                initializes the next case unless an explicit guess is supplied.
-        """
-        import os
-
-        os.environ["KMP_DUPLICATE_LIB_OK"] = "True"
-        torchfea.enable_logging(
-            log_file=os.path.join(path_result, "log", "torchfea.log")
-        )
-
-        current_process_name = mp.current_process().name
-        device_now = process_devices[current_process_name]
-        torch.set_default_device(device_now)
-        print(f"Process {current_process_name} uses device: {device_now}")
-
-        torch.set_default_dtype(torch.float64)
-        torch.cuda.empty_cache()
-        # construct the FEA
-        fe.change_device(device_now)
-
-        # Task-local guesses follow step_names, not global load-step order.
-        U0 = fe.assembly._GC.to(torch.get_default_device())
-
-        result_list = []
-        for i in range(len(step_names)):
-            if U_guess is not None and U_guess[i] is not None:
-                U0 = torch.from_numpy(U_guess[i]).to(
-                    dtype=torch.float64, device=torch.get_default_device()
-                )
-            feamodel.process_fea(fe=fe, step_name=step_names[i])
-            result: torchfea.solver.StaticResult = fe.solve(
-                GC0=U0.to(torch.get_default_device()), if_initialize=False
-            )
-
-            result_list.append(result)
-            fe._change_device_recursive(result, torch.device("cpu"))
-            U0 = result.GC.detach().clone()
-
-        del fe
-        torch.cuda.empty_cache()
-        return result_list

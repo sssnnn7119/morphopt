@@ -6,6 +6,7 @@ import importlib
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -107,7 +108,7 @@ def test_controller_copies_script_assets_into_restart_directory(tmp_path, monkey
     assert (copied_script_dir / "morphopt_assets" / "mesh_abcd.inp").read_bytes() == b"mesh"
 
 
-@pytest.mark.skipif(not shutil.which("gio") or os.name == "nt", reason="requires Linux GIO")
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("gio"), reason="requires Linux GIO")
 @pytest.mark.parametrize("on_path", [False, True])
 def test_desktop_launcher_finds_ui_after_archive_is_moved(tmp_path, on_path):
     from morphopt.utils.paths import write_result_launcher
@@ -130,7 +131,16 @@ def test_desktop_launcher_finds_ui_after_archive_is_moved(tmp_path, on_path):
     if on_path:
         env["PATH"] = str(tmp_path / "preferred") + os.pathsep + env["PATH"]
     desktop = moved / "Open MorphOpt.desktop"
-    subprocess.run(["gio", "launch", desktop], env=env, check=True, timeout=10)
+    # GLib 2.80's gio CLI constructs the entry from a keyfile and loses %k.
+    # Load it by filename, as desktop file managers do, to exercise the real launcher.
+    launch = (
+        "from gi.repository import Gio; import sys; "
+        "app = Gio.DesktopAppInfo.new_from_filename(sys.argv[1]); "
+        "assert app is not None; app.launch([], None)"
+    )
+    system_python = shutil.which("python3", path=os.defpath)
+    assert system_python is not None
+    subprocess.run([system_python, "-c", launch, str(desktop)], env=env, check=True, timeout=10)
     deadline = time.monotonic() + 5
     while not report.exists() and time.monotonic() < deadline:
         time.sleep(0.02)

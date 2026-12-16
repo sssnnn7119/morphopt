@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import multiprocessing as mp
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
 import torchfea
-from torchfea.model.assembly import WorkCondition
 
 import morphopt
 from morphopt.optcore.solver import Solver
@@ -18,7 +17,8 @@ def test_core_solver_restores_previous_iteration_for_warm_start(monkeypatch) -> 
 
     class Result:
         def __init__(self, value: float) -> None:
-            self.GC = torch.tensor([value])
+            self.gc = torch.tensor([value])
+            self.converged = True
 
     def load(path: str) -> Result:
         loaded_paths.append(path)
@@ -40,14 +40,16 @@ def test_core_solver_restores_previous_iteration_for_warm_start(monkeypatch) -> 
         ),
     )
 
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
     guess = solver._previous_solution()
 
     assert {name: step.tolist() for name, step in guess.items()} == {
-        "compression": [1.0], "bending": [2.0],
+        "compression": [1.0],
+        "bending": [2.0],
     }
     assert loaded_paths == [
-        "/tmp/morphopt-run/log/femodel&results/result_compression_iter_3.npz",
-        "/tmp/morphopt-run/log/femodel&results/result_bending_iter_3.npz",
+        "/tmp/morphopt-run/log/femodel&results/result_compression_iter_3.tres",
+        "/tmp/morphopt-run/log/femodel&results/result_bending_iter_3.tres",
     ]
 
 
@@ -59,41 +61,53 @@ def test_previous_solution_is_empty_for_first_iteration_or_variable_geometry(
         pytest.fail(f"Must not load a previous result: {path}")
 
     monkeypatch.setattr(torchfea.solver.StaticResult, "load", staticmethod(unexpected_load))
-    monkeypatch.setattr(morphopt, "controller", SimpleNamespace(
-        history=SimpleNamespace(iteration=iteration), path_result="/tmp/morphopt-run",
-    ))
+    monkeypatch.setattr(
+        morphopt,
+        "controller",
+        SimpleNamespace(
+            history=SimpleNamespace(iteration=iteration),
+            path_result="/tmp/morphopt-run",
+        ),
+    )
     part = morphopt.BoundaryPart() if variable else morphopt.BasePart()
-    solver = Solver(params=SimpleNamespace(
-        geometry=SimpleNamespace(interfaces={"fixed": morphopt.BasePart(), "part": part}),
-        feamodel=SimpleNamespace(fea_steps_params={"compression": {}, "bending": {}}),
-    ))
+    solver = Solver(
+        params=SimpleNamespace(
+            geometry=SimpleNamespace(interfaces={"fixed": morphopt.BasePart(), "part": part}),
+            feamodel=SimpleNamespace(fea_steps_params={"compression": {}, "bending": {}}),
+        )
+    )
 
     assert solver._previous_solution() is None
 
 
 @pytest.mark.parametrize("has_saved_result", [True, False])
 def test_previous_solution_loads_saved_result_and_leaves_missing_step_empty(
-    monkeypatch, tmp_path, has_saved_result
+    monkeypatch, tmp_path, has_saved_result, iteration_model
 ) -> None:
     directory = tmp_path / "log" / "femodel&results"
     directory.mkdir(parents=True)
     if has_saved_result:
-        result = torchfea.solver.StaticResult(
-            GC=torch.tensor([1.0, 2.0]), work_conditions=WorkCondition(), model_hash="fixed-mesh",
+        result = iteration_model[2]
+        result.save(str(directory / "result_compression_iter_3.tres"))
+    monkeypatch.setattr(
+        morphopt,
+        "controller",
+        SimpleNamespace(
+            history=SimpleNamespace(iteration=3),
+            path_result=str(tmp_path),
+        ),
+    )
+    solver = Solver(
+        params=SimpleNamespace(
+            geometry=SimpleNamespace(interfaces={"fixed": morphopt.BasePart()}),
+            feamodel=SimpleNamespace(fea_steps_params={"compression": {}, "bending": {}}),
         )
-        result.save(str(directory / "result_compression_iter_3.npz"))
-    monkeypatch.setattr(morphopt, "controller", SimpleNamespace(
-        history=SimpleNamespace(iteration=3), path_result=str(tmp_path),
-    ))
-    solver = Solver(params=SimpleNamespace(
-        geometry=SimpleNamespace(interfaces={"fixed": morphopt.BasePart()}),
-        feamodel=SimpleNamespace(fea_steps_params={"compression": {}, "bending": {}}),
-    ))
+    )
 
     guesses = solver._previous_solution()
 
     if has_saved_result:
-        np.testing.assert_array_equal(guesses["compression"], [1.0, 2.0])
+        np.testing.assert_array_equal(guesses["compression"], result.gc.numpy())
         assert guesses["bending"] is None
     else:
         assert guesses is None
@@ -107,132 +121,125 @@ def test_previous_solution_loads_saved_result_and_leaves_missing_step_empty(
 def test_part_interface_transfers_variable_marker_to_assembly(variable) -> None:
     class Part(morphopt.BasePart):
         def build_part(self, path_result=None, pools=None):
-            return torchfea.Part(torch.zeros((1, 3)))
+            return torchfea.part.PartDefinition(torchfea.part.PartParameters(torch.zeros((1, 3))))
 
     interface = Part(part_name="part")
     interface.is_variable = variable
     interface.initialize()
-    assembly = torchfea.Assembly()
+    assembly = torchfea.assembly.AssemblyDefinition()
 
     interface.add_to_assembly(assembly)
 
     assert assembly.get_part("part").is_variable is variable
 
 
-@pytest.mark.parametrize("debug_mode", [False, True])
-def test_solve_passes_previous_result_or_empty_guess_to_each_task(monkeypatch, debug_mode) -> None:
-    names = ["compression", "bending", "gravity", "extension"]
-    guesses = dict(zip(names, [np.array([7.0]), None, np.array([9.0]), None]))
-    submitted = []
-    debug_calls = []
-    original_dtype = torch.get_default_dtype()
-
-    class Model:
-        def change_device(self, device):
-            pass
-
-        def _change_device_recursive(self, result, device):
-            pass
-
-    class Pool:
-        _pool = [SimpleNamespace(name="worker-1"), SimpleNamespace(name="worker-2")]
-
-        def apply_async(self, function, kwds):
-            submitted.append(kwds)
-            results = [
-                SimpleNamespace(GC=torch.tensor([float(names.index(step))]), converged=True)
-                for step in kwds["step_names"]
-            ]
-            return SimpleNamespace(get=lambda: results)
-
-    def solve_in_debug(**kwargs):
-        debug_calls.append(kwargs)
-        torch.set_default_dtype(
-            torch.float64 if original_dtype == torch.float32 else torch.float32
-        )
-        return [
-            SimpleNamespace(GC=torch.tensor([float(names.index(step))]), converged=True)
-            for step in kwargs["step_names"]
-        ]
-
-    monkeypatch.setattr(morphopt, "controller", SimpleNamespace(
-        objfun=SimpleNamespace(fe=Model()), _debug_mode=debug_mode, pools=Pool(),
-        path_result="/tmp/morphopt-run",
-    ))
+@pytest.mark.parametrize("warm_start", [True, False])
+def test_native_worker_groups_and_root_guesses(monkeypatch, iteration_model, warm_start):
+    _, fe, previous = iteration_model
+    model = morphopt.FEAParams()
+    model.add_interface(model.BodyForce("C3D8", "body-1"), "body_force")
+    for index, name in enumerate(["a", "b", "c", "d"], 1):
+        model.add_step(name, {"body_force": [index * 0.001, 0, 0]})
     solver = Solver(
-        params=SimpleNamespace(feamodel=SimpleNamespace(fea_steps_params=dict.fromkeys(names))),
-        num_process=2, task_step_list=[[names[2], names[0]], [names[3], names[1]]],
+        params=SimpleNamespace(feamodel=model),
+        num_process=2,
+        task_step_list=[["c", "a"], ["b", "d"]],
     )
-    monkeypatch.setattr(solver, "_previous_solution", lambda: guesses)
-    monkeypatch.setattr(solver, "_solve_FEA", solve_in_debug)
-
-    results = solver.solve()
-    assert torch.get_default_dtype() == original_dtype
-
-    calls = debug_calls if debug_mode else submitted
-    assert len(calls) == 2  # Each group is solved once, including debugger mode.
-    assert not (submitted if debug_mode else debug_calls)
-    np.testing.assert_array_equal(calls[0]["U_guess"], [[9.0], [7.0]])
-    assert calls[1]["U_guess"] == [None, None]
-    assert list(results) == names
-    assert [result.GC.item() for result in results.values()] == [0, 1, 2, 3]
-
-    submitted.clear()
-    debug_calls.clear()
-    solver.solve(U_guess={name: np.array([value]) for name, value in zip(names, [3., 4., 5., 6.])})
-    np.testing.assert_array_equal(calls[0]["U_guess"], [[5.0], [3.0]])
-    np.testing.assert_array_equal(calls[1]["U_guess"], [[6.0], [4.0]])
-    assert torch.get_default_dtype() == original_dtype
+    solver.initialize()
+    monkeypatch.setattr(morphopt, "controller", SimpleNamespace(objfun=SimpleNamespace(fe=fe)))
+    guesses = {name: previous.gc.numpy() for name in "abcd"} if warm_start else {}
+    dtype, device = torch.get_default_dtype(), torch.get_default_device()
+    results = solver.solve(guesses)
+    assert list(results) == list("abcd")
+    assert fe.solver.options.worker_devices == ["cpu", "cpu"]
+    assert [fe.solver.get_parent(name) for name in "abcd"] == ["c", None, None, "b"]
+    assert all(result.converged for result in results.values())
+    torch.testing.assert_close(results["b"].gc, previous.gc, atol=1e-7, rtol=1e-5)
+    assert torch.get_default_dtype() == dtype and torch.get_default_device() == device
 
 
-@pytest.mark.parametrize("guesses,expected", [
-    (None, [100.0, 103.0, 104.0, 106.0]),
-    ([None, None, None, None], [100.0, 103.0, 104.0, 106.0]),
-    ([10.0, 20.0, 30.0, 40.0], [10.0, 20.0, 30.0, 40.0]),
-    ([None, 20.0, None, 40.0], [100.0, 20.0, 21.0, 40.0]),
-])
-def test_worker_selects_each_guess_or_previous_load_step(monkeypatch, guesses, expected) -> None:
-    monkeypatch.setattr(torchfea, "enable_logging", lambda **kwargs: None)
-    monkeypatch.setattr(torch, "set_default_device", lambda device: None)
-    monkeypatch.setattr(torch, "set_default_dtype", lambda dtype: None)
-    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
-    used_guesses = []
-    processed_steps = []
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda:0",
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
+        ),
+    ],
+)
+def test_two_worker_adjoint_matches_finite_difference(monkeypatch, tmp_path, device):
+    from morphopt.optcore.objfunc import ObjectiveFunction
+    from morphopt.postprocess._runtime import torch_defaults
 
-    class Model:
-        assembly = SimpleNamespace(_GC=torch.tensor([100.0], dtype=torch.float64))
+    class Objective(ObjectiveFunction):
+        def objective_function(self):
+            return sum(
+                self.motion(case, "tip")[0] + self.jacobian(case, "tip", "force")[0, 0]
+                for case in self.fe_results
+            )
 
-        def change_device(self, device):
-            pass
+    class Parameters:
+        def obtain_design_sensitivity_vars(self, assembly):
+            return {"materials": torch.tensor([10.0])}
 
-        def solve(self, GC0, if_initialize):
-            used_guesses.append(GC0.detach().clone())
-            assert not if_initialize
-            return SimpleNamespace(GC=GC0 + self.step + 1)
+        def modify_assembly(self, values, assembly):
+            material = assembly.get_part("body").get_element("C3D8").get_material()
+            material.parameters = torchfea.materials.LinearElasticParameters(
+                values["materials"][0], 0.3
+            )
 
-        def _change_device_recursive(self, result, device):
-            pass
+    monkeypatch.setattr(morphopt, "controller", morphopt.Controller(str(tmp_path)))
+    with torch_defaults(torch.float64, device):
+        part = morphopt.BoxPart(length=1, height=1, depth=1, mesh_size=1, mesh_order=1).get_part()
+        part.elements["C3D8"].add_material(
+            torchfea.materials.LinearElasticDefinition(
+                torchfea.materials.LinearElasticParameters(10.0, 0.3)
+            )
+        )
+        model = torchfea.assembly.AssemblyDefinition()
+        model.add_part(part, "body")
+        model.add_instance(torchfea.assembly.InstanceDefinition("body"), "block")
+        model.add_boundary(
+            torchfea.boundarys.BoundaryConditionDefinition("block", "nodes_xmin"), "base"
+        )
+        model.add_reference_point(
+            torchfea.assembly.ReferencePointDefinition(
+                torchfea.assembly.ReferencePointParameters([1, 0.5, 0.5])
+            ),
+            "tip",
+        )
+        model.add_constraint(
+            torchfea.constraints.CoupleDefinition("block", "nodes_xmax", "tip"), "rigid"
+        )
+        model.add_load(torchfea.loads.ConcentrateForceDefinition("tip"), "force")
+        fe = torchfea.FEAController(
+            model, torchfea.solver.StaticOptions(worker_devices=["cpu", "cpu"], tolerance=1e-8)
+        )
+        for case, force in [("a", 0.001), ("b", 0.002)]:
+            fe.solver.add_step(
+                torchfea.assembly.WorkCondition(
+                    case, {"force": torchfea.loads.ConcentrateForceParameters([force, 0, 0])}
+                )
+            )
+        fe.initialize()
+        objective = Objective()
+        objective.fe = fe
+        objective.jacobian_needed = ["force"]
+        params = Parameters()
 
-    names = ["gravity", "compression", "bending", "extension"]
-    indices = {name: step for name, step in zip(names, [2, 0, 1, 3])}
+        def evaluate(modulus):
+            params.modify_assembly({"materials": torch.tensor([modulus])}, fe.definition)
+            fe.initialize()
+            objective.fe_results = {s.name: s for s in fe.solve()}
+            return objective.evaluate().item()
 
-    def process_fea(fe, step_name):
-        processed_steps.append(step_name)
-        fe.step = indices[step_name]
-
-    initial_guesses = None if guesses is None else [
-        None if value is None else np.array([value], dtype=np.float32)
-        for value in guesses
-    ]
-    results = Solver._solve_FEA(
-        fe=Model(), feamodel=SimpleNamespace(process_fea=process_fea),
-        step_names=names, process_devices={mp.current_process().name: "cpu"},
-        U_guess=initial_guesses, path_result="/tmp/morphopt-run",
-    )
-
-    assert processed_steps == names
-    assert [guess.item() for guess in used_guesses] == expected
-    assert all(guess.dtype == torch.float64 for guess in used_guesses)
-    assert [result.GC.item() for result in results] == [
-        guess + indices[step] + 1 for guess, step in zip(expected, processed_steps)
-    ]
+        initial = evaluate(10.0)
+        gradient = objective.sensitivity_analysis(params)["materials"]
+        assert gradient.device == torch.device(device)
+        derivative = gradient.item()
+        assert objective.evaluate().item() == pytest.approx(initial)
+        delta = 1e-3
+        difference = (evaluate(10.0 + delta) - evaluate(10.0 - delta)) / (2 * delta)
+        assert difference < 0
+        assert derivative == pytest.approx(difference, rel=1e-5)

@@ -19,11 +19,12 @@ from .bsp_constraints import (
     BspZMirrorConstraint,
     BspZPeriodicityConstraint,
 )
+from .grouped_basis import GroupedBasis
 
 if TYPE_CHECKING:
     from multiprocessing.pool import Pool
 
-    from torchfea.cad.builder import OCCBuilder
+    from torchfea_cad.builder import OCCBuilder
 
     from ...optcore.modelparams.parts.cad_part import CADMeshingMixin
 
@@ -469,11 +470,8 @@ class BspSurface(ControlPointSurface):
         )
         indices = torch.stack([indices_pts, indices_cps], dim=0).reshape(2, -1)
 
-        return self._map(
-            torch.from_numpy(weights).to(torch.get_default_device()).flatten(),
-            indices,
-            num_pts=uv.shape[0],
-        )
+        grid = GroupedBasis(indices, len(uv), (self._cps.new_tensor(weights).flatten(),))
+        return grid(self._cps)[0]
 
     def get_normals(self, uv: torch.Tensor) -> torch.Tensor:
         """Get the normals of the surface at the given UV coordinates.
@@ -500,16 +498,10 @@ class BspSurface(ControlPointSurface):
         )
         indices = torch.stack([indices_pts, indices_cps], dim=0).reshape(2, -1)
 
-        rdu = self._map(
-            torch.from_numpy(weightsdu).to(torch.get_default_device()).flatten(),
-            indices,
-            num_pts=uv.shape[0],
-        )
-        rdv = self._map(
-            torch.from_numpy(weightsdv).to(torch.get_default_device()).flatten(),
-            indices,
-            num_pts=uv.shape[0],
-        )
+        grid = GroupedBasis(indices, len(uv), (
+            self._cps.new_tensor(weightsdu).flatten(), self._cps.new_tensor(weightsdv).flatten(),
+        ))
+        rdu, rdv = grid(self._cps)
         normals = torch.cross(rdv, rdu, dim=1)
         normals = normals / torch.norm(normals, dim=1, keepdim=True)
         return normals * (1 if self.flip else -1)

@@ -3,12 +3,12 @@ os.environ["MPLBACKEND"] = "Agg"
 import math
 import morphopt
 import torchfea
+import torchfea_cad
 from typing import Any
 
 
 import numpy as np
 import torch
-import torchfea
 
 
 mu_material = 0.482
@@ -97,56 +97,33 @@ def _build_finger_part():
             for k in range(len(z) - 1)
         ]
     )
-    tags = np.arange(len(cells))
     centres = nodes[cells].mean(axis=1)
     design = (centres[:, 0] > root_depth) & (centres[:, 0] < finger_depth - skin_depth)
-    part = torchfea.Part(torch.as_tensor(nodes, dtype=torch.get_default_dtype()))
-    # Construct the exterior before splitting, so internal interfaces are not
-    # accidentally exposed as contact surfaces. Element tags remain unique.
-    whole = torchfea.elements.C3D8(
-        elems_index=torch.as_tensor(tags), elems=torch.as_tensor(cells)
-    )
-    exterior = whole.extract_boundary_surface_set()
-    contact = []
-    for ids, side in exterior:
-        face_nodes = cells[ids][:, whole.surfaceid_map[side]]
-        selected = np.all(np.isclose(nodes[face_nodes, 0], finger_depth), axis=1)
-        if selected.any():
-            contact.append((ids[selected], side))
+    part = torchfea.part.PartDefinition(torchfea.part.PartParameters(nodes), order=2)
     for name, mask in [("design", design), ("solid", ~design)]:
-        part.add_element(
-            torchfea.elements.C3D8(
-                elems_index=torch.as_tensor(tags[mask]),
-                elems=torch.as_tensor(cells[mask]),
-            ),
-            name=name,
-        )
-    part.add_node_set("all", np.arange(len(nodes)))
-    part.add_node_set("root", np.flatnonzero(np.isclose(nodes[:, 0], 0.0)))
-    part.add_node_set("symmetry", np.flatnonzero(np.isclose(nodes[:, 2], 0.0)))
-    part.add_surface_set("extern", exterior)
-    part.add_surface_set("contact", contact)
-    # Convert both regions together so interface midside nodes are shared.
-    # Node sets also gain midside nodes for all boundary conditions.
-    part.convert_linear_to_quadratic_elements(["design", "solid"], ["design", "solid"])
+        part.add_element(torchfea.elements.C3D8Definition(cells[mask]), name)
+    part.add_node_set(np.arange(len(nodes)), "all")
+    part.add_node_set(np.flatnonzero(np.isclose(nodes[:, 0], 0.0)), "root")
+    part.add_node_set(np.flatnonzero(np.isclose(nodes[:, 2], 0.0)), "symmetry")
+    # Side 3 is the outer x face. Use rows local to the solid block.
+    contact = np.flatnonzero(np.isclose(nodes[cells[~design, 1], 0], finger_depth))
+    part.add_surface(torchfea.surface.SurfaceDefinition([("solid", contact, 3)]), "contact")
     return part
 
 
 def _force_displacement(objective, step_index):
     step = f"load_case_{step_index + 1}"
-    objective.set_step(step)
-    assembly = objective.fe.assembly
-    rgc = assembly._GC2RGC(objective.fe_results[step].GC)
-    reference_point = assembly.get_reference_point("RPCylinder")
-    displacement = rgc[reference_point._RGC_index].reshape(-1)[0]
-    drive = assembly.get_load("Drive")
-    force = 2 * drive.k * (displacement - drive.target)
+    displacement = objective.motion(step, "RPCylinder")[0]
+    drive = objective.fe.solver.get_step(step).load_parameters["Drive"]
+    force = 2 * drive.k.to(displacement) * (displacement - drive.target.to(displacement))
     return force, -displacement
 
+
 def _volume_fraction(objective):
-    elements = objective.fe.assembly._parts["finger"].elems["design"]
-    ratio = elements.materials["material-0"].scale
-    weights = elements.gaussian_weight
+    runtime = objective.assembly(next(iter(objective.fe_results)))
+    elements = runtime.get_part("finger").get_element("design")
+    ratio = elements.get_material("matrix").get_material_ratio()
+    weights = elements.get_weights()
     return (weights * ratio).sum() / weights.sum()
 
 
@@ -160,19 +137,12 @@ class FingerPartBuilder(morphopt.BasePart):
 
 class CylinderPartBuilder(morphopt.BasePart):
     def build_part(self, path_result=None, pools=None):
-        cad = torchfea.cad.CADModel()
-        history = cad.add_part(self.part_name)
         half_thickness = finger_width / 2
-        history.add_cylinder(
-            x=finger_depth + initial_gap / 2,
-            y=-half_thickness,
-            z=0.0,
-            dx=0.0,
-            dy=2 * half_thickness,
-            dz=0.0,
-            radius=object_diameter / 2,
+        cylinder = torchfea_cad.Cylinder(
+            id="cylinder", x=finger_depth + initial_gap / 2, y=-half_thickness, z=0.0,
+            dx=0.0, dy=2 * half_thickness, dz=0.0, radius=object_diameter / 2,
         )
-        return cad.mesh_part(self.part_name, mesh_size=mesh_size)
+        return morphopt.CADPart(mesh_size=mesh_size, mesh_order=1).add_operation(cylinder).get_part()
 
 
 class ForceObjective(morphopt.ObjectiveFunction):
@@ -338,6 +308,13 @@ class ThisController(morphopt.Controller):
                     elementname='solid',
                     density=1.08e-09,
                 ), name='solid')
+
+                self.add_interface(morphopt.HomogeneousMaterial(
+                    material_parameters=self.models.NeoHookeanLnJParams(mu=0.482, kappa=4.8),
+                    part_name='cylinder',
+                    elementname='C3D4',
+                    density=1.08e-09,
+                ), name='cylinder_material')
 
         def __init__(self) -> None:
             super().__init__(

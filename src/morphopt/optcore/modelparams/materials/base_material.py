@@ -26,7 +26,7 @@ class BaseMaterial(BaseModelComponent):
         elementname: str = "",
         density: float = CONSTANT.KERNEL.MATERIAL.DEFAULT_DENSITY,
     ) -> None:
-        """Initialize BaseMaterial and its configuration state.
+        """Select the part and element blocks receiving the material.
 
         Args:
             part_name (str): Registered Part name referenced by instances, loads, or material
@@ -36,6 +36,9 @@ class BaseMaterial(BaseModelComponent):
             elementname (str): Element-family or element-set name; an empty selection applies to all
                 families when supported.
             density (float): Mass density in the model's consistent mass and length units.
+
+        Returns:
+            None.
         """
         super().__init__()
         self.part_name = str(part_name or "").strip()
@@ -72,6 +75,9 @@ class BaseMaterial(BaseModelComponent):
 
         Args:
             value (str): New registered component name.
+
+        Returns:
+            None.
         """
         self._name = str(value)
 
@@ -90,40 +96,46 @@ class BaseMaterial(BaseModelComponent):
 
         Args:
             value (float): New density.
+
+        Returns:
+            None.
         """
         self._density = float(value)
 
     def target_elements(
         self,
-        assembly: torchfea.Assembly,
-    ) -> list[tuple[str, torchfea.elements.Element_3D]]:
+        assembly: torchfea.assembly.AssemblyDefinition,
+    ) -> list[tuple[str, torchfea.elements.Element3DDefinition]]:
         """Return the selected element families from the target Part.
 
         Args:
-            assembly (torchfea.Assembly): TorchFEA assembly containing the registered Parts,
-                Instances, loads, and reference points.
+            assembly (torchfea.assembly.AssemblyDefinition): TorchFEA assembly containing the
+                registered Parts, Instances, loads, and reference points.
 
         Returns:
-            list[tuple[str, torchfea.elements.Element_3D]]: The selected element families from the
-                target Part.
+            list[tuple[str, torchfea.elements.Element3DDefinition]]: The selected element families
+                from the target Part.
         """
         part = assembly.get_part(self.part_name)
         if self.elementname:
-            if self.elementname not in part.elems:
+            if self.elementname not in part.elements:
                 raise KeyError(
                     f"Element {self.elementname!r} does not exist on Part "
                     f"{self.part_name!r}."
                 )
-            return [(self.elementname, part.elems[self.elementname])]
-        if not part.elems:
+            return [(self.elementname, part.elements[self.elementname])]
+        if not part.elements:
             raise ValueError(f"Part {self.part_name!r} contains no elements.")
-        return list(part.elems.items())
+        return list(part.elements.items())
 
     def set_materials(self, fe: torchfea.FEAController) -> None:
         """Assign this interface to its target elements.
 
         Args:
             fe (torchfea.FEAController): TorchFEA controller whose assembly is modified or solved.
+
+        Returns:
+            None.
         """
         raise NotImplementedError
 

@@ -76,7 +76,7 @@ After constructing the set of construction parameters, it cannot be assumed that
 
 ```text
 Params.create_feamodel()
-├── GeometryParams.generate() → torchfea.Assembly
+├── GeometryParams.generate() → torchfea.assembly.AssemblyDefinition
 │   └── For each Part interface, there is an add_to_assembly() method.
 ├── FEAParams.create_fea(assembly) → FEAController + Load/Boundary/Solver
 ├── MaterialsParams.set_materials(fe)
@@ -89,7 +89,7 @@ Params.create_feamodel()
 
 ## 5 Part, Instance, and Geometry Caching
 
-One `BasePart` interface constructs a `torchfea.Part`, and declares one or more instances of this component. The fixed geometry inherits from `FixedPart`, which is responsible for managing grid caching and collection access properties; the general `BasePart` is used to build the current grid each time.
+One `BasePart` interface constructs a `torchfea.part.PartDefinition`, and declares one or more instances of this component. The fixed geometry inherits from `FixedPart`, which is responsible for managing grid caching and collection access properties; the general `BasePart` is used to build the current grid each time.
 
 | Members | Responsibility |
 |---|---|
@@ -100,7 +100,7 @@ One `BasePart` interface constructs a `torchfea.Part`, and declares one or more 
 | `get_part()` | BasePart constructs the current grid; FixedPart reuses the existing fixed grid. |
 | `add_to_assembly()` | Add parts, outer surfaces, and declared instances. |
 | `FixedPart` | It is a base class for fixed geometries, enabling unified management of `_part` and cache invalidations. |
-| `FixedPart.node_sets`、`surface_sets`、`element_sets` | Directly accessing the cached internal collection of `torchfea.Part` – no data replication required. |
+| `FixedPart.node_sets`、`surface_sets`、`element_sets` | Directly accessing the cached internal collection of `torchfea.part.PartDefinition` – no data replication required. |
 | `surface_set_names`、`node_set_names` | Name of the collection; describes the boundary geometry and topology of the surface. Mesh indices are not cached. |
 | `clear_mesh_cache()` | Clear the cached grid data related to the fixed geometry, so that it can be re-generated during the next query. |
 | `is_variable` | Determine whether the geometry or grid structure can change during optimization processes. |
@@ -115,12 +115,12 @@ BoxPart, CADPart, and INPPart all inherit from FixedPart, and only maintain one 
 | Type | Achieving location | Construction features |
 |---|---|---|
 | `BoxPart` | `parts/box_part.py` | Structured cuboid structure. The unit block is `C3D8`, along with a set of coordinate planes. |
-| `CADPart` | `parts/cad_part.py` | Ordered. `torchfea.cad` operations are organized in a grid format. |
+| `CADPart` | `parts/cad_part.py` | Ordered. `torchfea_cad` operations are organized in a grid format. |
 | `INPPart` | `parts/inp_part.py` | Select and import the Part from the supported INP contents. |
 | `BoundaryPart` | `shapeopt/boundary_part.py` | The parametric design of the outer boundary and inner cavity is detailed in [Shape update](optimization.md#shape). |
 | `OffsetBoundaryPart` | `codesign/offset_boundary_part.py` | A solid layer with a bias at the inner cavity boundary |
 
-The `define_operations()` in CAD is separated from the finite element `build_part()`. For STEP export, directly use `torchfea.cad.export_step(operations, path)`. It is sufficient to save the local CAD entities without requiring the generation of a solid mesh. For details on UI operations, refer to [Application services](ui-application.md#cad).
+The `define_operations()` in CAD is separated from the finite element `build_part()`. For STEP export, directly use `torchfea_cad.export_step(operations, path)`. It is sufficient to save the local CAD entities without requiring the generation of a solid mesh. For details on UI operations, refer to [Application services](ui-application.md#cad).
 
 `CADMeshingMixin.build_part()` organizes the common construction process according to `prepare_geometry → assemble_geometry → mesh_geometry → define_mesh_sets → postprocess_mesh`. CADPart and BoundaryPart share the modeling process through this mixin. The fixed grid caching is provided only by the FixedPart base class of CADPart. Each stage is invoked through instance methods, and the specific implementation is overridden by subclasses. The default geometric description comes from the CAD operation history; `BoundaryPart` overrides the geometric preparation, boundary assembly, surface collection definition, and post-processing of nodes. Both types of components share TorchFEA’s volume grid extraction, face set naming, and second-order conversion. `OffsetBoundaryPart._postprocess_part()` Offset elements are added before the second-order conversion.
 
@@ -128,7 +128,7 @@ The `define_operations()` in CAD is separated from the finite element `build_par
 |---|---|---|
 | `prepare_geometry()` | The declared CAD operations are being performed. | Call the geometric preparation APIs of each surface, and obtain the ordered surfaces. |
 | `assemble_geometry()` | Creating `CADHistory` from the operation list | Integrate the self-boundary assembly method with the execution entry point of the same `CADHistory`. |
-| `mesh_geometry()` | Called `CADHistory.mesh()` | Inherit common implementations |
+| `mesh_geometry()` | Called `CADHistory.mesh_data()` | Inherit common implementations |
 | `define_mesh_sets()` | Define the geometric surfaces and node sets. | Call the surface collection defined in the parent class, and then add the `surface_i_All` group. |
 | `postprocess_mesh()` | Execution unit expansion and grid level conversion | After matching the design surface nodes, the parent class's processing will be invoked. |
 
@@ -136,7 +136,7 @@ The `define_operations()` in CAD is separated from the finite element `build_par
 
 When the BREP shape update is enabled, `BREPSurface` summarizes the NURBS control points of the selected surface as part of the design variables. `NURBSFace` uses `bspmap` basis functions to establish a differentiable mapping between the finite element nodes and the control points. The boundary-related control points remain fixed. Before each redivision, the surface writes the current control points back to the STEP file. This process verifies the trimmed edges and the closed solids, and then the unified CADPart division process generates the next round of meshes. The optimized archive saves the control points, while the preview and surface export functions allow the current shape to be displayed and exported.
 
-BREP topology inspection and STEP export use `torchfea.cad.occ_session()` sessions for previewing and dividing shared locks. Topology inspections do not generate meshes. Surface conversion first removes the original entity's ownership relationship, and then the updated surfaces are assembled into a closed shell. Plane conversion simultaneously moves the external contours and holes. `.brep.json` preserves logical identities and sets; Gmsh entity tags are only used in the current session. For more information on interfaces, see [Script reference](../script-reference.md#brep-topology).
+BREP topology inspection and STEP export use `torchfea_cad.occ_session()` sessions for previewing and dividing shared locks. Topology inspections do not generate meshes. Surface conversion first removes the original entity's ownership relationship, and then the updated surfaces are assembled into a closed shell. Plane conversion simultaneously moves the external contours and holes. `.brep.json` preserves logical identities and sets; Gmsh entity tags are only used in the current session. For more information on interfaces, see [Script reference](../script-reference.md#brep-topology).
 
 The parent class does not select the implementation based on `BoundaryPart` or its geometric description type. The surface prepares the geometric files through `prepare_geometry()`, and then `load_geometry()` calls the corresponding loading method of CADPart. BSP and `BREPSurface` use STEP for loading, while CPGEO and fixed STL use discrete grids for loading. BoundaryPart assembles the shell and cavity according to the surface’s discrete geometric capabilities, and selects the appropriate Gmsh kernel based on the surface’s discrete geometric characteristics.
 
@@ -167,12 +167,12 @@ flowchart TB
 
 | Method | Parameters | Return value and handling details |
 |---|---|---|
-| `build_part(path_result, pools)` | `path_result: str \| None` is the output directory. `pools: Pool \| None` supplies an optional process pool for surface export. | Returns a `torchfea.Part` after geometry preparation, solid assembly, meshing, set definition and postprocessing. |
+| `build_part(path_result, pools)` | `path_result: str \| None` is the output directory. `pools: Pool \| None` supplies an optional process pool for surface export. | Returns a `torchfea.part.PartDefinition` after geometry preparation, solid assembly, meshing, set definition and postprocessing. |
 | `prepare_geometry(path_result, pools)` | It’s the same as `build_part()`. | CADPart returns `list[CADOperation]`; BoundaryPart synchronizes all surfaces and prepares the geometric input, returning `list[BaseSurface]`. |
 | `assemble_geometry(geometry)` | CADPart receives the CAD operation sequence; BoundaryPart receives the list of ordered surfaces. | `CADHistory`: Declaring that the entity construction process for this component has not yet completed, and the finite element mesh has not been generated. |
-| `mesh_geometry(geometry)` | `geometry: CADHistory` | `torchfea.Part`; Use TorchFEA to generate and extract the finite element mesh. |
-| `define_mesh_sets(part)` | `part: torchfea.Part` | `None`; In-situ definitions of `face_N` and `face_N_nodes`; BoundaryPart is defined separately as `surface_i_All` |
-| `postprocess_mesh(part)` | `part: torchfea.Part` | `torchfea.Part`; The BoundaryPart first matches the design surface nodes, and then performs unit expansion and second-order transformation for common implementations. |
+| `mesh_geometry(geometry)` | `geometry: CADHistory` | `torchfea.part.PartDefinition`; Use TorchFEA to generate and extract the finite element mesh. |
+| `define_mesh_sets(part)` | `part: torchfea.part.PartDefinition` | `None`; In-situ definitions of `face_N` and `face_N_nodes`; BoundaryPart is defined separately as `surface_i_All` |
+| `postprocess_mesh(part)` | `part: torchfea.part.PartDefinition` | `torchfea.part.PartDefinition`; The BoundaryPart first matches the design surface nodes, and then performs unit expansion and second-order transformation for common implementations. |
 
 At `path_result=None`, BoundaryPart allocates temporary geometric directories through `workdir()`. `pools=None` indicates the synchronized export of surfaces; the native CAD operations of CADPart do not use this process pool.
 
@@ -226,12 +226,12 @@ The following methods serve as support for the public interface. They are not us
 | Method | Parameters and return types | Responsibilities |
 |---|---|---|
 | `_complete_face_names(tags)` | `tags: Iterable[int]`; returning to `None` | Unused `face_N` has been allocated to unnamed Gmsh faces. Existing source faces will remain intact. |
-| `_name_geometry_faces(part)` | `part: torchfea.Part`; returning to `None` | Replace the Gmsh surface and node sets generated by TorchFEA with stable names. |
+| `_name_geometry_faces(part)` | `part: torchfea.part.PartDefinition`; returning to `None` | Replace the Gmsh surface and node sets generated by TorchFEA with stable names. |
 | `_single_solid(operations)` | `operations: Sequence[CADOperation]`; returning to `tuple[int, list[int]]` | Executed the historical CAD operations. It was confirmed that there is only one solid element remaining. The solid’s number and the sorted order of the faces have been returned. |
 | `_inspect_shells(context, *, operations, shells)` | Current execution context, source operation tuple, and output list; returned as `list[tuple[int, int]]`. | Query the closed shells, sort them in descending order based on the volume they enclose, and write the original face indices of each shell into `shells`. |
 | `_build_shell(context, *, operations, face_indices, face_map)` | Current execution context, source operation tuple, original surface index, and surface mapping output dictionary; returned as `list[tuple[int, int]]`. | Reconstruct the independent entities of the specified shell from the source CAD file, record the surface geometric features, and export them in STEP format for use. |
 | `BoundaryPart._assemble_surfaces(context, *, surfaces)` | `context: OCCBuilder`; `surfaces: list[BaseSurface]`; Return: `list[tuple[int, int]]` | Load case loading, defining external entities with the first shell, and defining internal cavities for the remaining shells. Also, record the surface grouping. |
-| `_postprocess_part(part)` | `part: torchfea.Part`; returning to `torchfea.Part` | Expand the element on the linear grid; by default, return it as it is. OffsetBoundaryPart adds a offset layer here. |
+| `_postprocess_part(part)` | `part: torchfea.part.PartDefinition`; returning to `torchfea.part.PartDefinition` | Expand the element on the linear grid; by default, return it as it is. OffsetBoundaryPart adds a offset layer here. |
 | `_Operation.apply_occ(context)` | `context: OCCBuilder`; returning to `list[tuple[int, int]]` | Execute the saved build callback to return the generated entities to TorchFEA. |
 
 The callback returns the `(dimension, entity_tag)` from Gmsh. The body entity dimension returned by the current build process is `3`. The type of `_Operation.action` is `Callable[[OCCBuilder], list[tuple[int, int]]]`. The configuration replication of the converted components is handled by `CADPart.to_boundary_part()`.
@@ -245,13 +245,13 @@ The callback returns the `(dimension, entity_tag)` from Gmsh. The body entity di
 | Interface phase | Method | Responsibility |
 |---|---|---|
 | Modeling | `modify_fea(fe, name)` | Add loads, boundaries, or connection objects to the model. |
-| Application in actual operating conditions | `apply_fea_value(fe, name)` | Pass the current value to the already created object. |
+| Case parameters | `load_parameters(values)` | Build native load parameters or return `None` for components without load parameters. |
 | Operating conditions configuration | `FEAParams.add_step(name)`、`set_step_params()` | Create a table listing the operating conditions, and fill in the values for the interface amplitude. |
-| To solve the problem before... | `FEAParams.process_fea(fe, step_name)` | Specified operating conditions for the application |
+| Before solving | `FEAParams.work_condition(step_name)` | Collect the selected parameters in a `torchfea.assembly.WorkCondition`. |
 
 Load cases include numerical lists of pressures, concentrated forces/torques, mechanical forces, springs, and degrees of freedom penalties. Fixed conditions, RP, coupling, and contact are not represented by the same list to determine the amplitude. Currently, `ReferencePointBoundaryCondition.num_values` is zero, so it cannot be inferred based on the functionality of external solvers to support any non-zero load case.
 
-`FEAParams.reinitialize()` sorts the interfaces and load cases according to specifications. The collection type sharing registration mechanism does not mean that the execution order of each type of object is completely consistent with their numerical meanings. For a complete set of parameters and load interfaces, please refer to [Script FEA reference](../script-reference.md#section-feaparams-定义要点).
+Load cases retain registration order. See the [FEA reference](../script-reference.md#section-feaparams-定义要点) for constructor arguments and load interfaces.
 
 <a id="section-材料分配与参数类型"></a>
 

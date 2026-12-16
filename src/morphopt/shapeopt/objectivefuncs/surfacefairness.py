@@ -201,7 +201,7 @@ class Fairness(BaseConstraints, ProtocalSavable):
         for index, surface in enumerate(part.surfaceinterfaces):
             if isinstance(surface, BspSurface) and surface.is_updatable:
                 self._compensation[index] = self._bsp_compensation(
-                    surface, surface.get_rdu(), surface.get_rdu2(),
+                    surface, *surface.get_derivatives(),
                 )
 
     def save(self, foldpath: str, iteration: int) -> None:
@@ -320,8 +320,7 @@ class Fairness(BaseConstraints, ProtocalSavable):
         factors = (factors[triangles] @ barycentric.T).reshape(-1)
         return self._cpgeo_penalty(
             quadrature_weights * factors,
-            surface.get_rdu(preload),
-            surface.get_rdu2(preload),
+            *surface.get_derivatives(preload),
         )
 
     @staticmethod

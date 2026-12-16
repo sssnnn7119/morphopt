@@ -216,10 +216,15 @@ $$
 **Code correspondence**: In `src/morphopt/optcore/solver.py`, `Solver.solve()` method:
 
 ```python
-def solve(self):
-    result = pools.apply_async(self._solve_FEA, ...)
-    # Using the implicit static solver of torchfea
-    result: torchfea.solver.StaticResult = fe.solve(...)
+options = fe.solver.options
+options.worker_devices = self.process_devices
+fe.set_solver(torchfea.solver.StaticImplicitSolver(options))
+for group in self.task_step_list:
+    parent = None
+    for name in group:
+        fe.solver.add_step(self.params.feamodel.work_condition(name), parent=parent)
+        parent = name
+results: list[torchfea.solver.StaticResult] = fe.solver.solve(fe.assembly)
 ```
 
 <a id="section-量纲分析"></a>
@@ -260,7 +265,7 @@ The objective function is defined through `morphopt.ObjectiveFunction`. The foll
 ```python
 class ObjectiveFunction(morphopt.ObjectiveFunction):
     def objective_function(self):
-        return self.fe_results[0].GC[-2]  # Z-component of the end displacement
+        return -self.motion("load_case_1", "RP_1")[2]
 ```
 
 <a id="section-工作空间优化tro2025jacobian"></a>
@@ -553,7 +558,7 @@ In the MorphOpt framework, the above calculations were performed automatically b
 
 1. **Obtain design variables**: Call `params.obtain_design_sensitivity_vars()` to merge the geometric control point $\mathbf{\Phi}_G$ with the material density control point $\mathbf{\Phi}_M$ into a unified design vector.
 2. **Defining differentiable mappings**: `apply_func` callback applies design variables to the assembly (modifies node coordinates, updates material properties). All operations ensure that the PyTorch computational graph remains traceable.
-3. **Call the sensitivity solver**: `solver.get_jacobian_sensitivity_multistep()` Auto-complete functionality:
+3. **Call the sensitivity solver**: Construct `torchfea.StaticSensitivityAnalyzer` from the model definition and converged results. Its `get_jacobian_sensitivity()` method performs the following operations:
    - Automatic differential calculation for $\partial\mathcal{J}/\partial U_k$ and $\partial\mathcal{J}/\partial J_{in}$
    - Assemble and solve the accompanying system of equations (5.5), (5.15), and (5.16).
    - Propagate all partial derivatives along the reverse direction of the computational graph.
@@ -847,7 +852,7 @@ while Not converged:
     Obtain design variables (control point coordinates).
     Defined apply_func: Design variables. → Modify the assembly
     Defined compute_objective_func: Objective function.
-    Call solver.get_jacobian_sensitivity_multistep()
+    Call analyzer.get_jacobian_sensitivity()
     ├── Automatic differentiation: calculating ∂Obj/∂U.
     ├── Solving adjoint equations (reusing the stiffness matrix decomposition method)
     └── Automatically send the gradient back to the control point.
@@ -881,14 +886,14 @@ Controller                    → Optimized main loop control (optcore/controlle
 ├── Solver                   → FEA Parallel solving (optcore/solver.py)
 │   └── torchfea.solver       → Implicit static solver + adjoint solution method
 ├── ObjectiveFunction         → Objective function + sensitivity analysis (optcore/objfunc.py)
-│   ├── compute_multistep_objective() → Definition of objectives for various operating conditions
+│   ├── objective_function() → Definition of objectives for various operating conditions
 │   ├── sensitivity_analysis()        → Automatic differential sensitivity calculation
-│   │   └── solver.get_jacobian_sensitivity_multistep()
+│   │   └── analyzer.get_jacobian_sensitivity()
 │   │       ├── apply_func (Modify the assembly.)
 │   │       ├── compute_objective_funcs (Target callback)
 │   │       ├── Automated solution generation (reusing K-matrix decomposition techniques)
 │   │       └── autograd Sending gradients back to the control point
-│   └── Jacobian                  → Jacobian information in the results (fe_result.jacobian)
+│   └── Jacobian                  → self.jacobian(step, name, load)
 └── Updaters                  → Sub-optimalizer dictionary (optcore/updaters.py)
     │                          define_updater() Use add_geometry_updater() for this purpose. /
     │                          add_geometry_updater() / add_material_updater() Classification statement,

@@ -260,6 +260,7 @@ class ViewerRenderStyle:
     """Collect shared mesh colors, lighting settings, and visualization-glyph dimensions."""
     background: str
     result_colormap: str = "viridis"
+    material_colormaps: tuple[str, ...] = ("viridis", "plasma", "inferno", "cividis", "gray")
     minimum_scalar_span: float = 1e-12
     orientation_axes_viewport: tuple[float, float, float, float] = (
         0.0,

@@ -461,7 +461,7 @@ morphopt/
 │   │   └── objectivefuncs/  ← Sensitivity、DensityFieldMinimize
 │   └── solver.py           ← 伴随法灵敏度求解
 ├── simp/
-│   └── simpmaterial.py     ← SIMP_BSPFieldMaterials、SIMPElementFskew/Fgrad/...
+│   └── simpmaterial.py     ← SIMP_BSPFieldMaterials
 └── task_scripts/          ← 协同设计任务脚本目录（示例）
 ```
 
@@ -474,12 +474,9 @@ MaterialsParams                 ← 聚合多个材料接口并拼接设计变�
   ├── SIMP_BSPFieldMaterials    ← C3D4/C3D8 等实体 SIMP 密度场
   └── HomogeneousMaterial        ← C3D6 壳等单元的均匀材料
 
-torchfea.elements.Element_3D
-  ├── SIMPElementFskew          ← Fskew 正则化
-  ├── SIMPElementFgrad          ← Fgrad 正则化（备选）
-  ├── SIMPElementHuHu_LuLu      ← 体积分量正则化（试验性）
-  └── SIMPElementC3D10          ← C3D10 + Fskew 继承组合（默认）
-         (C3D10, SIMPElementFskew)
+torchfea.elements.Element3DDefinition
+  ├── add_material → torchfea.topology.WeightedMaterialDefinition
+  └── add_energy   → torchfea.topology.FSkewPenaltyDefinition
 ```
 
 <a id="section-数据流示意"></a>
@@ -489,7 +486,7 @@ torchfea.elements.Element_3D
 ```
 Φ_G (CPGEO cps) ──→ modify_assembly() ──→ 壳层节点坐标
 Φ_M (BSP cps)   ──→ set_materials()   ──→ μ(χ), κ(χ), p(χ)  @ 高斯点
-                                         └─→ 替换为 SIMPElementC3D10
+                                         └─→ torchfea.topology
 FEA 求解 ──→ 目标函数 ──→ 伴随法 ──→ dJ/dΦ_G + dJ/dΦ_M
                                         ├──→ UpdaterOffsetBoundaryPart
                                         └──→ UpdaterSIMPMaterial
@@ -512,12 +509,15 @@ FEA 求解 ──→ 目标函数 ──→ 伴随法 ──→ dJ/dΦ_G + dJ/d�
 `OffsetBoundaryPart._build_shell_c3d6()` 在每次重建网格时执行，以 CPGEO 分界面为起点向气腔侧偏置并构建 C3D6 楔形单元（内腔曲面索引从 1 开始）：
 
 ```python
-def _build_shell_c3d6(self, part: torchfea.Part) -> torchfea.Part:
+from morphopt.optcore.mesh import mesh_controller
+
+def _build_shell_c3d6(self, part: torchfea.part.PartDefinition) -> torchfea.part.PartDefinition:
+    mesh = mesh_controller(part).initialize().get_part("mesh")
     # 获取 CPGEO 分界面上的三角网格（C3D4/C3D6 交界）
     tri_by_surface = {}
     for sidx in range(1, int(self.num_surface_interfaces)):
         surf_name = f"surface_{sidx}_All"
-        tri = part.surfaces.get_trimesh(surf_name)
+        tri = mesh.get_surface(surf_name).get_triangle_mesh().detach().cpu().numpy()
         tri_by_surface[sidx] = tri
 
     # 对每一层，沿法向反向（向气腔侧）偏移生成节点
@@ -528,10 +528,14 @@ def _build_shell_c3d6(self, part: torchfea.Part) -> torchfea.Part:
 
     # 构建 C3D6 楔形单元连接
     wedge6 = np.stack([n0, n1, n2, n3, n4, n5], axis=1)
-    part.add_element(element, name="C3D6")
+    part.parameters.nodes = nodes_all
+    part.add_element(torchfea.elements.C3D6Definition(wedge6), "C3D6")
 
     # 创建偏移表面（用于气压加载）
-    part.add_surface_set(surf_name_offset, [(elem_ids, 1)])
+    part.add_surface(
+        torchfea.surface.SurfaceDefinition([("C3D6", elem_ids, 1)]), surf_name_offset
+    )
+    return part
 ```
 
 <a id="section-解析法向量"></a>
@@ -662,22 +666,22 @@ def get_penalty_factor(self, designfield):
 #### 8.2.5 材料装配
 
 ```python
-def set_materials(self, fe):
-    # 替换单元类型（嵌入 Fskew 正则化）
-    elements_new = self.SIMPElementC3D10(elems_index=elements._elems_index,
-                                          elems=elements._elems,
-                                          penalfactor=self.voidpenalfactor)
-    
-    # 查询高斯积分点处的密度
-    designfield = self._map_bsp_designfield(gaussian_points_locations)
-    ratio_now = self.get_material_ratio(designfield)
-    
-    # 对当前接口所选的 TorchFEA 本构统一做 SIMP 空间缩放
-    materials = SIMPScaledMaterial(self.create_material(), ratio_now)
-    elements_new.set_materials(materials)
-    
-    # 每个高斯点独立惩罚因子
-    elements_new.penalfactor = self.get_penalty_factor(designfield) * self.voidpenalfactor
+# 以下片段假设已取得单元块 block 和对应的高斯点密度场 field。
+block.delete_material()
+block.add_material(
+    torchfea.topology.WeightedMaterialDefinition(
+        MaterialModels.create_material(self.material_parameters),
+        torchfea.topology.WeightedMaterialParameters(self.get_material_ratio(field)),
+    ),
+    "matrix",
+)
+if self.if_use_simppenalty:
+    block.add_energy(
+        torchfea.topology.FSkewPenaltyDefinition(
+            torchfea.topology.FSkewPenaltyParameters(self.get_penalty_factor(field) * self.voidpenalfactor)
+        ),
+        "void",
+    )
 ```
 
 <a id="section-壳材料处理独立材料接口"></a>
@@ -715,8 +719,10 @@ class MaterialsParams(morphopt.MaterialsParams):
 
 #### 8.3.1 Fskew 正则化实现
 
-```python
-class SIMPElementFskew(torchfea.elements.Element_3D):
+以下伪代码说明 Fskew 能量及其导数的计算。实际装配通过 `torchfea.topology.FSkewPenaltyDefinition` 注册能量项，见 8.3.2。
+
+```text
+class SIMPElementFskew(Element3D):
     def initialize(self, *args, **kwargs):
         super().initialize(*args, **kwargs)
 
@@ -773,8 +779,13 @@ class SIMPElementFskew(torchfea.elements.Element_3D):
 #### 8.3.2 默认单元组合
 
 ```python
-class SIMPElementC3D10(torchfea.elements.C3D10, SIMPElementFskew):
-    pass
+block = torchfea.elements.C3D10Definition(connectivity)
+block.add_material(torchfea.topology.WeightedMaterialDefinition(
+    matrix, torchfea.topology.WeightedMaterialParameters(ratio)
+), "matrix")
+block.add_energy(torchfea.topology.FSkewPenaltyDefinition(
+    torchfea.topology.FSkewPenaltyParameters(penalty)
+), "void")
 ```
 
 ---
@@ -802,12 +813,13 @@ materials.modify_assembly(dv['materials'], assembly)
 单次 FEA 求解后，通过伴随法自动求导得到目标对所有设计变量的梯度：
 
 ```python
-design_gradients = solver.get_jacobian_sensitivity_multistep(
-    fe_results=self.fe_results,
-    design_vars=torch.cat([Φ_G, Φ_M], dim=0),
-    load_names=self.jacobian_needed,
-    apply_func=apply_func,
-    compute_objective_funcs=obj,
+analyzer = torchfea.StaticSensitivityAnalyzer(self.fe.definition, list(self.fe_results.values()))
+design_gradients = analyzer.get_jacobian_sensitivity(
+    steps=list(self.fe_results),
+    loads=self.jacobian_needed,
+    design=torch.cat([Φ_G, Φ_M], dim=0),
+    apply_design=apply_func,
+    objective=self._adjoint_objective,
 )
 ```
 
@@ -904,7 +916,7 @@ Controller                         → 优化主循环 (optcore/controller.py)
 │   ├── FEAParams (FEAParams) → FEA 参数 (optcore/modelparams/feaparams.py)
 │   │   └── create_fea()           → 通用载荷和约束组装
 │   └── MaterialsParams → solid SIMP + shell HomogeneousMaterial interfaces
-│       ├── SIMPElementC3D10       → C3D10 + Fskew 正则化
+│       ├── torchfea.topology      → WeightedMaterialDefinition + FSkewPenaltyDefinition
 │       ├── get_material_ratio()    → Sigmoid + RAMP(p=8) 密度插值
 │       ├── get_penalty_factor()    → Smoothstep 逐高斯点惩罚系数
 │       └── set_materials()         → 分配 μ(φ), κ(φ) + penalfactor

@@ -159,7 +159,7 @@
 
 ## 8 CAD 转换与 STEP 导出
 
-`application/cad.py` 将 CAD 节点转换为原生 `torchfea.cad` 操作，供预览与导出复用。`export_cad_step(node, path, problem)` 使用当前表达式上下文解析有序操作，再调用 `torchfea.cad.export_step()`。STEP 导出不构建 FE 网格，不改变问题树或编辑历史；保存对话框、扩展名筛选与覆盖确认由 `widgets/file_dialogs.py` 处理。
+`application/cad.py` 将 CAD 节点转换为原生 `torchfea_cad` 操作，供预览与导出复用。`export_cad_step(node, path, problem)` 使用当前表达式上下文解析有序操作，再调用 `torchfea_cad.export_step()`。STEP 导出不构建 FE 网格，不改变问题树或编辑历史；保存对话框、扩展名筛选与覆盖确认由 `widgets/file_dialogs.py` 处理。
 
 `convert_cad_to_boundary(node: CADPartNode, problem: ProblemDefinition, asset_directory: str | Path) -> BoundaryPartNode` 通过同一 `ProblemLibrary.export_python()` 生成任务源码和资产，载入已启用自定义类的几何定义，只初始化目标 CADPart，再调用内核的 `to_boundary_part()`。各封闭壳体生成 STEP 与面映射，应用服务将其嵌入 `BREPSurfaceNode`，返回待提交的 BoundaryPart。服务不修改源问题。
 

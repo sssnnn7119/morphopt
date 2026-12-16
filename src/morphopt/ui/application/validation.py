@@ -768,7 +768,7 @@ class DefinitionValidation:
         """Collect the DefinitionValidation state.
 
         Returns:
-            dict[int | str, list[str]]: Collect the DefinitionValidation state.
+            dict[int | str, list[str]]: Validation messages grouped by model node or section.
         """
         problem = self.problem
         self.check_source(problem, problem.helper_code)
@@ -780,6 +780,7 @@ class DefinitionValidation:
         self.known_names = set(vars(builtins)) | {
             "morphopt",
             "torchfea",
+            "torchfea_cad",
             "np",
             "torch",
             "Any",

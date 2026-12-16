@@ -34,7 +34,7 @@
 | 设计变量 | 外边界与内腔的曲面控制点 |
 | 优化目标 | 匹配转角 `ry=2 rad`，损失为 `(ry - 2) ** 2` |
 | 几何控制 | xz 镜面对称、曲率正则化、最小距离与圆柱包络 |
-| 计算设置 | CPU，一个有限元求解进程 |
+| 计算设置 | CPU，一个有限元求解线程 |
 
 本例采用 mm–N–MPa 一致单位制，`0.06 MPa` 对应 `60 kPa`；旋转向量采用 rad。MorphOpt 不执行自动单位换算，无需安装 Abaqus。脚本运行不打开 MorphOpt 界面；几何网格与离屏图像保存仍由相应的 Gmsh、VTK 运行环境提供支持。
 
@@ -58,7 +58,7 @@ python examples/bending_actuator/bending_actuator.py
 
 独立使用时，将该文件保存到任务目录，在该目录执行 `python bending_actuator.py`。从源码运行时，在仓库根目录以 `python -m pip install -e .` 安装，再执行同一任务文件。
 
-仅使用 CPU 时，可直接使用下一节的完整脚本，或在仓库脚本的工作副本中将 `process_devices` 设为 `['cpu']`，并将 `start_optimization` 的 `device` 设为 `'cpu'`。该配置使用一个 CPU 求解进程。首次迭代依次完成曲面初始化、体网格生成、非线性有限元求解、灵敏度计算与设计更新。首轮完成前尚无完整历史曲线；计算时间由网格规模、材料非线性和计算资源共同决定。
+仅使用 CPU 时，可直接使用下一节的完整脚本，或在仓库脚本的工作副本中将 `process_devices` 设为 `['cpu']`，并将 `start_optimization` 的 `device` 设为 `'cpu'`。该配置使用一个 CPU 求解线程。首次迭代依次完成曲面初始化、体网格生成、非线性有限元求解、灵敏度计算与设计更新。首轮完成前尚无完整历史曲线；计算时间由网格规模、材料非线性和计算资源共同决定。
 
 <a id="section-完整任务脚本"></a>
 
@@ -91,24 +91,12 @@ class ThisController(morphopt.Controller):
 
         def _objective_values(self) -> list[Any]:
             def objective_term_0() -> Any:
-                self.set_step('load_case_1')
-                assembly = self.fe.assembly
-                state = assembly._GC2RGC(
-                    self.fe_results['load_case_1'].GC.to(assembly.device)
-                )
-                reference_point = assembly.get_reference_point('RP_1')
-                return state[reference_point._RGC_index].reshape(-1)[4]
+                return self.motion("load_case_1", "RP_1")[4]
             return [(1.0) * (objective_term_0() - 2.0) ** 2]
 
         def get_metrics(self) -> Any:
             def metric_term_0() -> Any:
-                self.set_step('load_case_1')
-                assembly = self.fe.assembly
-                state = assembly._GC2RGC(
-                    self.fe_results['load_case_1'].GC.to(assembly.device)
-                )
-                reference_point = assembly.get_reference_point('RP_1')
-                return state[reference_point._RGC_index].reshape(-1)[4]
+                return self.motion("load_case_1", "RP_1")[4]
             metrics = {}
             for name, value in [
                 ('', metric_term_0()),
@@ -246,10 +234,10 @@ if __name__ == "__main__":
 | `Params.FEAParams` | 注册固定条件、参考点、耦合和压力，再填写工况幅值 |
 | `Params.MaterialsParams` | 将本构模型分配给 `part1` |
 | `Params.__init__()` | 将三个参数集合传入框架 |
-| `Solver` | 使用一个 CPU 求解进程 |
+| `Solver` | 使用一个 CPU 求解线程 |
 | `Updater` | 将几何更新器绑定到 `part1`，注册灵敏度与几何约束 |
 
-参考点运动按名称从装配体中提取，分量顺序为 `[x, y, z, rx, ry, rz]`。示例的索引 `4` 对应 `ry`。提取过程与 UI 的参考点数据模板一致，使用当前后端的 `_GC2RGC` 与 `_RGC_index`；目标函数中的张量保留梯度，只有记录指标时转换为普通数值。
+`self.motion("load_case_1", "RP_1")` 按工况名和参考点名提取运动，分量顺序为 `[x, y, z, rx, ry, rz]`。索引 `4` 对应 `ry`。
 
 <a id="section-查看输出与设计变化"></a>
 

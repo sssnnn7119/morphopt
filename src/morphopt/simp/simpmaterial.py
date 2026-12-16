@@ -13,78 +13,7 @@ from ..optcore.modelparams.materials import (
     MaterialModels,
 )
 from ..optcore.protocal import ProtocalUpdatable
-from .void_elements import (
-    SIMPElementC3D4,
-    SIMPElementC3D8,
-    SIMPElementC3D10,
-    SIMPElementC3D20,
-    SIMPElementFskew,
-)
-
-
-class SIMPScaledMaterial(torchfea.materials.Materials_Base):
-    """Apply a spatial SIMP scale to any torchfea material model."""
-
-    def __init__(
-        self,
-        base_material: torchfea.materials.Materials_Base,
-        scale: torch.Tensor,
-    ) -> None:
-        """Initialize SIMPScaledMaterial and its configuration state.
-
-        Args:
-            base_material (torchfea.materials.Materials_Base): Constitutive material interpolated by
-                the SIMP density field.
-            scale (torch.Tensor): Reference scale used to express the requested quantity or
-                geometry.
-        """
-        super().__init__()
-        self.base_material = base_material
-        self.scale = scale
-        # torchfea's concrete materials declare ``type`` (the inp material slot:
-        # 1 = hyperelastic, 2 = linear); the abstract base does not
-        self.type: int = int(base_material.type)
-
-    def strain_energy_density_C3(self, F: torch.Tensor) -> torch.Tensor:
-        """Return strain energy density  c3.
-
-        Args:
-            F (torch.Tensor): Deformation-gradient tensor at the element integration points.
-
-        Returns:
-            torch.Tensor: Strain energy density  c3.
-        """
-        energy = self.base_material.strain_energy_density_C3(F=F)
-        return energy * self.scale
-
-    def material_Constitutive_C3(
-        self,
-        F: torch.Tensor,
-        J: torch.Tensor | None = None,
-        Jneg: torch.Tensor | None = None,
-        invF: torch.Tensor | None = None,
-        I1: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return material  constitutive  c3.
-
-        Args:
-            F (torch.Tensor): Deformation-gradient tensor at the element integration points.
-            J (torch.Tensor | None): Determinant of the deformation gradient.
-            Jneg (torch.Tensor | None): Negative-determinant contribution used by the element
-                stabilization.
-            invF (torch.Tensor | None): Inverse deformation-gradient tensor.
-            I1 (torch.Tensor | None): First invariant of the deformation measure used by the
-                constitutive energy.
-
-        Returns:
-            tuple[torch.Tensor, torch.Tensor]: Material  constitutive  c3.
-        """
-        stress, tangent = self.base_material.material_Constitutive_C3(
-            F=F, J=J, Jneg=Jneg, invF=invF, I1=I1
-        )
-        stress_scale = self.scale[..., None, None]
-        tangent_scale = self.scale[..., None, None, None, None]
-        return stress * stress_scale, tangent * tangent_scale
+from ..optcore.mesh import mesh_controller
 
 
 def RAMP_interpolation(rho: torch.Tensor, p: int) -> torch.Tensor:
@@ -630,106 +559,49 @@ class SIMP_BSPFieldMaterials(BaseMaterial, ProtocalUpdatable):
 
         return penalty_factor
 
-    def _prepare_elements(
-        self,
-        elements: torchfea.elements.Element_3D,
-        penalfactor: torch.Tensor | float,
-    ) -> torchfea.elements.Element_3D:
-        """Wrap one element family with the optional SIMP penalty adapter.
+    def set_materials(self, fe: torchfea.FEAController) -> None:
+        """Sample the design field at native quadrature points and assign SIMP materials.
 
         Args:
-            elements (torchfea.elements.Element_3D): Element blocks or their connectivity used by
-                this operation.
-            penalfactor (torch.Tensor | float): SIMP density-interpolation exponent.
+            fe (torchfea.FEAController): Controller holding the mesh definitions for this
+                design.
 
         Returns:
-            torchfea.elements.Element_3D: Wrap one element family with the optional SIMP penalty
-                adapter.
+            None: Updates the selected element blocks and optional void energy in place.
         """
-        if not self.if_use_simppenalty:
-            return elements
-
-        # The fixed geometry is reused between optimization iterations; once
-        # wrapped, keep that wrapper instead of wrapping it again.
-        if isinstance(elements, SIMPElementFskew):
-            return elements
-        element_class = elements.__class__.__name__
-        adapter = {
-            "C3D4": SIMPElementC3D4,
-            "C3D10": SIMPElementC3D10,
-            "C3D8": SIMPElementC3D8,
-            "C3D20": SIMPElementC3D20,
-        }.get(element_class)
-        if adapter is None:
-            raise ValueError(
-                f"SIMP Fskew penalty is not implemented for element type "
-                f"'{element_class}'. Set voidpenalfactor=0 or use a supported "
-                "solid element type."
-            )
-        return adapter(
-            elems_index=elements._elems_index,
-            elems=elements._elems,
-            penalfactor=penalfactor,
-        )
-
-    def _set_one_element_material(
-        self,
-        elements: torchfea.elements.Element_3D,
-        nodes: torch.Tensor,
-    ) -> None:
-        """Assign the current SIMP field to one element family.
-
-        Args:
-            elements (torchfea.elements.Element_3D): Element blocks or their connectivity used by
-                this operation.
-            nodes (torch.Tensor): Cartesian node coordinates with shape (num_nodes, 3), in model
-                length units.
-        """
-        elements._pre_load_gaussian(nodes=nodes)
-        gaussian_points = elements.get_gaussian_points(nodes=nodes)
-        shape_gaussian = gaussian_points.shape
-        points = gaussian_points.reshape([-1, 3])
-        designfield = self._map_bsp_designfield(points).reshape(
-            [shape_gaussian[0], shape_gaussian[1]]
-        )
-        ratio_now = self.get_material_ratio(designfield)
-
-        materials = SIMPScaledMaterial(
-            MaterialModels.create_material(
-                material_parameters=self.material_parameters,
-            ),
-            ratio_now,
-        )
-        elements.delete_material()
-        elements.set_materials(materials)
-        elements.density = self.density
-        if self.if_use_simppenalty:
-            elements.penalfactor = (
-                self.get_penalty_factor(designfield) * self.voidpenalfactor
-            )
-
-    def set_materials(self, fe: torchfea.FEAController) -> None:
-        """
-        Set the materials of the FEA model.
-
-        Args:
-            fe (torchfea.FEAController): The FEA controller.
-        """
-
-        part = fe.assembly.get_part(self.part_name)
-        for element_name, elements in self.target_elements(fe.assembly):
-            elements_new = self._prepare_elements(elements, self.voidpenalfactor)
-            part.elems[element_name] = elements_new
-            self._set_one_element_material(elements_new, part.nodes)
+        part = fe.definition.get_part(self.part_name)
+        mesh_assembly = mesh_controller(part).initialize()
+        mesh_assembly.prepare()
+        mesh = mesh_assembly.get_part("mesh")
+        for name, block in self.target_elements(fe.definition):
+            points = mesh.get_element(name).get_gaussian_points().to(self._cps)
+            field = self._map_bsp_designfield(points.reshape(-1, 3)).reshape(points.shape[:2])
+            block.delete_material()
+            block.add_material(torchfea.topology.WeightedMaterialDefinition(
+                MaterialModels.create_material(self.material_parameters),
+                torchfea.topology.WeightedMaterialParameters(self.get_material_ratio(field)),
+            ), "matrix")
+            block.density = self.density
+            if "void" in block.energies:
+                block.delete_energy("void")
+            if self.if_use_simppenalty:
+                block.add_energy(
+                    torchfea.topology.FSkewPenaltyDefinition(
+                        torchfea.topology.FSkewPenaltyParameters(
+                            self.get_penalty_factor(field) * self.voidpenalfactor
+                        )
+                    ),
+                    "void",
+                )
 
     def obtain_design_sensitivity_vars(
-        self, assembly: torchfea.Assembly
+        self, assembly: torchfea.assembly.Assembly
     ) -> torch.Tensor:
         """Get the design sensitivity variables for the optimization process.
 
         Args:
-            assembly (torchfea.Assembly): TorchFEA assembly containing the registered Parts,
-                Instances, loads, and reference points.
+            assembly (torchfea.assembly.Assembly): TorchFEA assembly containing the registered
+                Parts, Instances, loads, and reference points.
 
         Returns:
             torch.Tensor: The design sensitivity variables.
@@ -737,16 +609,18 @@ class SIMP_BSPFieldMaterials(BaseMaterial, ProtocalUpdatable):
         return self._cps.flatten().clone().detach()
 
     def modify_assembly(
-        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.Assembly
+        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.AssemblyDefinition
     ) -> None:
-        """Modify the assembly for sensitivity analysis. geometry parameters will contains the nodes of
-        the fea model, and the assembly will be modified according to the geometry parameters.
+        """Update the Gauss-point material weights and optional void penalties for the adjoint.
 
         Args:
             design_sensitivity_vars (torch.Tensor): Differentiable design-variable tensor used to
                 modify the assembly.
-            assembly (torchfea.Assembly): TorchFEA assembly containing the registered Parts,
-                Instances, loads, and reference points.
+            assembly (torchfea.assembly.Assembly): TorchFEA assembly containing the registered
+                Parts, Instances, loads, and reference points.
+
+        Returns:
+            None.
         """
 
         self._cps = design_sensitivity_vars.reshape_as(self._cps)
@@ -757,30 +631,21 @@ class SIMP_BSPFieldMaterials(BaseMaterial, ProtocalUpdatable):
             .numpy()
         )
         part = assembly.get_part(self.part_name)
-        for _element_name, elems in self.target_elements(assembly):
-            elems._pre_load_gaussian(nodes=part.nodes)
-            gaussian_points = elems.get_gaussian_points(nodes=part.nodes)
-            shape_gaussian = gaussian_points.shape
-            gaussian_points = gaussian_points.reshape([-1, 3])
-            designfield = self._map_bsp_designfield_with_spartial_derivative(
-                gaussian_points
-            ).reshape([shape_gaussian[0], shape_gaussian[1]])
-            ratio_now = self.get_material_ratio(designfield)
-            elems.delete_material()
-            elems.set_materials(
-                SIMPScaledMaterial(
-                    MaterialModels.create_material(
-                        material_parameters=self.material_parameters,
-                    ),
-                    ratio_now,
-                )
+        mesh_assembly = mesh_controller(part).initialize()
+        mesh_assembly.prepare()
+        mesh = mesh_assembly.get_part("mesh")
+        for name, block in self.target_elements(assembly):
+            points = mesh.get_element(name).get_gaussian_points().to(self._cps)
+            field = self._map_bsp_designfield_with_spartial_derivative(
+                points.reshape(-1, 3)
+            ).reshape(points.shape[:2])
+            block.get_material("matrix").parameters = torchfea.topology.WeightedMaterialParameters(
+                self.get_material_ratio(field)
             )
-
             if self.if_use_simppenalty:
-                elems.penalfactor = (
-                    self.get_penalty_factor(designfield) * self.voidpenalfactor
+                block.get_energy("void").parameters = torchfea.topology.FSkewPenaltyParameters(
+                    self.get_penalty_factor(field) * self.voidpenalfactor
                 )
-                elems._initialize_simppenalty()
 
     def save(self, foldpath: str, iteration: int) -> None:
         """Save the SIMP_BSPFieldMaterials state.
@@ -1004,25 +869,61 @@ class SIMP_BSPFieldMaterials(BaseMaterial, ProtocalUpdatable):
         return plotter
 
 
-def plot_density(plotter: pv.Plotter, grid: pv.DataSet, maximum: float) -> None:
-    """Render the same material threshold and color scale for live and archived grids."""
+def plot_density(
+    plotter: pv.Plotter,
+    grid: pv.DataSet,
+    maximum: float,
+    *,
+    threshold: float = CONSTANT.KERNEL.VISUALIZATION.SIMP_DENSITY_THRESHOLD_RATIO,
+    colormap: str = "viridis",
+    show_scalar_bar: bool = True,
+    color: str | None = None,
+    opacity: float = 1.,
+    lighting: bool = True,
+    show_edges: bool = False,
+    line_width: float = 1.,
+    name: str | None = None,
+) -> None:
+    """Render a density field with the same controls in live views and history exports.
+
+    Args:
+        plotter (pv.Plotter): Plotter receiving the filtered material cells.
+        grid (pv.DataSet): Unmodified density grid; density values use the maximum's units.
+        maximum (float): Solid-material value corresponding to relative density one.
+        threshold (float): Relative density cutoff in [0, 1]. A cell remains visible
+            when at least one node reaches the cutoff; an empty selection adds no actor.
+        colormap (str): Color map used for the density contours.
+        show_scalar_bar (bool): Display the density color legend when contours are enabled.
+        color (str | None): Uniform color, or None to show density contours.
+        opacity (float): Material opacity in [0, 1].
+        lighting (bool): Apply scene lighting to the material surface.
+        show_edges (bool): Display the retained cells' mesh edges.
+        line_width (float): Mesh-edge width in pixels.
+        name (str | None): Stable actor identifier, or None for a plotter-generated name.
+    """
     # Threshold to convert ImageData → UnstructuredGrid with all cells
     # preserved, so per-element opacity works (add_mesh on raw ImageData
     # only renders the outer surface).
     thresh = grid.threshold(
-        value=(
-            CONSTANT.KERNEL.VISUALIZATION.SIMP_DENSITY_THRESHOLD_RATIO * maximum
-        ),
+        value=threshold * maximum,
         scalars="density",
     )
 
     if thresh.n_cells > 0:
         plotter.add_mesh(
             thresh,
-            scalars="density",
-            cmap="viridis",
-            show_edges=False,
-            lighting=True,
+            name=name,
+            scalars="density" if color is None else None,
+            color=color,
+            cmap=colormap,
+            show_scalar_bar=show_scalar_bar and color is None,
+            scalar_bar_args={
+                'color': 'black' if sum(plotter.background_color.float_rgb) > 1.5 else 'white',
+            },
+            show_edges=show_edges,
+            line_width=line_width,
+            opacity=opacity,
+            lighting=lighting,
             clim=[0, maximum],
             smooth_shading=True,
         )

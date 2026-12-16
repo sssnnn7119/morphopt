@@ -158,7 +158,7 @@ def test_brep_selection_mesh_preserves_exact_named_sets(step_factory):
     problem.add_part(part)
     mesh = build_part_mesh(part, problem)
     assert "surface_0_All" in mesh.surfaces
-    assert "surface_0_All" in mesh.set_nodes
+    assert "surface_0_All" in mesh.node_sets
     geometry = PreviewGeometry()
     geometry.build(problem, "part", part)
     face = next(iter(metadata["face_map"]))
@@ -175,7 +175,7 @@ def test_custom_part_lists_and_highlights_its_kernel_sets(monkeypatch):
     custom = CustomClassNode(name="NamedPart", params={"base_class": "morphopt.BasePart"})
     custom.add_child(MethodOverrideNode(name="build_part", params={"body": (
         "mesh = morphopt.BoxPart(length=2, height=2, depth=2, mesh_size=1, mesh_order=1).get_part()\n"
-        "mesh.add_node_set('custom_tip', [0])\n"
+        "mesh.add_node_set([0], 'custom_tip')\n"
         "return mesh"
     )}))
     problem.custom_classes.append(custom)
@@ -211,8 +211,8 @@ def test_cad_preview_with_serializable_helper_class_and_custom_boundary_set():
     problem = ProblemLibrary.create_blank()
     problem.helper_code = (
         "import numpy as np\n"
-        "from torchfea.model.boundarys import Boundary_Condition\n"
-        "class PreviewTestBoundary(Boundary_Condition):\n"
+        "from torchfea.boundarys import BoundaryConditionDefinition\n"
+        "class PreviewTestBoundary(BoundaryConditionDefinition):\n"
         "    pass\n"
     )
     problem.helper_variables.append(HelperVariableNode(
@@ -221,8 +221,8 @@ def test_cad_preview_with_serializable_helper_class_and_custom_boundary_set():
     custom = CustomClassNode(name="PortCADPart", params={"base_class": "morphopt.CADPart"})
     custom.add_child(MethodOverrideNode(name="define_mesh_sets", params={"body": (
         "super().define_mesh_sets(part)\n"
-        "x = part.nodes[:, 0].detach().cpu().numpy()\n"
-        "part.add_node_set('port', np.flatnonzero(np.isclose(x, length)))"
+        "x = part.parameters.nodes[:, 0].detach().cpu().numpy()\n"
+        "part.add_node_set(np.flatnonzero(np.isclose(x, length)), 'port')"
     )}))
     problem.custom_classes.append(custom)
     part = CADPartNode(name="finger", mesh_size=1)
@@ -349,10 +349,12 @@ def test_offset_catalog_matches_the_exported_kernel_part(order):
     ))
     problem.add_part(part)
     model = build_part_mesh(part, problem)
-    assert tuple(model.elems) == PartSetCatalog(problem).for_part(part).elements == ("C3D4", "C3D6")
-    for name, element in model.elems.items():
-        assert element._elems.shape[0] > 0
-        assert type(element).__name__ == PartSetCatalog.element_type(part, name)
+    assert tuple(model.elements) == PartSetCatalog(problem).for_part(part).elements == ("C3D4", "C3D6")
+    for name, element in model.elements.items():
+        assert element.elems.shape[0] > 0
+        from morphopt.optcore.mesh import mesh_controller
+        block = mesh_controller(model).initialize().get_part("mesh").get_element(name)
+        assert type(block).__name__ == PartSetCatalog.element_type(part, name)
 
 
 def test_new_material_binds_the_only_part_and_offers_both_offset_blocks():

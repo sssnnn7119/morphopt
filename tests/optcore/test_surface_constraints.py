@@ -363,10 +363,10 @@ def test_cpgeo_cap_node_sets_on_volume_mesh(order):
     part.initialize()
     part.reinitialize(0)
     mesh = part.get_part()
-    coords = mesh.nodes.detach().numpy()
+    coords = mesh.parameters.nodes.detach().numpy()
     ends = []
     for name, height in (("Bottom", 2), ("Head", 11)):
-        indices = mesh.set_nodes[f"surface_0_{name}"]
+        indices = mesh.node_sets[f"surface_0_{name}"]
         points = coords[indices]
         assert len(points) >= 3
         assert np.all(np.abs(points[:, 2] - height) < surface.init_size / 2)
@@ -896,10 +896,13 @@ def test_shape_update_enforces_relations_and_inner_solver_is_differentiable(adap
     target.synchronize()
 
 
+@pytest.mark.parametrize("seed", [0, 10])
 @pytest.mark.parametrize("radial_mirror", [True, False])
-def test_cpgeo_replicates_primary_cap_with_axial_mirror_and_rotation(radial_mirror):
+def test_cpgeo_replicates_primary_cap_with_axial_mirror_and_rotation(radial_mirror, seed):
     """A perturbed cavity with unequal end radii must inherit the positive half's cap."""
     from scipy.spatial import cKDTree
+
+    random = torch.Generator().manual_seed(seed)
 
     surface = CPGEOSurface.initialize_cylinder(3, 12, 0.9, perturbation_L=5)
     bottom, head = surface._cap_disks[:, 3]
@@ -929,13 +932,13 @@ def test_cpgeo_replicates_primary_cap_with_axial_mirror_and_rotation(radial_mirr
             surface.apply_constraints()
             return surface.control_points
 
-        delta = torch.randn_like(origin) * 0.015
+        delta = torch.randn(origin.shape, generator=random, dtype=origin.dtype) * 0.015
         def loss(change):
             return project(change).square().sum()
 
         gradient = torch.func.grad(loss)(delta)
         assert torch.isfinite(gradient).all() and gradient.abs().max() > 0
-        direction = torch.randn_like(origin)
+        direction = torch.randn(origin.shape, generator=random, dtype=origin.dtype)
         direction /= direction.norm()
         difference = (loss(delta + 1e-5 * direction) - loss(delta - 1e-5 * direction)) / 2e-5
         torch.testing.assert_close((gradient * direction).sum(), difference, atol=1e-6, rtol=1e-5)

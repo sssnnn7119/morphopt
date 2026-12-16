@@ -15,8 +15,7 @@ def execute(request_path: str | Path) -> dict[str, Any]:
         request_path (str | Path): JSON request-file path passed to the isolated worker process.
 
     Returns:
-        dict[str, Any]: Execute a named task and write its structured response beside the
-            request.
+        dict[str, Any]: Response payload written to the worker output file.
     """
     path = Path(request_path)
     directory = path.parent
@@ -29,16 +28,16 @@ def execute(request_path: str | Path) -> dict[str, Any]:
 
         torchfea.enable_logging()
         with cpu_torch_defaults():
-            controller = torchfea.load_model(str(directory / "analysis.npz"))
-            result = controller.solve(if_initialize=False)
+            controller = torchfea.load_model(str(directory / "analysis.tfea"))
+            result, = controller.solve()
             if not result.converged:
                 raise RuntimeError("The finite-element solution did not converge.")
             controller.save_model(
-                str(directory / "solved_model.npz"), if_save_source_code=False
+                str(directory / "solved_model.tfea")
             )
-            result.save(str(directory / "result.npz"))
+            result.save(str(directory / "result.tres"))
         print("FEA completed.", flush=True)
-        response = {"model": "solved_model.npz", "result": "result.npz"}
+        response = {"model": "solved_model.tfea", "result": "result.tres"}
     elif action == "convert_cad":
         from .application.cad import convert_cad_to_boundary
         from .model.node_types.parts import CADPartNode
@@ -58,8 +57,8 @@ def execute(request_path: str | Path) -> dict[str, Any]:
         from ..postprocess import export_saved_fields
 
         output = export_saved_fields(
-            directory / "export_model.npz",
-            directory / "export_result.npz",
+            directory / "export_model.tfea",
+            directory / "export_result.tres",
             request["destination"],
             format=request["format"],
             location=request["location"],

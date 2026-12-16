@@ -237,13 +237,13 @@ def render_cad_operation_call(
             relative to the exported script.
 
     Returns:
-        str: Render one structured UI CAD operation as a TorchFEA constructor.
+        str: Python expression constructing the selected torchfea_cad operation.
     """
     operation_type = operation.operation_type
     spec = type(operation)
     if operation_type == "StepImport":
         return (
-            "torchfea.cad.StepImport.from_file("
+            "torchfea_cad.StepImport.from_file("
             f"{operation.operation_id!r}, {_asset_path_expression(asset_paths[id(operation)])})"
         )
 
@@ -256,7 +256,7 @@ def render_cad_operation_call(
                 _render_value(value, problem) if field.type == "float" else repr(value)
             )
             kwargs.append(f"{key}={expression}")
-    return f"torchfea.cad.{operation_type}({', '.join(kwargs)})"
+    return f"torchfea_cad.{operation_type}({', '.join(kwargs)})"
 
 
 def render_component_call(
@@ -410,7 +410,7 @@ def _objective_values_body(
             services.
 
     Returns:
-        str: Generate ordered weighted contributions shared by the loss and metrics.
+        str: Python source returning the weighted terms in declaration order.
     """
     terms = objective.objective_terms
     if not terms:
@@ -506,13 +506,7 @@ def _objective_values_body(
             functions.extend(
                 [
                     f"def {function_name}() -> Any:",
-                    f"    self.set_step({step_name!r})",
-                    "    assembly = self.fe.assembly",
-                    "    state = assembly._GC2RGC(",
-                    f"        self.fe_results[{step_name!r}].GC.to(assembly.device)",
-                    "    )",
-                    f"    reference_point = assembly.get_reference_point({reference_point!r})",
-                    "    return state[reference_point._RGC_index].reshape(-1)["
+                    f"    return self.motion({step_name!r}, {reference_point!r})[",
                     f"{component_indices[component]}]",
                 ]
             )
@@ -603,7 +597,7 @@ def _metrics_function_body(objective: ObjectiveNode, problem: ProblemDefinition)
             services.
 
     Returns:
-        str: Record user measurements first, followed by weighted objective values.
+        str: Python source for the metric dictionary, including each objective contribution.
     """
     terms = objective.metrics_terms
     reference_points = {
@@ -635,13 +629,7 @@ def _metrics_function_body(objective: ObjectiveNode, problem: ProblemDefinition)
             functions.extend(
                 [
                     f"def {function_name}() -> Any:",
-                    f"    self.set_step({step_name!r})",
-                    "    assembly = self.fe.assembly",
-                    "    state = assembly._GC2RGC(",
-                    f"        self.fe_results[{step_name!r}].GC.to(assembly.device)",
-                    "    )",
-                    f"    reference_point = assembly.get_reference_point({reference_point!r})",
-                    "    return state[reference_point._RGC_index].reshape(-1)["
+                    f"    return self.motion({step_name!r}, {reference_point!r})[",
                     f"{component_indices[component]}]",
                 ]
             )
@@ -739,6 +727,7 @@ def generate_base_source(
     a("import math")
     a("import morphopt")
     a("import torchfea")
+    a("import torchfea_cad")
     a("from typing import Any")
     a("")
     a("")

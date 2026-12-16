@@ -28,7 +28,7 @@
 |---|---|
 | [`opt_runner.py`](../../../src/morphopt/opt_runner.py) | Publicly launched and configured the entry points. The `_run_task()` segment continues the loop, and the `_run_worker()` task is in progress. |
 | [`optcore/controller.py`](../../../src/morphopt/optcore/controller.py) | `Controller`: running objects, calculating main loops, saving data, and switching between devices. |
-| [`optcore/solver.py`](../../../src/morphopt/optcore/solver.py) | Task allocation based on operating conditions, initial values for finite element analysis, and invocation of solution processes |
+| [`optcore/solver.py`](../../../src/morphopt/optcore/solver.py) | Task allocation based on operating conditions, initial values for finite element analysis, and native TorchFEA scheduling |
 | [`optcore/objfunc.py`](../../../src/morphopt/optcore/objfunc.py) | Target calculation, sensitivity analysis, and model/result saving. |
 | [`optcore/history.py`](../../../src/morphopt/optcore/history.py) | Reading and writing from `History` files in CSV format |
 
@@ -43,14 +43,14 @@ __main__ entry in the user task file
         └── _run_worker() Working processes
             ├── ThisController in the import task module
             ├── Create the Controller and initialize it.
-            └── spawn Process pool → Solver Tasks for various operating conditions
+            └── TorchFEA → parallel groups of load cases
 ```
 
 The executor uses `spawn`, and the work process imports modules at the module level `ThisController`. The task startup call is located within `if __name__ == "__main__":`. The work process sets the floating-point precision and device settings, and switches the working directory to the task script directory. Therefore, the relative input and output paths are resolved according to the script directory.
 
 Load the class from the user task file for new runs; load the class from the specific result directory `scripts/MAIN_SCRIPT_FOR_RESTART.py` for continued runs. `path_result` indicates the existing run directory, and `target_iteration` determines the saved state to be read.
 
-`debug_optimization()` calls the same `_run_worker()` in the current process. The controller is created only once, and `_debug_mode=True` is set on the actual controller being executed. The solver then uses the serial debugging path. The function of the working process is defined at the top level of the module, and supports `spawn` import for both Windows and Linux.
+`debug_optimization()` calls `_run_worker()` in the current process. TorchFEA still schedules the load cases. Use `num_process=1` for a single solver worker.
 
 The responsibility for starting and stopping external tasks lies with `OptimizationRunSession`, as described in [UI running session](ui-application.md#runs). This session does not replace the computational processes within the kernel.
 
@@ -58,7 +58,7 @@ The responsibility for starting and stopping external tasks lies with `Optimizat
 
 ## 3 Controller initialization
 
-`Controller.initialize()` first registers itself as `morphopt.controller`, then creates four running objects: `Params`, `Solver(params)`, `Updater(params)`, and `ObjectiveFunction`. The initialization order is parameters, solver, updater, objective, and history. After that, a solution process pool is established.
+`Controller.initialize()` registers the controller as `morphopt.controller`. It creates `Params`, `Solver(params)`, `Updater(params)` and `ObjectiveFunction`, then initializes the parameters, solver, updater, objective and history in order.
 
 | Call phase | Content |
 |---|---|
@@ -98,13 +98,13 @@ Controller.opt_loop()
 
 ## 5 Solving scheduling problems with initial solutions
 
-`Solver` is set to default. `num_process=1` and `process_devices` specify the computing devices in the order of processes. By default, the CPU is used for the default process. `Controller.optdevice` and `Solver.process_devices` control the device configurations for the optimization side and the finite element side, respectively.
+`Solver` defaults to one CPU worker. `num_process` and `process_devices` set the number and devices of native TorchFEA worker threads. `Controller.optdevice` controls the optimization device separately.
 
-Each sub-list in `task_step_list` constitutes a scheduling task. The load cases in the sub-lists are solved in a sequential order. The solutions from the previous load case can be used as initial values for the subsequent load cases. The process pool allocates tasks to available working processes. The number of task groups does not need to be equal to the number of working processes. When no grouping is specified, the framework creates a separate task for each load case in the registration order.
+Each group in `task_step_list` defines a chain of load cases. Each child starts from its parent’s solution. Ungrouped cases form independent tasks. TorchFEA schedules the groups.
 
 When all parts in the model are `is_variable=False` and `U_guess` is not explicitly provided, the solver attempts to read the most recent saved result as the initial value. If no corresponding solution exists, `None` will be used. Parts whose shape or mesh changes with iteration should be declared as variable; material optimization on a fixed grid does not change this geometric property.
 
-`U_guess` The mapping from the names of load cases to the initial value array is used, and then the load cases in the task group are extracted based on their names. The names of load cases and the row numbers in the UI list are processed separately, and the result files are named using the names of load cases.
+`U_guess` maps load-case names to initial coordinates. Only the first case of each group reads a guess.
 
 <a id="section-分段运行与恢复"></a>
 
@@ -138,9 +138,9 @@ The sub-directories are allocated by the `pathlog_required()` of each object. `C
 
 ## 8 Devices, resources, and error boundaries
 
-The controller is responsible for switching between object devices and clearing the cache during iterations. The sub-optimizer manages the Tensor and optimization status related to its own local problems. The finite element process receives independent copies of the model, avoiding the sharing of modifiable solution states.
+The controller selects devices and clears caches between iterations. The subproblem optimizer manages local tensors and optimizer state. TorchFEA manages the solver state on each device.
 
-Close the corresponding process pool before the work process terminates; UI operations are handled by the running session for the outer process group. The error logs, the exit of the work process, and whether the results are fully saved are different states. The recovery of calculations depends on a complete archive, not just on the process exit code or the existence of a certain file.
+The UI stops the outer process group through the run session. Recovery requires a complete checkpoint.
 
 <a id="section-首轮失败与日志归档"></a>
 

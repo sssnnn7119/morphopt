@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pyvista as pv
 import torch
-from torchfea import Assembly
+import torchfea
 
 from ...constants import CONSTANT
 from ..protocal import (
@@ -18,9 +18,7 @@ from .geometry import GeometryParams
 from .materialsparams import MaterialsParams
 
 
-class Params(
-    ProtocalInitializable, ProtocalSavable, ProtocalVisualizable, ProtocalHistory
-):
+class Params(ProtocalInitializable, ProtocalSavable, ProtocalVisualizable, ProtocalHistory):
     """Compose geometry, finite-element declarations, and material assignments.
 
     This object constructs the FE assembly, exposes collection-specific design variables to
@@ -37,6 +35,9 @@ class Params(
                 interface.
             feamodel (FEAParams): Finite-element declarations and named load-case parameters.
             materials (MaterialsParams): Material-interface collection associated with the model.
+
+        Returns:
+            None.
         """
         self.geometry = geometry
         """
@@ -79,29 +80,34 @@ class Params(
 
         Args:
             iteration (int): Iteration index associated with the saved or current model state.
+
+        Returns:
+            None.
         """
         self.geometry.reinitialize(iteration=iteration)
         self.feamodel.reinitialize(iteration=iteration)
         self.materials.reinitialize(iteration=iteration)
 
     def initialize(self):
-        """
-        Initialize the parameters.
+        """Initialize the parameters.
+
+        Returns:
+            None.
         """
         self.geometry.initialize()
         self.feamodel.initialize()
         self.materials.initialize()
 
-    def create_feamodel(self, path_result: str | None = None, pools=None):
+    def create_feamodel(self, path_result: str | None = None, pools=None) -> torchfea.FEAController:
         """Create the finite element model for sensitivity analysis.
 
         Args:
             path_result (str | None): The path to the result folder. If None, a temporary directory
                 will be used. Defaults to None.
-            pools: A list of multiprocessing pools for parallel processing. Defaults to None.
+            pools: Optional worker pool for geometry export.
 
         Returns:
-            feamodel: The created finite element model.
+            torchfea.FEAController: Initialized model with geometry, loads and materials.
         """
 
         if path_result is None:
@@ -116,23 +122,25 @@ class Params(
 
         # Count the initialized Assembly, including every Part, Instance and
         # element family. Retain only scalars, not another reference to FEA.
-        instances = list(fe.assembly._instances.values())
+        instances = fe.definition.instances
         self._mesh_statistics = {
             "num_elements": sum(
-                element._elems.shape[0]
-                for instance in instances
-                for element in instance.elems.values()
+                len(block.elems)
+                for instance in instances.values()
+                for block in fe.definition.parts[instance.part_name].elements.values()
             ),
-            "num_nodes": sum(instance.nodes.shape[0] for instance in instances),
+            "num_nodes": sum(
+                len(fe.assembly.get_instance(name).nodes) for name in instances
+            ),
         }
-
         return fe
 
-    def obtain_design_sensitivity_vars(self, assembly: Assembly):
+    def obtain_design_sensitivity_vars(self, assembly: torchfea.assembly.Assembly):
         """Obtain the design sensitivity variables for the optimization problem.
 
         Args:
-            assembly (Assembly): The assembly to obtain design sensitivity variables for.
+            assembly (torchfea.assembly.Assembly): The assembly to obtain design sensitivity
+                variables for.
 
         Returns:
             dict[str, torch.Tensor]: A dictionary of design sensitivity variables for each parameter
@@ -148,14 +156,16 @@ class Params(
         return design_sensitivity_vars
 
     def modify_assembly(
-        self, design_sensitivity_vars: dict[str, torch.Tensor], assembly: Assembly
+        self, design_sensitivity_vars: dict[str, torch.Tensor], assembly: torchfea.assembly.AssemblyDefinition
     ) -> None:
-        """
-        Modify the assembly for sensitivity analysis.
+        """Modify the assembly for sensitivity analysis.
 
         Args:
             design_sensitivity_vars (dict[str, torch.Tensor]): The design sensitivity variables.
-            assembly (Assembly): The assembly to modify.
+            assembly (torchfea.assembly.AssemblyDefinition): The assembly to modify.
+
+        Returns:
+            None.
         """
         self.geometry.modify_assembly(design_sensitivity_vars["geometry"], assembly)
         self.feamodel.modify_assembly(design_sensitivity_vars["feamodel"], assembly)
@@ -167,6 +177,9 @@ class Params(
         Args:
             foldpath (str): The path to save the parameters.
             iteration (int): Iteration index associated with the saved or current model state.
+
+        Returns:
+            None.
         """
         directory = Path(self.save_directory(foldpath))
         self.geometry.save(foldpath=foldpath, iteration=iteration)
@@ -200,6 +213,9 @@ class Params(
         Args:
             foldpath (str): The path to load the parameters from.
             iteration (int): Iteration index associated with the saved or current model state.
+
+        Returns:
+            None.
         """
         self.geometry.load(foldpath=foldpath, iteration=iteration)
         self.feamodel.load(foldpath=foldpath, iteration=iteration)
@@ -236,8 +252,4 @@ class Params(
             list[pv.DataSet]: Visualization meshes contributed by the geometry, load, and material
                 collections.
         """
-        return (
-            self.geometry.get_meshes()
-            + self.feamodel.get_meshes()
-            + self.materials.get_meshes()
-        )
+        return self.geometry.get_meshes() + self.feamodel.get_meshes() + self.materials.get_meshes()

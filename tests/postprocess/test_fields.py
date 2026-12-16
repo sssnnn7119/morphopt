@@ -112,12 +112,13 @@ def test_saved_result_export_restores_its_load_case(iteration_model, tmp_path):
     source, _, _ = iteration_model
     with cpu_torch_defaults():
         controller = torchfea.load_model(str(source.model_path))
-        controller.assembly._loads["body_force"]._parameters *= 2
-        result = controller.solve(if_initialize=False)
-        result_path = tmp_path / "different_case.npz"
+        controller.solver.get_step("0").load_parameters["body_force"].force_density *= 2
+        result, = controller.solve()
+        result_path = tmp_path / "different_case.tres"
         result.save(str(result_path))
-        instance = controller.assembly._instances["body-1"]
-        expected = controller.GC2RGC(result.GC)[instance._RGC_index].detach().cpu().numpy()
+        runtime = controller.assembly
+        start, end = runtime.get_rgc_slice("body-1")
+        expected = runtime.gc_to_rgc(result.gc)[start:end].reshape(-1, 3).numpy()
 
     output = export_saved_fields(
         source.model_path, result_path, tmp_path / "fields.npz",
@@ -159,9 +160,9 @@ def test_elements_without_gauss_points_export_only_element_data(
     iteration_model, tmp_path, monkeypatch
 ):
     _, controller, result = iteration_model
-    element = controller.assembly._instances["body-1"].part.elems["C3D8"]
+    element = controller.assembly.get_part("body").get_element("C3D8")
 
-    def no_gauss(_self, _nodes):
+    def no_gauss(_self):
         raise NotImplementedError
 
     monkeypatch.setattr(type(element), "get_gaussian_points", no_gauss)
@@ -198,25 +199,25 @@ def test_elements_without_gauss_points_export_only_element_data(
     assert not (tmp_path / "no_gauss.csv").exists()
 
 
+def rotated_extension(controller, extension):
+    from types import SimpleNamespace
+    controller.definition.instances["body-1"] = torchfea.assembly.InstanceDefinition(
+        "body", torchfea.assembly.InstanceParameters([2.,3.,4.], [0.,0.,math.pi/2])
+    )
+    runtime = controller.initialize()
+    nodes = runtime.get_part("body").nodes
+    local = torch.zeros_like(nodes)
+    local[:,0] = nodes[:,0] * extension
+    full = (local @ runtime.get_instance("body-1").get_rotation_matrix().T).flatten()
+    gc = full[runtime.get_free_rgc_indices()]
+    return SimpleNamespace(name="stretch", model_hash=controller.definition.get_model_hash(), gc=gc, GC=gc, converged=True, work_condition=controller.solver.get_step("0"))
+
+
 def test_gauss_strain_uses_global_axes_for_rotated_instances(iteration_model, tmp_path):
     _, controller, _ = iteration_model
     extension = 0.01
     with cpu_torch_defaults():
-        instance = torchfea.Instance(
-            "body", translation=[2.0, 3.0, 4.0], rotation=[0.0, 0.0, math.pi / 2]
-        )
-        controller.assembly._instances["body-1"] = instance
-        controller.initialize()
-        rgc = controller.GC2RGC(torch.zeros_like(controller.assembly._GC))
-        local = torch.zeros_like(instance.part.nodes)
-        local[:, 0] = instance.part.nodes[:, 0] * extension
-        rgc[instance._RGC_index] = local @ instance.rotation_matrix.T
-        result = torchfea.solver.StaticResult(
-            GC=controller.RGC2GC(rgc),
-            work_conditions=controller.assembly.get_work_conditions(),
-            model_hash=controller.get_model_hash(),
-            converged=True,
-        )
+        result = rotated_extension(controller, extension)
         output = export_fields(
             controller,
             result,
@@ -237,6 +238,35 @@ def test_gauss_strain_uses_global_axes_for_rotated_instances(iteration_model, tm
         first = next(csv.DictReader(stream))
     assert [float(first[key]) for key in ("X", "Y", "Z")] == pytest.approx(
         [2.0, 3.0, 4.0]
+    )
+
+
+def mixed_model(name, nodes, blocks):
+    from types import SimpleNamespace
+    for block in blocks.values():
+        block.get_num_elements = lambda b=block: len(b._elems)
+        block.definition = SimpleNamespace(elems=block._elems)
+        if hasattr(block,"gaussian_weight"):
+            block.get_weights = lambda b=block:b.gaussian_weight.T
+            block.get_strain_energy_density = lambda local,b=block:b.get_potential_energy_density(local).T
+        if hasattr(block,"get_gaussian_points"):
+            block.get_gaussian_points = lambda fn=block.get_gaussian_points:fn(nodes).transpose(0,1)
+    instance = SimpleNamespace(nodes=nodes, part_name=name, get_rotation_matrix=lambda:torch.eye(3,dtype=nodes.dtype),
+                               get_translation=lambda:torch.zeros(3,dtype=nodes.dtype))
+    part = SimpleNamespace(elements=blocks,get_element=blocks.__getitem__)
+    runtime = SimpleNamespace(prepare=lambda:None, apply=lambda *args:None, device="cpu",get_instance=lambda _:instance, get_part=lambda _:part,
+                              get_num_gc_dofs=nodes.numel,get_rgc_slice=lambda _:(0,nodes.numel()), gc_to_rgc=lambda gc:gc)
+    controller = SimpleNamespace(assembly=runtime,
+                                 solver=SimpleNamespace(options=SimpleNamespace(worker_devices=["cpu"])),
+                                 definition=SimpleNamespace(instances={name:instance},parts={name:part},loads={},get_model_hash=lambda:"mixed"))
+    gc = nodes.new_zeros(nodes.numel())
+    return controller, SimpleNamespace(
+        name="mixed",
+        model_hash="mixed",
+        gc=gc,
+        GC=gc,
+        converged=True,
+        work_condition=torchfea.assembly.WorkCondition("mixed"),
     )
 
 
@@ -262,23 +292,7 @@ def test_mixed_elements_do_not_invent_gauss_points(tmp_path):
             return torch.full((1, 1), 2.0)
 
     nodes = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]])
-    instance = SimpleNamespace(
-        enabled=True,
-        nodes=nodes,
-        _RGC_index=slice(0, 9),
-        rotation_matrix=None,
-        part=SimpleNamespace(
-            elems={"solid": IntegratedElement(), "plain": PlainElement()}
-        ),
-    )
-    controller = SimpleNamespace(
-        assembly=SimpleNamespace(_instances={"part": instance}),
-        GC2RGC=lambda values: values,
-        get_model_hash=lambda: "mixed model",
-    )
-    result = SimpleNamespace(
-        GC=torch.zeros(9), converged=True, model_hash="mixed model"
-    )
+    controller, result = mixed_model("part", nodes, {"solid": IntegratedElement(), "plain": PlainElement()})
     path = export_fields(
         controller,
         result,
@@ -353,26 +367,28 @@ def test_contours_match_exported_gauss_fields_and_cache_by_group(iteration_model
     _, controller, result = iteration_model
     path = export_fields(controller, result, tmp_path / 'contours.npz',
                           location='elements', fields=['energy', 'stress', 'strain'])
-    instance = controller.assembly._instances['body-1']
+    runtime = controller.assembly
+    instance = runtime.get_instance('body-1')
     contours = FiniteElementResults(controller, result)
     previous_dtype = torch.get_default_dtype()
     with np.load(path) as exported:
         for field in contours.contour_fields:
             actual = contours.contour_values(field)['body-1']
             if field.source == 'displacement':
-                displacement = controller.GC2RGC(result.GC)[instance._RGC_index].detach().cpu().numpy()
+                start, end = runtime.get_rgc_slice("body-1")
+                displacement = runtime.gc_to_rgc(result.gc)[start:end].reshape(-1,3).numpy()
                 expected = (np.linalg.norm(displacement, axis=1) if field.key == 'U'
                             else displacement[:, int(field.key[1]) - 1])
             else:
                 sums = np.zeros(len(instance.nodes))
                 counts = np.zeros(len(instance.nodes))
-                for block, element in instance.part.elems.items():
-                    for local_index, element_id in enumerate(element._elems_index.tolist()):
+                for block, element in controller.definition.parts["body"].elements.items():
+                    for local_index, element_id in enumerate(range(len(element.elems))):
                         selection = ((exported['element_block'] == block)
                                      & (exported['element_id'] == element_id + 1))
                         mean = np.average(exported[field.key][selection],
                                           weights=exported['reference_volume'][selection])
-                        nodes = element._elems[local_index].cpu().numpy()
+                        nodes = element.elems[local_index].cpu().numpy()
                         sums[nodes] += mean
                         counts[nodes] += 1
                 expected = sums / counts
@@ -385,16 +401,8 @@ def test_contours_match_exported_gauss_fields_and_cache_by_group(iteration_model
 def test_contour_strain_rotates_into_global_axes(iteration_model):
     _, controller, _ = iteration_model
     with cpu_torch_defaults():
-        instance = torchfea.Instance('body', rotation=[0., 0., math.pi / 2])
-        controller.assembly._instances['body-1'] = instance
-        controller.initialize()
         extension = 0.1
-        rgc = controller.GC2RGC(torch.zeros_like(controller.assembly._GC))
-        local = torch.zeros_like(instance.part.nodes)
-        local[:, 0] = extension * instance.part.nodes[:, 0]
-        rgc[instance._RGC_index] = local @ instance.rotation_matrix.T
-        result = torchfea.solver.StaticResult(GC=controller.RGC2GC(rgc), converged=True,
-                                            work_conditions=controller.assembly.get_work_conditions())
+        result = rotated_extension(controller, extension)
         contours = FiniteElementResults(controller, result)
         for field in contours.contour_fields:
             if field.source == 'strain':
@@ -420,12 +428,7 @@ def test_contour_average_handles_weights_missing_nodes_and_sparse_element_ids():
         _elems = torch.tensor([[2, 3]])
         _elems_index = torch.tensor([2])
 
-    instance = SimpleNamespace(enabled=True, nodes=torch.zeros(4, 3),
-        _RGC_index=slice(0, 12), rotation_matrix=None,
-        part=SimpleNamespace(elems={'solid': IntegratedElement(), 'plain': PlainElement()}))
-    controller = SimpleNamespace(assembly=SimpleNamespace(_instances={'body': instance}),
-                                 GC2RGC=lambda values: values)
-    result = SimpleNamespace(GC=torch.zeros(12))
+    controller, result = mixed_model("body", torch.zeros(4,3), {"solid": IntegratedElement(), "plain": PlainElement()})
     contours = FiniteElementResults(controller, result)
     assert not any(field.source in ('stress', 'strain') for field in contours.contour_fields)
     field = next(field for field in contours.contour_fields if field.source == 'energy')

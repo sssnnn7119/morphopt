@@ -12,7 +12,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from .._runtime import cpu_torch_defaults
-from ..archive import load_solved_model
+from ..archive import load_solved_model, validate_result
 from ..fields import RESULT_FIELDS, FiniteElementResults, ResultLocation, ResultTable
 
 
@@ -161,8 +161,7 @@ def export_fields(
     writer = TABLE_WRITERS[format or destination.suffix.lstrip(".").lower()]
     if not result.converged:
         raise ValueError("Only converged results can be exported.")
-    if result.model_hash != controller.get_model_hash():
-        raise ValueError("The result does not belong to this finite-element model.")
+    validate_result(controller, result)
     if destination.exists() and not overwrite:
         raise FileExistsError(destination)
     table = FiniteElementResults(controller, result).table(location, fields)
@@ -172,7 +171,7 @@ def export_fields(
         "units": "model consistent units",
         "index_base": 1,
         "coordinate_frame": "global assembly axes",
-        "model_hash": result.model_hash,
+        "step": result.name,
         "source": metadata or {},
         "fields": [
             {"key": key, "description": RESULT_FIELDS[key].description}

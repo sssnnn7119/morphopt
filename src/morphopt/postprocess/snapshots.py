@@ -105,9 +105,19 @@ def capture_design(params) -> pv.MultiBlock:
     return scene.copy(deep=True)
 
 
-def _reference_surface(instance) -> tuple[pv.PolyData, np.ndarray]:
-    """Compact the exterior once and retain its point-to-FE-node map for all cases."""
-    mesh = instance.get_mesh()
+def _reference_surface(part, instance) -> tuple[pv.PolyData, np.ndarray]:
+    """Compact the exterior and retain the mapping to finite-element nodes.
+
+    Args:
+        part: Working part with expanded boundary connectivity.
+        instance: Instance runtime with global reference coordinates.
+
+    Returns:
+        tuple[pv.PolyData, np.ndarray]: Exterior mesh and original node index for each
+            retained vertex.
+    """
+    from ..optcore.mesh import surface_mesh
+    mesh = surface_mesh(part, instance.nodes, "part_extern")
     if not mesh.n_cells:
         return mesh, np.empty(0, dtype=np.intp)
     mesh.point_data["node_id"] = np.arange(mesh.n_points)
@@ -116,32 +126,37 @@ def _reference_surface(instance) -> tuple[pv.PolyData, np.ndarray]:
 
 
 def save_snapshot(log_folder: str | Path, iteration: int, scene: pv.MultiBlock, objective) -> None:
-    """Save one reference exterior per instance and one displacement field per active case."""
+    """Save reference surfaces and per-case displacements for an iteration.
+
+    Args:
+        log_folder (str | Path): Optimization log directory.
+        iteration (int): Iteration number used in the snapshot filename.
+        scene (pv.MultiBlock): Design geometry captured before the update.
+        objective: Evaluated objective containing the model and its solved cases.
+
+    Returns:
+        None: Adds displacement data to the scene and writes it to disk.
+    """
     assembly = objective.fe.assembly
-    original = assembly.get_work_conditions()
     reference = pv.MultiBlock()
     node_ids = {}
     case_instances = {}
-    try:
-        for case, result in objective.fe_results.items():
-            assembly.set_work_conditions(result.work_conditions)
-            active = []
-            fields = FiniteElementResults(objective.fe, result)
-            for name, instance, displacement in fields.instances():
-                if name not in node_ids:
-                    mesh, nodes = _reference_surface(instance)
-                    node_ids[name] = nodes
-                    if nodes.size:
-                        reference[name] = mesh
-                nodes = node_ids[name]
+    for case, result in objective.fe_results.items():
+        active = []
+        fields = FiniteElementResults(objective.fe, result)
+        for name, instance, displacement in fields.instances():
+            if name not in node_ids:
+                mesh, nodes = _reference_surface(assembly.get_instance(name).get_part(), instance)
+                node_ids[name] = nodes
                 if nodes.size:
-                    u = displacement.detach().cpu().numpy()
-                    reference[name].point_data[f"U_{case}"] = u[nodes]
-                    active.append(name)
-            if active:
-                case_instances[case] = active
-    finally:
-        assembly.set_work_conditions(original)
+                    reference[name] = mesh
+            nodes = node_ids[name]
+            if nodes.size:
+                u = displacement.detach().cpu().numpy()
+                reference[name].point_data[f"U_{case}"] = u[nodes]
+                active.append(name)
+        if active:
+            case_instances[case] = active
     scene["Displacement"] = reference
     path = snapshot_path(log_folder, iteration)
     path.parent.mkdir(parents=True, exist_ok=True)

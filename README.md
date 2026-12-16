@@ -22,7 +22,9 @@ Install the package:
 pip install morphopt
 ```
 
-Requirements: Python ≥ 3.12; a PyTorch **float64** build is recommended.
+Use Python 3.12 or newer, PyTorch 2.9.1, torchfea 2.0.2 or later in the 2.x series, and torchfea_cad 0.1.0 or newer. Run finite-element calculations in **float64**.
+
+TorchFEA now schedules load cases on native worker threads. Existing scripts can keep `num_process`, `process_devices`, and `task_step_list`. Custom parts return `torchfea.part.PartDefinition`. Custom objectives can read `self.motion(step, name)` and `self.jacobian(step, name, load)`. New runs save models as `.tfea` and solutions as `.tres`. Use the previous environment to read legacy TorchFEA 1.x `.npz` models and solutions.
 
 > **Optimizations are run as scripts.** Each job is an ordinary Python file that calls `morphopt.start_optimization(...)`. It runs headlessly in a terminal (local or remote), and optimization runs can be stopped and resumed from their result folders. Script execution is the recommended way to run jobs.
 
@@ -95,6 +97,10 @@ Shared UI defaults and tunable kernel parameters live in [`src/morphopt/constant
 | Graphical UI | [Create and run the example](docs/en-US/ui-quickstart.md) | [Modules, parameters and interface definitions](docs/en-US/ui-reference.md) |
 
 The [documentation index](docs/en-US/README.md) includes the reading order and automatic section numbering commands. Theory and code architecture are documented separately under `docs/en-US/theory/` and `docs/en-US/codestructure/`.
+
+## Continuous integration and releases
+
+GitHub Actions builds and tests the installed package on Linux x64, Windows x64, and macOS ARM64. A matching `v*` tag publishes to PyPI only after all three targets pass. See [CI and release setup](.github/README.md) for the test matrix and one-time PyPI Trusted Publisher configuration.
 
 ## Directory Overview
 

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from ...utils.paths import sanitize_name
 from .._runtime import cpu_torch_defaults
-from ..archive import OptimizationArchive, load_solved_model
+from ..archive import OptimizationArchive
 
 
 @dataclass(frozen=True)
@@ -24,11 +24,18 @@ class NativeResultSnapshot:
     created_at: str | None = None
 
     def filename(self, prefix: str) -> str:
-        """Return the native solution filename recorded in the export manifest."""
+        """Build the solution filename used by the native export manifest.
+
+        Args:
+            prefix (str): Validated filename prefix.
+
+        Returns:
+            str: Filename for the selected case or independent analysis.
+        """
         label = (
             f"case{self.case}" if self.analysis_number is None else f"analysis{self.analysis_number}"
         )
-        return normalize_export_name(f"{prefix}_{label}.npz")
+        return normalize_export_name(f"{prefix}_{label}.tres")
 
 
 def normalize_export_name(name: str) -> str:
@@ -57,7 +64,7 @@ def export_native_results(
 ) -> Path:
     """Copy one iteration and every saved case/analysis into a new directory.
 
-    All results share the iteration model. Restore each result's work_conditions before using it
+    All results share the iteration model. Restore each result's work_condition before using it
     with that model. Files remain directly loadable by torchfea.load_model() and
     StaticResult.load().
 
@@ -72,10 +79,10 @@ def export_native_results(
         source (str): Source object, path, or metadata from which the operation reads its input.
 
     Returns:
-        Path: Copy one iteration and every saved case/analysis into a new directory.
+        Path: Directory containing the model, result files and manifest.
     """
     name = normalize_export_name(name)
-    model_name = f"{name}_femodel.npz"
+    model_name = f"{name}_femodel.tfea"
     files = {model_name: Path(model_path)}
     records = []
     for result in results:
@@ -132,10 +139,17 @@ def export_native_results(
 def export_history_inp(
     folder: str, iteration: int, case: str | None, destination: str, nlgeom: bool = True,
 ) -> Path:
-    """Export the undeformed iteration mesh. A named case includes a static analysis step.
+    """Export an undeformed iteration mesh or a complete static analysis to Abaqus.
 
-    With case=None, write the part meshes and their named sets in local coordinates
-    for import into Abaqus/CAE, independently of material and interaction mappings.
+    Args:
+        folder (str): Optimization result directory.
+        iteration (int): Saved iteration number.
+        case (str | None): Load case to export, or None for the mesh alone.
+        destination (str): Output INP path.
+        nlgeom (bool): Enable nonlinear geometry in the exported step.
+
+    Returns:
+        Path: Path to the completed input deck.
     """
     import torchfea
 
@@ -144,25 +158,40 @@ def export_history_inp(
     with cpu_torch_defaults(), TemporaryDirectory(dir=output.parent) as temporary:
         model_path = archive.fea_model_path(iteration)
         staged = Path(temporary) / "model.inp"
+        controller = torchfea.load_model(model_path, devices="cpu")
+        definition = controller.definition
         if case is None:
-            controller = torchfea.load_model(str(model_path))
-            part_file = Path(temporary) / "part.inp"
-            with staged.open("wb") as output_stream:
-                output_stream.write(b"*Heading\nMorphOpt part meshes\n")
-                for name, part in controller.assembly._parts.items():
-                    part.export_inp(str(part_file), name)
-                    with part_file.open("rb") as stream:
-                        shutil.copyfileobj(stream, output_stream)
+            # Mesh-only export excludes all assembly and step information.
+            controller = torchfea.FEAController(
+                torchfea.assembly.AssemblyDefinition(parts=definition.parts)
+            )
         else:
-            controller, _ = load_solved_model(model_path, archive.fea_result_path(case, iteration))
-            # Abaqus uses the standard volumetric law for the exported Neo-Hookean model.
-            for part in controller.assembly._parts.values():
-                for block in part.elems.values():
+            result = torchfea.solver.StaticResult.load(archive.fea_result_path(case, iteration))
+            controller.set_solver(torchfea.solver.StaticImplicitSolver())
+            controller.solver.add_step(result.work_condition)
+            for part in definition.parts.values():
+                for block in part.elements.values():
                     for name, material in block.materials.items():
-                        if type(material) is torchfea.materials.NeoHookeanLnJ:
-                            block.set_materials(
-                                torchfea.materials.NeoHookean(material.mu, material.kappa), name=name
+                        if isinstance(material, torchfea.materials.NeoHookeanLnJDefinition):
+                            params = material.parameters
+                            block.materials[name] = torchfea.materials.NeoHookeanDefinition(
+                                torchfea.materials.NeoHookeanParameters(params.mu, params.kappa)
                             )
-            controller.export_inp(staged, nlgeom=nlgeom)
+        torchfea.inp.FeaInp.from_controller(controller, nlgeom=nlgeom).to_inp(staged)
+        if case is None:
+            # The native deck writer always emits a default step, even for an empty solver.
+            parts = []
+            copying = False
+            for line in staged.read_text(encoding="utf-8").splitlines(keepends=True):
+                keyword = line.split(",", 1)[0].strip().lower()
+                if keyword == "*part":
+                    copying = True
+                if copying:
+                    parts.append(line)
+                if keyword == "*end part":
+                    copying = False
+            if not parts:
+                raise ValueError("TorchFEA did not export any parts.")
+            staged.write_text("*Heading\nMorphOpt part meshes\n" + "".join(parts), encoding="utf-8")
         staged.replace(output)
     return output

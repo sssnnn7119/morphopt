@@ -216,10 +216,15 @@ $$
 **代码对应**：`src/morphopt/optcore/solver.py` 中 `Solver.solve()` 方法：
 
 ```python
-def solve(self):
-    result = pools.apply_async(self._solve_FEA, ...)
-    # 使用 torchfea 的隐式静力求解器
-    result: torchfea.solver.StaticResult = fe.solve(...)
+options = fe.solver.options
+options.worker_devices = self.process_devices
+fe.set_solver(torchfea.solver.StaticImplicitSolver(options))
+for group in self.task_step_list:
+    parent = None
+    for name in group:
+        fe.solver.add_step(self.params.feamodel.work_condition(name), parent=parent)
+        parent = name
+results: list[torchfea.solver.StaticResult] = fe.solver.solve(fe.assembly)
 ```
 
 <a id="section-量纲分析"></a>
@@ -260,7 +265,7 @@ $$
 ```python
 class ObjectiveFunction(morphopt.ObjectiveFunction):
     def objective_function(self):
-        return self.fe_results[0].GC[-2]  # 末端位移的 z 分量
+        return -self.motion("load_case_1", "RP_1")[2]
 ```
 
 <a id="section-工作空间优化tro2025jacobian"></a>
@@ -553,7 +558,7 @@ $$
 
 1. **获取设计变量**：调用 `params.obtain_design_sensitivity_vars()` 将几何控制点 $\mathbf{\Phi}_G$ 和材料密度控制点 $\mathbf{\Phi}_M$ 拼接为统一的设计向量。
 2. **定义可微映射**：`apply_func` 回调将设计变量应用到装配体（修改节点坐标、更新材料属性），所有操作保持 PyTorch 计算图可追踪。
-3. **调用灵敏度求解器**：`solver.get_jacobian_sensitivity_multistep()` 自动完成：
+3. **调用灵敏度求解器**：以模型定义和已收敛结果构造 `torchfea.StaticSensitivityAnalyzer`；其 `get_jacobian_sensitivity()` 方法自动完成：
    - 自动微分计算 $\partial\mathcal{J}/\partial U_k$ 和 $\partial\mathcal{J}/\partial J_{in}$
    - 组装并求解伴随方程组 (5.5)、(5.15)、(5.16)
    - 沿计算图反向传播计算全部偏导数
@@ -847,7 +852,7 @@ while 未收敛:
     获取设计变量（控制点坐标）
     定义 apply_func：设计变量 → 修改装配体
     定义 compute_objective_func：目标函数
-    调用 solver.get_jacobian_sensitivity_multistep()
+    调用 analyzer.get_jacobian_sensitivity()
     ├── 自动微分求 ∂Obj/∂U
     ├── 求解伴随方程（复用刚度矩阵分解）
     └── 自动回传梯度至控制点
@@ -881,14 +886,14 @@ Controller                    → 优化主循环控制 (optcore/controller.py)
 ├── Solver                   → FEA 并行求解 (optcore/solver.py)
 │   └── torchfea.solver       → 隐式静力求解器 + 伴随求解
 ├── ObjectiveFunction         → 目标函数 + 灵敏度分析 (optcore/objfunc.py)
-│   ├── compute_multistep_objective() → 多工况目标定义
+│   ├── objective_function() → 多工况目标定义
 │   ├── sensitivity_analysis()        → 自动微分灵敏度求解
-│   │   └── solver.get_jacobian_sensitivity_multistep()
+│   │   └── analyzer.get_jacobian_sensitivity()
 │   │       ├── apply_func (修改装配体)
 │   │       ├── compute_objective_funcs (目标回调)
 │   │       ├── 自动伴随求解 (复用 K 矩阵分解)
 │   │       └── autograd 回传梯度至控制点
-│   └── Jacobian                  → 结果中的雅可比信息 (fe_result.jacobian)
+│   └── Jacobian                  → self.jacobian(step, name, load)
 └── Updaters                  → 子优化器字典 (optcore/updaters.py)
     │                          define_updater() 里用 add_geometry_updater() /
     │                          add_geometry_updater() / add_material_updater() 分类声明，

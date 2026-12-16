@@ -8,7 +8,7 @@ import shutil
 import gmsh
 import pytest
 import torchfea
-from torchfea import cad
+import torchfea_cad as cad
 
 
 @pytest.fixture
@@ -51,26 +51,27 @@ def iteration_model(tmp_path):
         part = BoxPart(
             length=1, height=1, depth=1, mesh_size=1, mesh_order=1
         ).build_part()
-        part.elems["C3D8"].set_materials(
-            torchfea.materials.NeoHookean(mu=1.0, kappa=10.0)
+        part.elements["C3D8"].set_materials(
+            torchfea.materials.NeoHookeanDefinition(
+                torchfea.materials.NeoHookeanParameters(1.0, 10.0)
+            )
         )
-        controller = torchfea.FEAController()
-        controller.assembly = torchfea.Assembly()
-        controller.assembly.add_part(part, "body")
-        controller.assembly.add_instance(torchfea.Instance("body"), "body-1")
-        controller.assembly.add_boundary(
-            torchfea.boundarys.Boundary_Condition("body-1", "nodes_xmin"), "fixed"
+        controller = torchfea.FEAController(options=torchfea.solver.StaticOptions(tolerance=1e-8))
+        controller.definition.add_part(part, "body")
+        controller.definition.add_instance(torchfea.assembly.InstanceDefinition("body"), "body-1")
+        controller.definition.add_boundary(
+            torchfea.boundarys.BoundaryConditionDefinition("body-1", "nodes_xmin"), "fixed"
         )
-        controller.assembly.add_load(
-            torchfea.loads.BodyForce("body-1", "C3D8", [0.002, 0.0, 0.0]),
-            "body_force",
+        controller.definition.add_load(
+            torchfea.loads.BodyForceDefinition("body-1", "C3D8"), "body_force",
         )
-        controller.solver = torchfea.solver.StaticImplicitSolver(tol_error=1e-8)
-        controller.initialize()
-        result = controller.solve(if_initialize=False)
+        controller.solver.add_step(torchfea.assembly.WorkCondition("0", {
+            "body_force": torchfea.loads.BodyForceParameters([0.002, 0.0, 0.0])
+        }))
+        result, = controller.solve()
         assert result.converged
-        controller.save_model(str(saved / "femodel_3.npz"), if_save_source_code=False)
-        result.save(str(saved / "result_0_iter_3.npz"))
+        controller.save_model(saved / "femodel_3.tfea")
+        result.save(saved / "result_0_iter_3.tres")
     (saved / "load_cases.json").write_text(json.dumps(["0", "7"]), encoding="utf-8")
     return IterationModel(str(folder), 3, "0"), controller, result
 
@@ -116,7 +117,8 @@ def deformation_archive(design_archive, iteration_model):
     design_archive.fea_folder.mkdir()
     for step in (1, 2):
         shutil.copyfile(model.model_path, design_archive.fea_model_path(step))
-        result.GC = result.GC * 20
+        controller.solver.get_step("0").load_parameters["body_force"].force_density[0] = 0.02 * step
+        result, = controller.solve()
         result.save(str(design_archive.fea_result_path("case", step)))
         with cpu_torch_defaults():
             design_archive.load_geometry_part("body", step - 1)

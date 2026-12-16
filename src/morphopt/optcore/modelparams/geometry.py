@@ -64,7 +64,7 @@ class GeometryParams(BaseParams):
     # --------------------------------------------------------------- assembly
     def generate(
         self, path_result: str, pools: Pool | None = None
-    ) -> torchfea.Assembly:
+    ) -> torchfea.assembly.AssemblyDefinition:
         """Build the assembly holding every interface's Parts and Instances.
 
         Args:
@@ -73,10 +73,10 @@ class GeometryParams(BaseParams):
             pools (Pool | None): Optional multiprocessing pool for geometry preparation or export.
 
         Returns:
-            torchfea.Assembly: Assembly containing the registered geometry interfaces' Parts and
-                Instances.
+            torchfea.assembly.AssemblyDefinition: Assembly containing the registered geometry
+                interfaces' Parts and Instances.
         """
-        assembly = torchfea.Assembly()
+        assembly = torchfea.assembly.AssemblyDefinition()
         for interface in self.interfaces.values():
             interface.add_to_assembly(assembly, path_result=path_result, pools=pools)
         return assembly

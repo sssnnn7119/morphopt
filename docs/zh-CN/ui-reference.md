@@ -1157,11 +1157,7 @@ UI 生成的任务先记录用户定义的指标，再以 `objective_0`、`objec
 例如读取第一个工况的 RP_1.ry 并最大化，代码体可写：
 
 ```python
-self.set_step(0)
-assembly = self.fe.assembly
-state = assembly._GC2RGC(self.fe_results[0].GC.to(assembly.device))
-rp = assembly.get_reference_point('RP_1')
-return -state[rp._RGC_index].reshape(-1)[4]
+return -self.motion("load_case_1", "RP_1")[4]
 ```
 
 示例通过返回响应的负值实现最大化，外层仅执行目标项权重乘法，不应重复取负。内部以下划线开头的数据接口可能随版本变化，编辑器“插入模板”提供与当前版本匹配的数据访问代码。模板插入后，目标函数体仍应包含响应组合及 `return` 语句。
@@ -1250,15 +1246,15 @@ return -state[rp._RGC_index].reshape(-1)[4]
 
 | 字段 | 参数定义与输入格式 |
 |---|---|
-| `num_process` | FE 任务使用的工作进程数量，默认为 1；不是优化轮数或网格划分数量 |
-| `process_devices` | 按进程顺序指定设备，例如 `['cpu', 'cuda:0']`；列表长度应与 `num_process` 相同 |
-| `task_step_list` | 有序的具名工况任务组，例如 `[["load_case_1", "load_case_2"], ["load_case_3"]]`；UI 以进程组为行、工况序列为组内列表，可分别调整组顺序和组内工况顺序；为空时每个工况单独成组 |
+| `num_process` | FE 任务使用的TorchFEA 工作线程数量，默认为 1；不是优化轮数或网格划分数量 |
+| `process_devices` | 按线程顺序指定设备，例如 `['cpu', 'cuda:0']`；列表长度应与 `num_process` 相同 |
+| `task_step_list` | 有序的具名工况任务组，例如 `[["load_case_1", "load_case_2"], ["load_case_3"]]`；UI 以任务组为行、工况序列为组内列表，可分别调整组顺序和组内工况顺序；为空时每个工况单独成组 |
 
-`num_process` 是有限元工作进程池的大小；`task_step_list` 的每一组是提交给进程池的一个任务，并不绑定固定进程编号。进程池按可用工作进程调度各组，组内工况依照列表顺序连续求解，后续工况可利用前一状态作为初值。未分配的工况按注册顺序各自建立任务；最终结果按工况名称访问，并保持注册顺序。跨优化轮复用初值还取决于几何是否固定等条件。
+TorchFEA 将各组分配给可用线程。组内按列表顺序求解，后续工况继承前一工况的解。未分组的工况各自独立求解。结果按工况名访问，并保持注册顺序。
 
 ![工作空间算例的具名工况组与组内顺序控件](images/ui-reference/solver/process-groups.png)
 
-优化主设备、有限元求解进程设备与更新器设备分别控制不同环节。进程设备表为每个进程单独指定 CPU 或 GPU；同一 GPU 可分配给多个进程。进程数过多并不保证更快，多个任务共用内存与显存资源。当前普通 UI 未提供全部 Newton 容差、步长和线搜索参数，此类设置通过对应求解器的自定义类方法扩展。
+优化主设备、有限元求解线程设备与更新器设备分别设置。多个线程可以使用同一张 GPU，此时应预留足够的显存。若要设置牛顿迭代容差、步长或线搜索参数，请自定义求解器。
 
 ![求解器进程数、逐进程设备分配和工况任务分组](images/ui-quickstart/solver/task-configuration.png)
 

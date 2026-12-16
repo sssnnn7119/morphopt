@@ -158,7 +158,7 @@ Sensitivity analysis computes derivatives of the physical objective with respect
 ```text
 Controller
 ├── Params
-│   ├── GeometryParams.interfaces → BasePart → torchfea.Part + Instance
+│   ├── GeometryParams.interfaces → BasePart → torchfea.part.PartDefinition + InstanceDefinition
 │   ├── FEAParams.interfaces      → BaseFEAComponent + Operating Conditions Table
 │   └── MaterialsParams.interfaces→ BaseMaterial
 ├── Solver                       → Various operating conditions: StaticResult

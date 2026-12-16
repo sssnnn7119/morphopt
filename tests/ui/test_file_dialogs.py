@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from PySide6.QtWidgets import QApplication, QFileDialog, QToolButton, QWidget
 
@@ -46,9 +48,11 @@ def test_open_file_selection_preserves_step_filter_and_cancel(monkeypatch, tmp_p
 
     monkeypatch.setattr(QFileDialog, 'exec', choose)
     try:
-        assert file_dialogs.choose_open_file(parent, 'STEP', str(tmp_path), name_filter) == (
-            str(path) if accepted else ''
-        )
+        selected = file_dialogs.choose_open_file(parent, 'STEP', str(tmp_path), name_filter)
+        if accepted:
+            assert Path(selected) == path
+        else:
+            assert selected == ''
     finally:
         parent.deleteLater()
         app.processEvents()
@@ -69,7 +73,7 @@ def test_directory_selection_uses_shared_navigation_and_directory_mode(monkeypat
 
     monkeypatch.setattr(QFileDialog, 'exec', choose)
     try:
-        assert file_dialogs.choose_directory(parent, 'Directory', str(tmp_path)) == str(tmp_path)
+        assert Path(file_dialogs.choose_directory(parent, 'Directory', str(tmp_path))) == tmp_path
     finally:
         parent.deleteLater()
         app.processEvents()

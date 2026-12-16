@@ -26,10 +26,10 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def geometry_problem(format):
+def geometry_problem(format, step_factory, tmp_path):
     problem = ProblemLibrary.create_blank()
     if format == "step":
-        path = EXAMPLES / "PartDesignExample-Body.step"
+        path = step_factory("hole")
         operation = CADOperationNode.create("StepImport", operation_id="import_body")
         operation.filename = path.name
         operation.data = base64.b64encode(path.read_bytes()).decode("ascii")
@@ -37,14 +37,17 @@ def geometry_problem(format):
     elif format == "inp":
         problem.add_part(INPPartNode(name="body", mesh_file=str(EXAMPLES / "reference-box.inp")))
     else:
-        surface = MeshSurfaceNode(name="shell", path_stl=str(EXAMPLES / "reference-boundary.stl"))
+        import pyvista as pv
+        path = tmp_path / "reference-boundary.stl"
+        pv.Cube().triangulate().save(path)
+        surface = MeshSurfaceNode(name="shell", path_stl=str(path))
         problem.add_part(BoundaryPartNode(name="body", children=[surface]))
     return problem
 
 
 @pytest.mark.parametrize("format", ["step", "stl", "inp"])
-def test_geometry_assets_build_real_scenes_without_changing_definition(format):
-    problem = geometry_problem(format)
+def test_geometry_assets_build_real_scenes_without_changing_definition(format, step_factory, tmp_path):
+    problem = geometry_problem(format, step_factory, tmp_path)
     problem.helper_code = "raise RuntimeError('Asset preview must not execute model helpers')"
     before = problem.to_dict()
     paths, assets = collect_python_assets(problem)
@@ -99,7 +102,7 @@ def test_asset_list_is_lazy_updates_references_and_preserves_selection(app, tmp_
     path.unlink()
     browser.reload_button.click()
     assert browser.stack.currentWidget() is browser.message
-    assert str(path) in browser.message.text()
+    assert repr(str(path)) in browser.message.text()
     browser.close()
 
 

@@ -28,14 +28,12 @@ def workspace_integral_body(
         orientations (list[float]): Signed quadrature-boundary orientations in sample order.
 
     Returns:
-        str: Render a function body; the emitted script performs the integral itself.
+        str: Python source that accumulates the signed quadrature contributions.
     """
     planar = len(axes) == 2
     rotational = axes == [3, 4, 5]
     lines = [
-        "assembly = self.fe.assembly",
-        f"reference_point = assembly.get_reference_point({reference_point_name!r})",
-        "start = assembly._GC_list_indexStart[reference_point._RGC_index]",
+        f"reference_point_name = {reference_point_name!r}",
         f"axes = {axes!r}",
         "# Load case, Gauss weight, orientation, tangent input indices.",
         "samples = [",
@@ -48,16 +46,13 @@ def workspace_integral_body(
         "]",
         "integral = 0.0",
         f"for {columns} in samples:",
-        "    self.set_step(case_name)",
-        "    result = self.fe_results[case_name]",
-        "    state = assembly._GC2RGC(result.GC.to(assembly.device))",
-        "    motion = state[reference_point._RGC_index].reshape(-1)[axes]",
+        "    motion = self.motion(case_name, reference_point_name)[axes]",
     ])
     for index, group in enumerate(load_groups):
         lines.append(f"    jacobian_{index} = (")
         for term_index, (load_name, component) in enumerate(group):
             prefix = "" if term_index == 0 else "+ "
-            lines.append(f"        {prefix}result.jacobian[{load_name!r}][start:start + 6, {component}].to(motion.device)")
+            lines.append(f"        {prefix}self.jacobian(case_name, reference_point_name, {load_name!r})[:, {component}].to(motion.device)")
         lines.append("    )[axes]")
     lines.append("    jacobians = [" + ", ".join(f"jacobian_{index}" for index in range(len(load_groups))) + "]")
     if planar:

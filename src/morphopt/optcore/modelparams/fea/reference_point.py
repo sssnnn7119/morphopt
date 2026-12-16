@@ -1,5 +1,4 @@
-from torchfea import FEAController
-from torchfea.model import ReferencePoint as TorchFEAReferencePoint
+import torchfea
 
 from .base_component import BaseFEAComponent
 
@@ -8,11 +7,14 @@ class ReferencePoint(BaseFEAComponent):
     """Register a reference point at the specified global coordinates."""
 
     def __init__(self, rp_location: list[float]) -> None:
-        """Initialize ReferencePoint and its configuration state.
+        """Set the undeformed reference-point position in global coordinates.
 
         Args:
             rp_location (list[float]): Reference-point Cartesian coordinates [x, y, z] in model
                 length units.
+
+        Returns:
+            None.
         """
         self.rp_location = rp_location
         super().__init__()
@@ -26,12 +28,20 @@ class ReferencePoint(BaseFEAComponent):
         """
         return 0
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the reference point in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
+
+        Returns:
+            None: Updates the controller definition in place.
         """
-        rp = TorchFEAReferencePoint(node=self.rp_location)
-        fe.assembly.add_reference_point(rp, name)
+        fe.definition.add_reference_point(
+            torchfea.assembly.ReferencePointDefinition(
+                torchfea.assembly.ReferencePointParameters(self.rp_location)
+            ),
+            name,
+        )

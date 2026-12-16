@@ -1,5 +1,4 @@
-from torchfea import FEAController
-from torchfea.model.constraints import Couple as TorchFEACouple
+import torchfea
 
 from .base_component import BaseFEAComponent
 
@@ -8,12 +7,15 @@ class Couple(BaseFEAComponent):
     """Kinematically couple an instance node set to a reference point."""
 
     def __init__(self, rp_name: str, instance_name: str, set_nodes_name: str) -> None:
-        """Initialize Couple and its configuration state.
+        """Bind a node set to the rigid motion of a reference point.
 
         Args:
             rp_name (str): Registered reference-point name.
             instance_name (str): Registered Instance name in the assembly.
             set_nodes_name (str): Named node set on the selected instance.
+
+        Returns:
+            None.
         """
         self.rp_name = rp_name
         self.instance_name = instance_name
@@ -29,16 +31,20 @@ class Couple(BaseFEAComponent):
         """
         return 0
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the kinematic coupling in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
+
+        Returns:
+            None: Updates the controller definition in place.
         """
-        loadobj = TorchFEACouple(
-            instance_name=self.instance_name,
-            set_nodes_name=self.set_nodes_name,
-            rp_name=self.rp_name,
+        fe.definition.add_constraint(
+            torchfea.constraints.CoupleDefinition(
+                self.instance_name, self.set_nodes_name, self.rp_name
+            ),
+            name,
         )
-        fe.assembly.add_constraint(loadobj, name)

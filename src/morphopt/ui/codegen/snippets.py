@@ -106,9 +106,8 @@ def shared_fea_snippets() -> tuple[CodeSnippet, ...]:
             "instance_force", 'ui.snippets.instance_force',
             (_LOAD_STEP, _INSTANCE, _AXIS),
             instance_state + (
-                "R = assembly._assemble_generalized_Matrix(GC=GC)[0]\n"
-                "start = assembly._RGC_list_indexStart[instance._RGC_index]\n"
-                "end = assembly._RGC_list_indexStart[instance._RGC_index + 1]\n"
+                "R = assembly.assemble_rgc_force(GC)\n"
+                "start, end = assembly.get_rgc_slice(instance_name)\n"
                 "node_force = R[start:end].reshape(-1, 3)\n"
                 "axis = {axis}  # X/Y/Z = 0/1/2\n"
                 "# node_force: [num_nodes, 3].\n"
@@ -118,9 +117,8 @@ def shared_fea_snippets() -> tuple[CodeSnippet, ...]:
             "reference_point_force", 'ui.snippets.reference_point_force',
             (_LOAD_STEP, _REFERENCE_POINT, _COMPONENT),
             reference_point_state + (
-                "R = assembly._assemble_generalized_Matrix(GC=GC)[0]\n"
-                "start = assembly._RGC_list_indexStart[reference_point._RGC_index]\n"
-                "end = assembly._RGC_list_indexStart[reference_point._RGC_index + 1]\n"
+                "R = assembly.assemble_rgc_force(GC)\n"
+                "start, end = assembly.get_rgc_slice(reference_point_name)\n"
                 "reference_point_force = R[start:end]\n"
                 "component = {component}  # Fx/Fy/Fz/Mx/My/Mz = 0..5\n"
                 "# reference_point_force: [Fx, Fy, Fz, Mx, My, Mz].\n"
@@ -131,9 +129,11 @@ def shared_fea_snippets() -> tuple[CodeSnippet, ...]:
             (_LOAD_STEP, _INSTANCE, _ELEMENT),
             instance_state + (
                 "element_name = {element_name!r}\n"
-                "element = instance.elems[element_name]\n"
-                "energy_density = element.get_potential_energy_density(U=node_displacement)\n"
-                "# energy_density: [num_gaussian, num_elements].\n"
+                "part_name = self.fe.definition.instances[instance_name].part_name\n"
+                "element = assembly.get_part(part_name).get_element(element_name)\n"
+                "local = node_displacement @ instance.get_rotation_matrix()\n"
+                "energy_density = element.get_strain_energy_density(local)\n"
+                "# energy_density: [num_elements, num_gaussian].\n"
             ),
         ),
         CodeSnippet(
@@ -141,9 +141,11 @@ def shared_fea_snippets() -> tuple[CodeSnippet, ...]:
             (_LOAD_STEP, _INSTANCE, _ELEMENT),
             instance_state + (
                 "element_name = {element_name!r}\n"
-                "element = instance.elems[element_name]\n"
-                "deformation_gradient = element.get_deformation_gradient(U=node_displacement)\n"
-                "# deformation_gradient: [num_gaussian, num_elements, 3, 3].\n"
+                "part_name = self.fe.definition.instances[instance_name].part_name\n"
+                "element = assembly.get_part(part_name).get_element(element_name)\n"
+                "local = node_displacement @ instance.get_rotation_matrix()\n"
+                "deformation_gradient = element.get_deformation_gradient(local)\n"
+                "# deformation_gradient: [num_elements, num_gaussian, 3, 3].\n"
             ),
         ),
         CodeSnippet(
@@ -184,30 +186,36 @@ def shared_fea_snippets() -> tuple[CodeSnippet, ...]:
 
 
 def _instance_state_source() -> str:
+    """Generate a snippet that extracts instance translations.
+
+    Returns:
+        str: Python template with load-case and instance placeholders.
+    """
     return (
         "# Change the load step and instance name for this extraction.\n"
         "step_name = {step_name!r}\n"
         "instance_name = {instance_name!r}\n"
-        "morphopt.controller.params.feamodel.process_fea(self.fe, step_name=step_name)\n"
-        "assembly = self.fe.assembly\n"
-        "GC = self.fe_results[step_name].GC.to(assembly.device)\n"
+        "assembly = self.assembly(step_name)\n"
+        "GC = self.fe_results[step_name].gc.to(assembly.device)\n"
         "instance = assembly.get_instance(instance_name)\n"
-        "RGC = assembly._GC2RGC(GC)\n"
-        "node_displacement = RGC[instance._RGC_index]\n"
+        "node_displacement = self.motion(step_name, instance_name)\n"
     )
 
 
 def _reference_point_state_source() -> str:
+    """Generate a snippet that extracts reference-point motion.
+
+    Returns:
+        str: Python template with load-case and reference-point placeholders.
+    """
     return (
         "# Change the load step and reference-point name for this extraction.\n"
         "step_name = {step_name!r}\n"
         "reference_point_name = {reference_point_name!r}\n"
-        "morphopt.controller.params.feamodel.process_fea(self.fe, step_name=step_name)\n"
-        "assembly = self.fe.assembly\n"
-        "GC = self.fe_results[step_name].GC.to(assembly.device)\n"
+        "assembly = self.assembly(step_name)\n"
+        "GC = self.fe_results[step_name].gc.to(assembly.device)\n"
         "reference_point = assembly.get_reference_point(reference_point_name)\n"
-        "RGC = assembly._GC2RGC(GC)\n"
-        "reference_point_motion = RGC[reference_point._RGC_index]\n"
+        "reference_point_motion = self.motion(step_name, reference_point_name)\n"
     )
 
 
@@ -215,7 +223,7 @@ def _jacobian_6d_source() -> str:
     """Build the shared force/moment Jacobian extraction fragment.
 
     Returns:
-        str: Build the shared force/moment Jacobian extraction fragment.
+        str: Python source combining force and moment derivatives into a six-column response.
     """
     return (
         "# Before using this snippet, add a concentrated force and moment at the selected RP.\n"
@@ -226,12 +234,7 @@ def _jacobian_6d_source() -> str:
         "reference_point_name = {reference_point_name!r}\n"
         "force_load_name = {force_load_name!r}\n"
         "moment_load_name = {moment_load_name!r}\n"
-        "assembly = self.fe.assembly\n"
-        "reference_point = assembly.get_reference_point(reference_point_name)\n"
-        "gc_index_start = assembly._GC_list_indexStart\n"
-        "reference_point_start = gc_index_start[reference_point._RGC_index]\n"
-        "reference_point_end = gc_index_start[reference_point._RGC_index + 1]\n"
-        "force_jacobian = self.fe_results[step_name].jacobian[force_load_name][reference_point_start:reference_point_end, :]\n"
-        "moment_jacobian = self.fe_results[step_name].jacobian[moment_load_name][reference_point_start:reference_point_end, :]\n"
+        "force_jacobian = self.jacobian(step_name, reference_point_name, force_load_name)\n"
+        "moment_jacobian = self.jacobian(step_name, reference_point_name, moment_load_name)\n"
         "jacobian_6x6 = torch.cat((force_jacobian, moment_jacobian), dim=1)\n"
     )

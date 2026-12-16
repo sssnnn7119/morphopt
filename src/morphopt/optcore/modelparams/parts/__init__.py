@@ -1,4 +1,4 @@
-"""Part definitions: one ``torchfea.Part`` and its Instances per definition."""
+"""Part definitions: one ``torchfea.part.PartDefinition`` and its Instances per definition."""
 
 from .base_part import BasePart
 from .fixed_part import FixedPart

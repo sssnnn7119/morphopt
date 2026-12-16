@@ -11,8 +11,8 @@ import pytest
 from scipy.integrate import quad
 import torch
 import torchfea
-from torchfea import cad
-from torchfea.cad import BREPTopology
+import torchfea_cad as cad
+from torchfea_cad import BREPTopology
 
 from morphopt.shapeopt.boundary_part import BoundaryPart
 from morphopt.shapeopt.surfaces.brep_surface import BREPSurface
@@ -258,25 +258,25 @@ def test_converted_boundary_mesh_maps_face_edge_vertex_and_union_sets(
     part.add_surface_interface(surface)
     part.initialize()
     mesh = part.build_part(str(tmp_path))
-    assert len(mesh.elems["C3D4"]._elems) > 0
-    assert mesh.elems["C3D4"]._elems.shape[1] == (4 if order == 1 else 10)
+    assert len(mesh.elements["C3D4"].elems) > 0
+    assert mesh.elements["C3D4"].elems.shape[1] == (4 if order == 1 else 10)
     face_nodes = []
     for name in selected:
-        np.testing.assert_array_equal(mesh.set_nodes[f"surface_0_{name}_nodes"], mesh.set_nodes[f"{name}_nodes"])
-        face_nodes.append(mesh.set_nodes[f"{name}_nodes"])
-    np.testing.assert_array_equal(mesh.set_nodes["surface_0_loaded_nodes"], np.unique(np.concatenate(face_nodes)))
-    edge_nodes = mesh.set_nodes[f"surface_0_{edge_name}"]
-    vertex_nodes = mesh.set_nodes[f"surface_0_{vertex_name}"]
+        np.testing.assert_array_equal(mesh.node_sets[f"surface_0_{name}_nodes"], mesh.node_sets[f"{name}_nodes"])
+        face_nodes.append(mesh.node_sets[f"{name}_nodes"])
+    np.testing.assert_array_equal(mesh.node_sets["surface_0_loaded_nodes"], np.unique(np.concatenate(face_nodes)))
+    edge_nodes = mesh.node_sets[f"surface_0_{edge_name}"]
+    vertex_nodes = mesh.node_sets[f"surface_0_{vertex_name}"]
     assert len(edge_nodes) >= 2
     assert len(vertex_nodes) == 1
-    assert set(vertex_nodes) <= set(edge_nodes) <= set(face_nodes[0])
-    np.testing.assert_array_equal(mesh.set_nodes["surface_0_rim"], np.union1d(edge_nodes, vertex_nodes))
-    coordinates = mesh.nodes[edge_nodes].detach().cpu().numpy()
+    assert set(vertex_nodes.tolist()) <= set(edge_nodes.tolist()) <= set(face_nodes[0].tolist())
+    np.testing.assert_array_equal(mesh.node_sets["surface_0_rim"], np.union1d(edge_nodes, vertex_nodes))
+    coordinates = mesh.parameters.nodes[edge_nodes].detach().cpu().numpy()
     endpoints = np.array([surface.vertices[name].coordinates for name in surface.edges[edge_name].vertices])
     direction = endpoints[1] - endpoints[0]
     np.testing.assert_allclose(np.cross(coordinates - endpoints[0], direction), 0, atol=1e-7)
-    assert "surface_0_Head" not in mesh.set_nodes
-    assert "surface_0_Bottom" not in mesh.set_nodes
+    assert "surface_0_Head" not in mesh.node_sets
+    assert "surface_0_Bottom" not in mesh.node_sets
     assert not gmsh.isInitialized()
 
 
@@ -297,16 +297,25 @@ def test_named_brep_sets_support_actual_pressure_solve(
         boundary.add_surface_interface(surface)
         boundary.initialize()
         mesh = boundary.build_part(str(tmp_path))
-        mesh.elems["C3D4"].set_materials(torchfea.materials.NeoHookean(mu=1.0, kappa=10.0))
-        controller = torchfea.FEAController()
-        controller.assembly = torchfea.Assembly()
-        controller.assembly.add_part(mesh, "body")
-        controller.assembly.add_instance(torchfea.Instance("body"), "body-1")
-        controller.assembly.add_boundary(
-            torchfea.boundarys.Boundary_Condition("body-1", "surface_0_fixed"), "fixed")
-        controller.assembly.add_load(torchfea.loads.Pressure("body-1", "surface_0_loaded", 0.001), "pressure")
-        controller.solver = torchfea.solver.StaticImplicitSolver(tol_error=1e-8)
-        result = controller.solve()
+        mesh.elements["C3D4"].set_materials(
+            torchfea.materials.NeoHookeanDefinition(
+                torchfea.materials.NeoHookeanParameters(1.0, 10.0)
+            )
+        )
+        controller = torchfea.FEAController(options=torchfea.solver.StaticOptions(tolerance=1e-8))
+        controller.definition.add_part(mesh, "body")
+        controller.definition.add_instance(torchfea.assembly.InstanceDefinition("body"), "body-1")
+        controller.definition.add_boundary(
+            torchfea.boundarys.BoundaryConditionDefinition("body-1", "surface_0_fixed"), "fixed")
+        controller.definition.add_load(
+            torchfea.loads.PressureDefinition("body-1", "surface_0_loaded"), "pressure"
+        )
+        controller.solver.add_step(
+            torchfea.assembly.WorkCondition(
+                "case", {"pressure": torchfea.loads.PressureParameters(0.001)}
+            )
+        )
+        result, = controller.solve()
         assert result.converged
         assert torch.isfinite(result.GC).all()
         assert float(result.GC.abs().max()) > 1e-5

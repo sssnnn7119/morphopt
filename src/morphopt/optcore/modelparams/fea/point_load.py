@@ -1,5 +1,4 @@
-from torchfea import FEAController
-from torchfea.model.loads import Concentrate_Force, Moment
+import torchfea
 
 from .base_component import BaseFEAComponent
 
@@ -15,10 +14,13 @@ class ConcentratedForce(BaseFEAComponent):
     """
 
     def __init__(self, rp_name: str) -> None:
-        """Initialize ConcentratedForce and its configuration state.
+        """Select the reference point that receives the force vector.
 
         Args:
             rp_name (str): Registered reference-point name.
+
+        Returns:
+            None.
         """
         self.rp_name = rp_name
         super().__init__()
@@ -32,24 +34,29 @@ class ConcentratedForce(BaseFEAComponent):
         """
         return 3
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the concentrated force in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
-        """
-        loadobj = Concentrate_Force(rp_name=self.rp_name, force=self.force)
-        fe.assembly.add_load(loadobj, name)
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
 
-    def apply_fea_value(self, fe: FEAController, name: str) -> None:
-        """Apply this load case's parameter values to the registered FE component.
+        Returns:
+            None: Updates the controller definition in place.
+        """
+        fe.definition.add_load(torchfea.loads.ConcentrateForceDefinition(self.rp_name), name)
+
+    def load_parameters(self, values: list[float]) -> torchfea.loads.ConcentrateForceParameters:
+        """Build the concentrated force parameters for one load case.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            values (list[float]): Three components of the applied force.
+
+        Returns:
+            torchfea.loads.ConcentrateForceParameters: Native parameters for the selected case.
         """
-        fe.assembly.get_load(name).force = self.force
+        return torchfea.loads.ConcentrateForceParameters(values)
 
     @property
     def force(self) -> list[float]:
@@ -66,6 +73,9 @@ class ConcentratedForce(BaseFEAComponent):
 
         Args:
             value (list[float]): New Cartesian force components [Fx, Fy, Fz].
+
+        Returns:
+            None.
         """
         if len(value) != 3:
             raise ValueError("force must be a list of 3 floats [Fx, Fy, Fz].")
@@ -83,10 +93,13 @@ class ConcentratedMoment(BaseFEAComponent):
     """
 
     def __init__(self, rp_name: str) -> None:
-        """Initialize ConcentratedMoment and its configuration state.
+        """Select the reference point that receives the moment vector.
 
         Args:
             rp_name (str): Registered reference-point name.
+
+        Returns:
+            None.
         """
         super().__init__()
         self.rp_name = rp_name
@@ -100,24 +113,29 @@ class ConcentratedMoment(BaseFEAComponent):
         """
         return 3
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the concentrated moment in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
-        """
-        loadobj = Moment(rp_name=self.rp_name, moment=self.moment)
-        fe.assembly.add_load(loadobj, name)
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
 
-    def apply_fea_value(self, fe: FEAController, name: str) -> None:
-        """Apply this load case's parameter values to the registered FE component.
+        Returns:
+            None: Updates the controller definition in place.
+        """
+        fe.definition.add_load(torchfea.loads.MomentDefinition(self.rp_name), name)
+
+    def load_parameters(self, values: list[float]) -> torchfea.loads.MomentParameters:
+        """Build the concentrated moment parameters for one load case.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            values (list[float]): Three components of the applied moment.
+
+        Returns:
+            torchfea.loads.MomentParameters: Native parameters for the selected case.
         """
-        fe.assembly.get_load(name).moment = self.moment
+        return torchfea.loads.MomentParameters(values)
 
     @property
     def moment(self) -> list[float]:
@@ -134,6 +152,9 @@ class ConcentratedMoment(BaseFEAComponent):
 
         Args:
             value (list[float]): New Cartesian moment components [Mx, My, Mz].
+
+        Returns:
+            None.
         """
         if len(value) != 3:
             raise ValueError("moment must be a list of 3 floats [Mx, My, Mz].")

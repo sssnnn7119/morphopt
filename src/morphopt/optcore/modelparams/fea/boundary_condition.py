@@ -1,9 +1,9 @@
 from copy import deepcopy
 
+import torchfea
+
 from ....constants import CONSTANT
-from torchfea import FEAController
 from .base_component import BaseFEAComponent
-from torchfea.model.boundarys import Boundary_Condition, Boundary_Condition_RP
 
 
 class BoundaryCondition(BaseFEAComponent):
@@ -15,13 +15,15 @@ class BoundaryCondition(BaseFEAComponent):
         set_nodes_name: str,
         index_dof: list[int] | None = None,
     ) -> None:
-        """Initialize BoundaryCondition and its configuration state.
+        """Choose the constrained translations of a named node set.
 
         Args:
             instance_name (str): Registered Instance name in the assembly.
             set_nodes_name (str): Named node set on the selected instance.
-            index_dof (list[int] | None): Zero-based degree-of-freedom indices; translations use 0–2
-                and reference-point rotations use 3–5.
+            index_dof (list[int] | None): Translation indices 0–2. None fixes all translations.
+
+        Returns:
+            None.
         """
         self.instance_name = instance_name
         self.set_nodes_name = set_nodes_name
@@ -41,15 +43,23 @@ class BoundaryCondition(BaseFEAComponent):
         """
         return 0
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the nodal boundary condition in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
+
+        Returns:
+            None: Updates the controller definition in place.
         """
-        bcobj = Boundary_Condition(instance_name=self.instance_name, set_nodes_name=self.set_nodes_name, indexDoF=self.index_dof)
-        fe.assembly.add_boundary(bcobj, name)
+        fe.definition.add_boundary(
+            torchfea.boundarys.BoundaryConditionDefinition(
+                self.instance_name, self.set_nodes_name, self.index_dof
+            ),
+            name,
+        )
 
 
 class ReferencePointBoundaryCondition(BaseFEAComponent):
@@ -60,15 +70,16 @@ class ReferencePointBoundaryCondition(BaseFEAComponent):
     has no load-case parameters; the selected degrees of freedom remain fixed.
     """
 
-    def __init__(
-        self, rp_name: str, index_dof: list[int] | None = None
-    ) -> None:
-        """Initialize ReferencePointBoundaryCondition and its configuration state.
+    def __init__(self, rp_name: str, index_dof: list[int] | None = None) -> None:
+        """Choose the constrained translations and rotations of a reference point.
 
         Args:
             rp_name (str): Registered reference-point name.
             index_dof (list[int] | None): Zero-based degree-of-freedom indices; translations use 0–2
                 and reference-point rotations use 3–5.
+
+        Returns:
+            None.
         """
         self.rp_name = rp_name
         self.index_dof = list(
@@ -87,14 +98,17 @@ class ReferencePointBoundaryCondition(BaseFEAComponent):
         """
         return 0
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register the RP boundary condition in the FE assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the reference-point boundary condition in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
+
+        Returns:
+            None: Updates the controller definition in place.
         """
-        bcobj = Boundary_Condition_RP(rp_name=self.rp_name, indexDoF=self.index_dof)
-        fe.assembly.add_boundary(bcobj, name)
-
-
+        fe.definition.add_boundary(
+            torchfea.boundarys.BoundaryConditionRpDefinition(self.rp_name, self.index_dof), name
+        )

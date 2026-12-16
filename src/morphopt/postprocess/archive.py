@@ -16,8 +16,7 @@ from ._runtime import cpu_torch_defaults
 from .snapshots import SavedComponent, Snapshot, design_components, snapshot_path
 
 if TYPE_CHECKING:
-    from torchfea import FEAController
-    from torchfea.solver import StaticResult
+    import torchfea
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -223,9 +222,9 @@ class OptimizationArchive:
             iteration (int): Iteration index associated with the saved or current model state.
 
         Returns:
-            Path: Model archive path ending in femodel_ITERATION.npz; existence is not checked.
+            Path: Model archive path ending in femodel_ITERATION.tfea; existence is not checked.
         """
-        return self.fea_folder / f"femodel_{iteration}.npz"
+        return self.fea_folder / f"femodel_{iteration}.tfea"
 
     def fea_result_path(self, case: str, iteration: int) -> Path:
         """Resolve the native solution filename for a named case and iteration.
@@ -236,22 +235,22 @@ class OptimizationArchive:
             iteration (int): Iteration index associated with the saved or current model state.
 
         Returns:
-            Path: Solution archive path ending in result_CASE_iter_ITERATION.npz; existence is not
+            Path: Solution archive path ending in result_CASE_iter_ITERATION.tres; existence is not
                 checked.
         """
-        return self.fea_folder / f"result_{case}_iter_{iteration}.npz"
+        return self.fea_folder / f"result_{case}_iter_{iteration}.tres"
 
     def fea_iterations(self) -> tuple[int, ...]:
         """List iterations with an archived finite-element model.
 
         Returns:
-            tuple[int, ...]: List iterations with an archived finite-element model.
+            tuple[int, ...]: Iteration numbers with saved .tfea files.
         """
         return tuple(
             sorted(
                 int(match[1])
-                for path in self.fea_folder.glob("femodel_*.npz")
-                if (match := re.fullmatch(r"femodel_(\d+)\.npz", path.name))
+                for path in self.fea_folder.glob("femodel_*.tfea")
+                if (match := re.fullmatch(r"femodel_(\d+)\.tfea", path.name))
             )
         )
 
@@ -364,16 +363,44 @@ class IterationModel:
         )
 
 
+def validate_result(controller, result) -> None:
+    """Check load names and coordinate count against the initialized model.
+
+    Args:
+        controller: Initialized controller for the selected iteration.
+        result: Native solution snapshot to validate.
+
+    Returns:
+        None: Raises ValueError for incompatible state dimensions or unknown loads.
+    """
+    assembly = controller.assembly
+    condition = result.work_condition
+    if (result.model_hash != controller.definition.get_model_hash()
+            or result.converged and (result.gc is None or result.gc.numel() != assembly.get_num_gc_dofs())
+            or not condition.load_parameters.keys() <= controller.definition.loads.keys()):
+        raise ValueError("The result does not belong to this finite-element model.")
+
+
 def load_solved_model(
     model_path: str | Path,
     result_path: str | Path,
-) -> tuple[FEAController, StaticResult]:
-    """Load a TorchFEA model and restore the load case used to compute its solution."""
+) -> tuple[torchfea.FEAController, torchfea.solver.StaticResult]:
+    """Load an archived controller and solution on the CPU.
+
+    Args:
+        model_path (str | Path): Path to the native model file.
+        result_path (str | Path): Path to the native result file.
+
+    Returns:
+        tuple[torchfea.FEAController, torchfea.solver.StaticResult]: Initialized controller and
+            validated solution.
+    """
     import torchfea
 
-    controller = torchfea.load_model(str(model_path))
-    result = torchfea.solver.StaticResult.load(str(result_path))
-    controller.assembly.set_work_conditions(result.work_conditions)
+    controller = torchfea.load_model(model_path, devices="cpu")
+    controller.initialize()
+    result = torchfea.solver.StaticResult.load(result_path)
+    validate_result(controller, result)
     return controller, result
 
 

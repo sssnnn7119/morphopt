@@ -102,8 +102,8 @@ flowchart TB
 | 控制器结构 | `scripts/MAIN_SCRIPT_FOR_RESTART.py` |
 | 迭代损失与指标 | `log/history_record.csv` |
 | 可更新组件与工况变形 | `log/views/iteration_<NNNNNN>.vtm` |
-| 确切有限元模型 | `log/femodel&results/femodel_<iteration>.npz` |
-| 工况解 | `result_<case>_iter_<iteration>.npz` |
+| 确切有限元模型 | `log/femodel&results/femodel_<iteration>.tfea` |
+| 工况解 | `result_<case>_iter_<iteration>.tres` |
 
 观察页消费会话数据，不自行扫描和解析上述文件。设计参数展示与有限元归档展示是不同读取路径；有限元分析采用该轮保存的实际网格，不以当前参数重建的网格替代。
 
@@ -216,9 +216,9 @@ IterationModel(folder, iteration, case)
 
 ```text
 <用户前缀>/
-├── <前缀>_femodel.npz
-├── <前缀>_case0.npz
-├── <前缀>_analysis1.npz
+├── <前缀>_femodel.tfea
+├── <前缀>_case0.tres
+├── <前缀>_analysis1.tres
 └── <前缀>_manifest.json
 ```
 

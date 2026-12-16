@@ -158,7 +158,7 @@ flowchart TB
 ```text
 Controller
 ├── Params
-│   ├── GeometryParams.interfaces → BasePart → torchfea.Part + Instance
+│   ├── GeometryParams.interfaces → BasePart → torchfea.part.PartDefinition + InstanceDefinition
 │   ├── FEAParams.interfaces      → BaseFEAComponent + 工况参数表
 │   └── MaterialsParams.interfaces→ BaseMaterial
 ├── Solver                       → 各工况 StaticResult

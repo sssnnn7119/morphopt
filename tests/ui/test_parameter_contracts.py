@@ -8,6 +8,7 @@ import ast
 import base64
 import inspect
 import os
+from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ import numpy as np
 import pytest
 import torch
 import torchfea
+import torchfea_cad
 
 import morphopt
 from morphopt.ui.application import ProblemLibrary, ProblemSession
@@ -121,7 +123,10 @@ def test_part_fields_reach_constructor_or_explicit_base_parameter(kind, spec, tm
             str(tmp_path / "morphopt_assets" / "selected.inp")
             if key == "mesh_file" else part.get_field(key)
         )
-        assert kwargs[key] == expected
+        if key == "mesh_file":
+            assert Path(kwargs[key]) == Path(expected)
+        else:
+            assert kwargs[key] == expected
 
 
 @pytest.mark.parametrize("kind,spec", R.LOAD_TYPES.items())
@@ -143,15 +148,10 @@ def test_load_fields_and_amplitude_counts_match_backend(kind, spec):
     if field.key == "obj_type"
 ))
 def test_penalty_object_type_choices_are_supported_by_assembly(kind):
-    assembly = torchfea.Assembly()
-    containers = {
-        "auto": assembly._instances, "instance": assembly._instances,
-        "rp": assembly._reference_points, "load": assembly._loads,
-        "constraint": assembly._constraints, "boundary": assembly._boundarys,
-    }
-    marker = object()
-    containers[kind]["selected"] = marker
-    assert assembly.get_object("selected", kind) is marker
+    assembly = torchfea.assembly.AssemblyDefinition()
+    component = morphopt.FEAParams.PenaltyDoF("selected", 0, obj_type=kind)
+    component.modify_fea(torchfea.FEAController(assembly), "penalty")
+    assert assembly.get_load("penalty") == torchfea.loads.PenaltyDofDefinition("selected", 0, kind)
 
 
 @pytest.mark.parametrize("kind,spec", R.CAD_OPERATION_TYPES.items())
@@ -171,7 +171,7 @@ def test_cad_fields_reach_native_operation(kind, spec, tmp_path):
         asset.write_bytes(content)
         rendered = render_cad_operation_call(operation, asset_paths={id(operation): relative})
         exported = eval(rendered, {
-            "torchfea": torchfea, "os": os, "__file__": str(tmp_path / "model.py"),
+            "torchfea_cad": torchfea_cad, "os": os, "__file__": str(tmp_path / "model.py"),
         })
         preview = cad_operation_from_node(operation)
         assert (exported.id, exported.filename, exported.data) == (
@@ -180,7 +180,7 @@ def test_cad_fields_reach_native_operation(kind, spec, tmp_path):
         return
     rendered = render_cad_operation_call(operation)
     args, kwargs = literal_call(rendered)
-    cls = getattr(torchfea.cad, kind)
+    cls = getattr(torchfea_cad, kind)
     bound = inspect.signature(cls).bind(*args, **kwargs)
     assert bound.arguments["id"] == "feature"
     for field in spec.fields:

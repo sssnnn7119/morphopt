@@ -1,5 +1,4 @@
-from torchfea import FEAController
-from torchfea.model.loads import Pressure as TorchFEAPressure
+import torchfea
 
 from .base_component import BaseFEAComponent
 
@@ -13,16 +12,16 @@ class Pressure(BaseFEAComponent):
     """
 
     def __init__(self, surface_name: str, instance_name: str = "final_model"):
-        """Initialize the Pressure class with default values.
+        """Select an instance surface for the pressure load.
 
         Args:
             surface_name (str): Named surface set on the selected instance.
             instance_name (str): Registered Instance name in the assembly.
+
+        Returns:
+            None.
         """
         super().__init__()
-        """
-        pressure: A 2D list to hold the pressure values.
-        """
         self.instance_name = instance_name
         """
         instance_name: The name of the instance.
@@ -35,20 +34,22 @@ class Pressure(BaseFEAComponent):
     @property
     def pressure(self) -> float:
         """
-        Get the pressure values.
+        Read the default surface pressure.
 
         Returns:
-            float: The pressure values.
+            float: Pressure applied when a load case omits this component.
         """
         return float(self._values[0])
 
     @pressure.setter
     def pressure(self, value: float) -> None:
-        """
-        Set the pressure values.
+        """Set the pressure values.
 
         Args:
             value (float): The new pressure value.
+
+        Returns:
+            None.
         """
         self._values = [float(value)]
 
@@ -62,26 +63,28 @@ class Pressure(BaseFEAComponent):
         """
         return 1
 
-    def modify_fea(self, fe: FEAController, name: str) -> None:
-        """Create and register this declaration in the finite-element assembly.
+    def modify_fea(self, fe: torchfea.FEAController, name: str) -> None:
+        """Register the surface pressure in the TorchFEA model.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            fe (torchfea.FEAController): Controller whose assembly definition receives this
+                component.
+            name (str): Unique component name assigned by FEAParams.
+
+        Returns:
+            None: Updates the controller definition in place.
         """
-        pressure_load = TorchFEAPressure(
-            instance_name=self.instance_name,
-            surface_set=self.surface_name,
-            pressure=self.pressure,
+        fe.definition.add_load(
+            torchfea.loads.PressureDefinition(self.instance_name, self.surface_name), name
         )
-        fe.assembly.add_load(pressure_load, name)
 
-    def apply_fea_value(self, fe: FEAController, name: str) -> None:
-        """Apply this load case's parameter values to the registered FE component.
+    def load_parameters(self, values: list[float]) -> torchfea.loads.PressureParameters:
+        """Build the surface pressure parameters for one load case.
 
         Args:
-            fe (FEAController): TorchFEA controller whose assembly is modified or solved.
-            name (str): Name identifying the item in its owning collection.
+            values (list[float]): One pressure amplitude.
+
+        Returns:
+            torchfea.loads.PressureParameters: Native parameters for the selected case.
         """
-        pressure_load: TorchFEAPressure = fe.assembly.get_load(name)
-        pressure_load.pressure = self.pressure
+        return torchfea.loads.PressureParameters(values[0])

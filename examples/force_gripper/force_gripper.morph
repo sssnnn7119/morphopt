@@ -339,6 +339,32 @@
               "elementname": "solid"
             },
             "children": []
+          },
+          {
+            "kind": "material",
+            "name": "cylinder_material",
+            "params": {
+              "type": "HomogeneousMaterial",
+              "part_name": "cylinder",
+              "material_model": "NeoHookeanLnJ",
+              "E": 1.0,
+              "nu": 0.45,
+              "mu": 0.482,
+              "kappa": 4.8,
+              "c10": 0.241,
+              "c01": 0.241,
+              "c1": 0.482,
+              "c2": 0.0,
+              "c3": 0.0,
+              "Jm": 100.0,
+              "N": 10.0,
+              "alpha": [
+                2.0
+              ],
+              "density": 1.08e-09,
+              "elementname": "C3D4"
+            },
+            "children": []
           }
         ]
       },
@@ -476,7 +502,7 @@
           "kind": "method_override",
           "name": "build_part",
           "params": {
-            "body": "cad = torchfea.cad.CADModel()\nhistory = cad.add_part(self.part_name)\nhalf_thickness = finger_width / 2\nhistory.add_cylinder(\n    x=finger_depth + initial_gap / 2,\n    y=-half_thickness,\n    z=0.0,\n    dx=0.0,\n    dy=2 * half_thickness,\n    dz=0.0,\n    radius=object_diameter / 2,\n)\nreturn cad.mesh_part(self.part_name, mesh_size=mesh_size)"
+            "body": "half_thickness = finger_width / 2\ncylinder = torchfea_cad.Cylinder(\n    id=\"cylinder\", x=finger_depth + initial_gap / 2, y=-half_thickness, z=0.0,\n    dx=0.0, dy=2 * half_thickness, dz=0.0, radius=object_diameter / 2,\n)\nreturn morphopt.CADPart(mesh_size=mesh_size, mesh_order=1).add_operation(cylinder).get_part()"
           },
           "children": []
         }
@@ -538,7 +564,7 @@
   "class_bindings": {
     "ThisController.ObjectiveFunction": "ForceObjective"
   },
-  "helper_code": "import numpy as np\nimport torch\nimport torchfea\n\n\nmu_material = 0.482\n\nkappa_material = 4.8\n\nminratio = 1e-5\n\nmesh_size = 1.0\n\nfield_resolution = 1.0\n\nsimp_degree = 2\n\nfinger_depth = 36.0\n\nfinger_height = 72.0\n\nfinger_width = (\n    1.0  # Keep the single-layer physical thickness fixed as the mesh is refined.\n)\n\nsimp_field_thickness = max(finger_width, simp_degree * field_resolution)\n\nroot_depth = 2 * finger_width\n\nskin_depth = finger_width\n\ninitial_gap = 40.0\n\nobject_diameter = 32.0\n\nclosure_steps = np.arange(4.0, 15.0 + 0.5, 1.0).tolist()\n\nworking_stroke_start = 10.0\n\ntarget_force = 5.0\n\ninitial_density = 0.35\n\nvoid_penalty_factor = 1e-4\n\nvolume_fraction_max = (\n    0.7  # Existing fixed-volume setting (min=max); design region only.\n)\n\ndrive_stiffness = 1e3\n\ncontact_distance = 3.0\n\ndef _build_finger_part():\n    \"\"\"Conforming C3D20 bricks with shared solid/design interface nodes.\"\"\"\n\n    def coordinates(start, end):\n        return np.linspace(\n            start, end, max(1, int(np.ceil((end - start) / mesh_size))) + 1\n        )\n\n    x = np.concatenate(\n        [\n            coordinates(0.0, root_depth)[:-1],\n            coordinates(root_depth, finger_depth - skin_depth)[:-1],\n            coordinates(finger_depth - skin_depth, finger_depth),\n        ]\n    )\n    # Build one linear brick layer, then add shared midside nodes below.\n    y = np.array([-finger_width / 2, finger_width / 2])\n    z = coordinates(0.0, finger_height / 2)\n    nodes = np.stack(np.meshgrid(x, y, z, indexing=\"ij\"), axis=-1).reshape(-1, 3)\n    node_ids = np.arange(len(nodes)).reshape(len(x), len(y), len(z))\n    offsets = [\n        (0, 0, 0),\n        (1, 0, 0),\n        (1, 1, 0),\n        (0, 1, 0),\n        (0, 0, 1),\n        (1, 0, 1),\n        (1, 1, 1),\n        (0, 1, 1),\n    ]\n    cells = np.array(\n        [\n            [node_ids[i + di, j + dj, k + dk] for di, dj, dk in offsets]\n            for i in range(len(x) - 1)\n            for j in range(len(y) - 1)\n            for k in range(len(z) - 1)\n        ]\n    )\n    tags = np.arange(len(cells))\n    centres = nodes[cells].mean(axis=1)\n    design = (centres[:, 0] > root_depth) & (centres[:, 0] < finger_depth - skin_depth)\n    part = torchfea.Part(torch.as_tensor(nodes, dtype=torch.get_default_dtype()))\n    # Construct the exterior before splitting, so internal interfaces are not\n    # accidentally exposed as contact surfaces. Element tags remain unique.\n    whole = torchfea.elements.C3D8(\n        elems_index=torch.as_tensor(tags), elems=torch.as_tensor(cells)\n    )\n    exterior = whole.extract_boundary_surface_set()\n    contact = []\n    for ids, side in exterior:\n        face_nodes = cells[ids][:, whole.surfaceid_map[side]]\n        selected = np.all(np.isclose(nodes[face_nodes, 0], finger_depth), axis=1)\n        if selected.any():\n            contact.append((ids[selected], side))\n    for name, mask in [(\"design\", design), (\"solid\", ~design)]:\n        part.add_element(\n            torchfea.elements.C3D8(\n                elems_index=torch.as_tensor(tags[mask]),\n                elems=torch.as_tensor(cells[mask]),\n            ),\n            name=name,\n        )\n    part.add_node_set(\"all\", np.arange(len(nodes)))\n    part.add_node_set(\"root\", np.flatnonzero(np.isclose(nodes[:, 0], 0.0)))\n    part.add_node_set(\"symmetry\", np.flatnonzero(np.isclose(nodes[:, 2], 0.0)))\n    part.add_surface_set(\"extern\", exterior)\n    part.add_surface_set(\"contact\", contact)\n    # Convert both regions together so interface midside nodes are shared.\n    # Node sets also gain midside nodes for all boundary conditions.\n    part.convert_linear_to_quadratic_elements([\"design\", \"solid\"], [\"design\", \"solid\"])\n    return part\n\n\ndef _force_displacement(objective, step_index):\n    step = f\"load_case_{step_index + 1}\"\n    objective.set_step(step)\n    assembly = objective.fe.assembly\n    rgc = assembly._GC2RGC(objective.fe_results[step].GC)\n    reference_point = assembly.get_reference_point(\"RPCylinder\")\n    displacement = rgc[reference_point._RGC_index].reshape(-1)[0]\n    drive = assembly.get_load(\"Drive\")\n    force = 2 * drive.k * (displacement - drive.target)\n    return force, -displacement\n\ndef _volume_fraction(objective):\n    elements = objective.fe.assembly._parts[\"finger\"].elems[\"design\"]\n    ratio = elements.materials[\"material-0\"].scale\n    weights = elements.gaussian_weight\n    return (weights * ratio).sum() / weights.sum()\n",
+  "helper_code": "import numpy as np\nimport torch\n\n\nmu_material = 0.482\n\nkappa_material = 4.8\n\nminratio = 1e-5\n\nmesh_size = 1.0\n\nfield_resolution = 1.0\n\nsimp_degree = 2\n\nfinger_depth = 36.0\n\nfinger_height = 72.0\n\nfinger_width = (\n    1.0  # Keep the single-layer physical thickness fixed as the mesh is refined.\n)\n\nsimp_field_thickness = max(finger_width, simp_degree * field_resolution)\n\nroot_depth = 2 * finger_width\n\nskin_depth = finger_width\n\ninitial_gap = 40.0\n\nobject_diameter = 32.0\n\nclosure_steps = np.arange(4.0, 15.0 + 0.5, 1.0).tolist()\n\nworking_stroke_start = 10.0\n\ntarget_force = 5.0\n\ninitial_density = 0.35\n\nvoid_penalty_factor = 1e-4\n\nvolume_fraction_max = (\n    0.7  # Existing fixed-volume setting (min=max); design region only.\n)\n\ndrive_stiffness = 1e3\n\ncontact_distance = 3.0\n\ndef _build_finger_part():\n    \"\"\"Conforming C3D20 bricks with shared solid/design interface nodes.\"\"\"\n\n    def coordinates(start, end):\n        return np.linspace(\n            start, end, max(1, int(np.ceil((end - start) / mesh_size))) + 1\n        )\n\n    x = np.concatenate(\n        [\n            coordinates(0.0, root_depth)[:-1],\n            coordinates(root_depth, finger_depth - skin_depth)[:-1],\n            coordinates(finger_depth - skin_depth, finger_depth),\n        ]\n    )\n    # Build one linear brick layer, then add shared midside nodes below.\n    y = np.array([-finger_width / 2, finger_width / 2])\n    z = coordinates(0.0, finger_height / 2)\n    nodes = np.stack(np.meshgrid(x, y, z, indexing=\"ij\"), axis=-1).reshape(-1, 3)\n    node_ids = np.arange(len(nodes)).reshape(len(x), len(y), len(z))\n    offsets = [\n        (0, 0, 0),\n        (1, 0, 0),\n        (1, 1, 0),\n        (0, 1, 0),\n        (0, 0, 1),\n        (1, 0, 1),\n        (1, 1, 1),\n        (0, 1, 1),\n    ]\n    cells = np.array(\n        [\n            [node_ids[i + di, j + dj, k + dk] for di, dj, dk in offsets]\n            for i in range(len(x) - 1)\n            for j in range(len(y) - 1)\n            for k in range(len(z) - 1)\n        ]\n    )\n    centres = nodes[cells].mean(axis=1)\n    design = (centres[:, 0] > root_depth) & (centres[:, 0] < finger_depth - skin_depth)\n    part = torchfea.part.PartDefinition(torchfea.part.PartParameters(nodes), order=2)\n    for name, mask in [(\"design\", design), (\"solid\", ~design)]:\n        part.add_element(torchfea.elements.C3D8Definition(cells[mask]), name)\n    part.add_node_set(np.arange(len(nodes)), \"all\")\n    part.add_node_set(np.flatnonzero(np.isclose(nodes[:, 0], 0.0)), \"root\")\n    part.add_node_set(np.flatnonzero(np.isclose(nodes[:, 2], 0.0)), \"symmetry\")\n    # Side 3 is the outer x face. Use rows local to the solid block.\n    contact = np.flatnonzero(np.isclose(nodes[cells[~design, 1], 0], finger_depth))\n    part.add_surface(torchfea.surface.SurfaceDefinition([(\"solid\", contact, 3)]), \"contact\")\n    return part\n\n\ndef _force_displacement(objective, step_index):\n    step = f\"load_case_{step_index + 1}\"\n    displacement = objective.motion(step, \"RPCylinder\")[0]\n    drive = objective.fe.solver.get_step(step).load_parameters[\"Drive\"]\n    force = 2 * drive.k.to(displacement) * (displacement - drive.target.to(displacement))\n    return force, -displacement\n\n\ndef _volume_fraction(objective):\n    runtime = objective.assembly(next(iter(objective.fe_results)))\n    elements = runtime.get_part(\"finger\").get_element(\"design\")\n    ratio = elements.get_material(\"matrix\").get_material_ratio()\n    weights = elements.get_weights()\n    return (weights * ratio).sum() / weights.sum()\n",
   "helper_variables": [],
   "helper_functions": []
 }

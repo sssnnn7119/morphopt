@@ -218,13 +218,13 @@ class ProtocalUpdatable(ABC):
 
     @abstractmethod
     def obtain_design_sensitivity_vars(
-        self, assembly: torchfea.Assembly
+        self, assembly: torchfea.assembly.Assembly
     ) -> torch.Tensor:
         """Return the variables used for sensitivity analysis.
 
         Args:
-            assembly (torchfea.Assembly): TorchFEA assembly containing the registered Parts,
-                Instances, loads, and reference points.
+            assembly (torchfea.assembly.Assembly): TorchFEA assembly containing the registered
+                Parts, Instances, loads, and reference points.
 
         Returns:
             torch.Tensor: The variables used for sensitivity analysis.
@@ -233,14 +233,17 @@ class ProtocalUpdatable(ABC):
 
     @abstractmethod
     def modify_assembly(
-        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.Assembly
+        self, design_sensitivity_vars: torch.Tensor, assembly: torchfea.assembly.AssemblyDefinition
     ) -> None:
         """Apply sensitivity variables to the current assembly.
 
         Args:
             design_sensitivity_vars (torch.Tensor): Differentiable design-variable tensor used to
                 modify the assembly.
-            assembly (torchfea.Assembly): TorchFEA assembly containing the registered Parts,
-                Instances, loads, and reference points.
+            assembly (torchfea.assembly.AssemblyDefinition): TorchFEA assembly containing the registered
+                Parts, Instances, loads, and reference points.
+
+        Returns:
+            None: Implementations update the assembly in place.
         """
         raise NotImplementedError

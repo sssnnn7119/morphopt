@@ -14,7 +14,6 @@ import multiprocessing as mp
 import os
 import shutil
 import time
-from multiprocessing import get_context
 from pathlib import Path
 
 import torch
@@ -62,6 +61,9 @@ class Controller:
             path_result_folder (str): Parent directory in which timestamped result directories are
                 created.
             opt_label (str): Run label used as the prefix of the timestamped result directory.
+
+        Returns:
+            None.
         """
 
         self.params: Params
@@ -113,11 +115,6 @@ class Controller:
 
         self.dataqueue: mp.Queue | None = None
 
-        self.pools = None
-        """
-        The multiprocessing pool for parallel computation.
-        """
-
         self.optdevice: str = "cpu"
         """
         The device to run the optimization on.
@@ -134,6 +131,9 @@ class Controller:
         Args:
             main_filepath (str): Task script archived with the run; None resolves the current main
                 module.
+
+        Returns:
+            None.
         """
 
         def vendor_package(package_name, target_dir="."):
@@ -225,13 +225,16 @@ class Controller:
             )
 
         vendor_package("torchfea", target_dir=self.path_result + "/scripts/")
+        vendor_package("torchfea_cad", target_dir=self.path_result + "/scripts/")
         vendor_package("cpgeo", target_dir=self.path_result + "/scripts/")
         vendor_package("morphopt", target_dir=self.path_result + "/scripts/")
         write_result_launcher(Path(self.path_result))
 
     def initialize(self) -> None:
-        """
-        Initialize the workflow by initializing the Params, Solver, Updaters, and ObjFun classes.
+        """Initialize the workflow by initializing the Params, Solver, Updaters, and ObjFun classes.
+
+        Returns:
+            None.
         """
         morphopt.controller = self
 
@@ -246,10 +249,6 @@ class Controller:
         self.objfun.initialize()
         self.history.initialize()
 
-        # Use 'spawn' context for the Pool to avoid inheriting CUDA context
-        # and Qt/X11 connections from forked subprocesses
-        self.pools = get_context("spawn").Pool(processes=self.solver.num_process)
-
     def start_optimization(self, main_filepath: str = None) -> None:
         """Initialize a new task and run the outer optimization loop.
 
@@ -259,6 +258,9 @@ class Controller:
         Args:
             main_filepath (str): Task script archived with the run; None resolves the current main
                 module.
+
+        Returns:
+            None.
         """
         self.initialize()
         self.initialize_path(main_filepath=main_filepath)
@@ -272,6 +274,9 @@ class Controller:
                 subdirectories.
             target_iteration (int): Completed iteration to restore; None selects the latest saved
                 iteration.
+
+        Returns:
+            None.
         """
         self.path_result = path_result
         self.initialize()
@@ -302,6 +307,9 @@ class Controller:
                 subdirectories.
             target_iteration (int): Completed iteration to restore; None selects the latest saved
                 iteration.
+
+        Returns:
+            None.
         """
         self._load_history(path_result=path_result, target_iteration=target_iteration)
         self.opt_loop()
@@ -309,6 +317,9 @@ class Controller:
     def opt_loop(self) -> None:
         """This function runs the optimization loop for a specified number of iterations. It calls the
         opt_step function in each iteration.
+
+        Returns:
+            None.
         """
         import torchfea
 
@@ -350,13 +361,9 @@ class Controller:
                 self.restart_per_iteration > 0
                 and (self.history.iteration + 1) % self.restart_per_iteration == 0
             ):
-                self.pools.close()
-                self.pools.join()
                 return
 
             if self.history.iteration == 2:
-                self.pools.close()
-                self.pools.join()
                 return
 
     def step(self) -> tuple[torch.Tensor, float, float, float, float, float, MultiBlock]:
@@ -389,7 +396,7 @@ class Controller:
         # Perform the optimization step
         logger.info(f"Creating FEA model for iteration {self.history.iteration}...")
         self.objfun.fe = self.params.create_feamodel(
-            path_result=self.path_result + "/cache/", pools=self.pools
+            path_result=self.path_result + "/cache/"
         )
 
         from ..postprocess.snapshots import capture_design
@@ -433,6 +440,9 @@ class Controller:
             t2 (float): Timestamp after finite-element solution.
             t3 (float): Timestamp after sensitivity analysis.
             t4 (float): Timestamp after the design update.
+
+        Returns:
+            None.
         """
         self.history.append(
             iteration=self.history.iteration + 1,
@@ -457,6 +467,9 @@ class Controller:
             t2: Timestamp after finite-element solution.
             t3: Timestamp after sensitivity analysis.
             t4: Timestamp after the design update.
+
+        Returns:
+            None.
         """
         logger.info(f"Iteration: {self.history.iteration}")
         logger.info(f"Loss: {self.history.records[-1]['objective']:.6f}")
@@ -473,6 +486,9 @@ class Controller:
 
         Args:
             design_snapshot: Design meshes captured for the finite-element solve.
+
+        Returns:
+            None.
         """
         from ..postprocess.snapshots import save_snapshot
 
@@ -488,8 +504,10 @@ class Controller:
         self.history.save(foldpath=log_folder, iteration=iteration)
 
     def clear_cache(self) -> None:
-        """
-        Clear the cache directory.
+        """Clear the cache directory.
+
+        Returns:
+            None.
         """
         self.objfun.fe = None
 
@@ -541,7 +559,12 @@ class Controller:
         Args:
             obj (object): Object whose attributes or tensor state are traversed.
             visited (set): Object identities already traversed, used to avoid recursive cycles.
+
+        Returns:
+            None.
         """
+        if type(obj).__module__.split(".")[0] == "torchfea":
+            return
         if visited is None:
             visited = set()
 
@@ -586,7 +609,12 @@ class Controller:
             device: PyTorch device used for tensor operations; None retains the owning controller's
                 device when supported.
             visited: Object identities already traversed, used to avoid recursive cycles.
+
+        Returns:
+            None.
         """
+        if type(obj).__module__.split(".")[0] == "torchfea":
+            return
         if visited is None:
             visited = set()
 

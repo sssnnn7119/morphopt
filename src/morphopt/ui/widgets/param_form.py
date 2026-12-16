@@ -244,6 +244,8 @@ class ParamForm(QWidget):
     def _combo(self, spec, value, choices):
         key = spec.key
         combo = QComboBox()
+        # Native optical margins must not shrink controls inside nested forms.
+        combo.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         combo.setEditable(spec.editable)
         for choice in choices:
             combo.addItem(self._choice_label(key, choice), choice)

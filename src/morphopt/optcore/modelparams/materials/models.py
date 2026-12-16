@@ -15,7 +15,7 @@ class MaterialModels:
     class MaterialParameters:
         """Base type for all material parameter objects."""
 
-        material_class: ClassVar[type[torchfea.materials.Materials_Base]]
+        material_class: ClassVar[type[torchfea.materials.MaterialsBase]]
 
     @dataclass(frozen=True)
     class LinearElasticParams(MaterialParameters):
@@ -23,8 +23,9 @@ class MaterialModels:
 
         E: float
         nu: float
-        material_class: ClassVar[type[torchfea.materials.Materials_Base]] = \
+        material_class: ClassVar[type[torchfea.materials.MaterialsBase]] = (
             torchfea.materials.LinearElastic
+        )
 
     @dataclass(frozen=True)
     class NeoHookeanParams(MaterialParameters):
@@ -32,8 +33,9 @@ class MaterialModels:
 
         mu: float
         kappa: float
-        material_class: ClassVar[type[torchfea.materials.Materials_Base]] = \
+        material_class: ClassVar[type[torchfea.materials.MaterialsBase]] = (
             torchfea.materials.NeoHookean
+        )
 
     @dataclass(frozen=True)
     class NeoHookeanLnJParams(MaterialParameters):
@@ -41,8 +43,9 @@ class MaterialModels:
 
         mu: float
         kappa: float
-        material_class: ClassVar[type[torchfea.materials.Materials_Base]] = \
+        material_class: ClassVar[type[torchfea.materials.MaterialsBase]] = (
             torchfea.materials.NeoHookeanLnJ
+        )
 
     @dataclass(frozen=True)
     class MooneyRivlinParams(MaterialParameters):
@@ -51,8 +54,9 @@ class MaterialModels:
         c10: float
         c01: float
         kappa: float
-        material_class: ClassVar[type[torchfea.materials.Materials_Base]] = \
+        material_class: ClassVar[type[torchfea.materials.MaterialsBase]] = (
             torchfea.materials.MooneyRivlin
+        )
 
     @dataclass(frozen=True)
     class YeohParams(MaterialParameters):
@@ -62,8 +66,7 @@ class MaterialModels:
         c2: float
         c3: float
         kappa: float
-        material_class: ClassVar[type[torchfea.materials.Materials_Base]] = \
-            torchfea.materials.Yeoh
+        material_class: ClassVar[type[torchfea.materials.MaterialsBase]] = torchfea.materials.Yeoh
 
     @dataclass(frozen=True)
     class GentParams(MaterialParameters):
@@ -72,8 +75,7 @@ class MaterialModels:
         mu: float
         Jm: float
         kappa: float
-        material_class: ClassVar[type[torchfea.materials.Materials_Base]] = \
-            torchfea.materials.Gent
+        material_class: ClassVar[type[torchfea.materials.MaterialsBase]] = torchfea.materials.Gent
 
     @dataclass(frozen=True)
     class ArrudaBoyceParams(MaterialParameters):
@@ -82,8 +84,9 @@ class MaterialModels:
         mu: float
         N: float
         kappa: float
-        material_class: ClassVar[type[torchfea.materials.Materials_Base]] = \
+        material_class: ClassVar[type[torchfea.materials.MaterialsBase]] = (
             torchfea.materials.ArrudaBoyce
+        )
 
     @dataclass(frozen=True)
     class OgdenParams(MaterialParameters):
@@ -92,14 +95,13 @@ class MaterialModels:
         mu: float
         alpha: float | list[float]
         kappa: float
-        material_class: ClassVar[type[torchfea.materials.Materials_Base]] = \
-            torchfea.materials.Ogden
+        material_class: ClassVar[type[torchfea.materials.MaterialsBase]] = torchfea.materials.Ogden
 
     @classmethod
     def create_material(
-            cls,
-            material_parameters: MaterialParameters,
-    ) -> torchfea.materials.Materials_Base:
+        cls,
+        material_parameters: MaterialParameters,
+    ) -> torchfea.materials.MaterialDefinition:
         """Create a TorchFEA material from its typed parameter object.
 
         Args:
@@ -107,14 +109,15 @@ class MaterialModels:
                 instantiate the TorchFEA material.
 
         Returns:
-            torchfea.materials.Materials_Base: Concrete TorchFEA constitutive material initialized
-                from the typed declaration.
+            torchfea.materials.MaterialDefinition: Concrete TorchFEA constitutive material
+                initialized from the typed declaration.
         """
         if not isinstance(material_parameters, cls.MaterialParameters):
-            raise TypeError(
-                "material_parameters must be a MaterialModels parameter object.")
+            raise TypeError("material_parameters must be a MaterialModels parameter object.")
         parameters = {
             field.name: getattr(material_parameters, field.name)
             for field in fields(material_parameters)
         }
-        return material_parameters.material_class(**parameters)
+        return material_parameters.material_class.Definition(
+            material_parameters.material_class.Parameters(**parameters)
+        )
