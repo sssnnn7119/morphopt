@@ -100,7 +100,7 @@ The [documentation index](docs/en-US/README.md) includes the reading order and a
 
 ## Continuous integration and releases
 
-GitHub Actions builds and tests the installed package on Linux x64, Windows x64, and macOS ARM64. A matching `v*` tag publishes to PyPI only after all three targets pass. See [CI and release setup](.github/README.md) for the test matrix and one-time PyPI Trusted Publisher configuration.
+GitHub Actions builds and tests the installed package on Linux x64, Windows x64, and macOS ARM64. A matching `v*` tag publishes to PyPI only after all three targets pass. See [CI and release setup](.github/CI.md) for the test matrix and one-time PyPI Trusted Publisher configuration.
 
 ## Directory Overview
 
