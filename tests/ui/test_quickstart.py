@@ -48,6 +48,8 @@ def test_total_length_accepts_keyboard_input_and_reaches_the_generated_model(dia
 
 
 def test_create_button_commits_a_pending_length_edit(dialog):
+    # Match native buttons that leave keyboard focus in the numeric editor.
+    dialog.create_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     edit = dialog.fields["total_length"].lineEdit()
     edit.setFocus()
     edit.selectAll()
@@ -55,6 +57,31 @@ def test_create_button_commits_a_pending_length_edit(dialog):
     QTest.mouseClick(dialog.create_button, Qt.MouseButton.LeftButton)
     assert dialog.result() == QDialog.DialogCode.Accepted, dialog.error.text()
     assert QuickstartOptions.from_problem(dialog.problem).total_length == pytest.approx(145.5)
+
+
+@pytest.mark.parametrize("field,text", [("mu", "0.75"), ("mesh_size", "1.3")])
+def test_create_button_commits_other_pending_numeric_fields(dialog, field, text):
+    dialog.create_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    edit = dialog.fields[field].lineEdit()
+    edit.setFocus()
+    edit.selectAll()
+    QTest.keyClicks(edit, text)
+    QTest.mouseClick(dialog.create_button, Qt.MouseButton.LeftButton)
+    assert dialog.result() == QDialog.DialogCode.Accepted, dialog.error.text()
+    options = QuickstartOptions.from_problem(dialog.problem)
+    assert getattr(options, field) == pytest.approx(float(text))
+
+
+def test_create_button_commits_a_pending_objective_pressure(dialog):
+    dialog.create_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    edit = dialog.objectives_editor.pressures.fields[1].lineEdit()
+    edit.setFocus()
+    edit.selectAll()
+    QTest.keyClicks(edit, "85.5")
+    QTest.mouseClick(dialog.create_button, Qt.MouseButton.LeftButton)
+    assert dialog.result() == QDialog.DialogCode.Accepted, dialog.error.text()
+    options = QuickstartOptions.from_problem(dialog.problem)
+    assert options.objectives[0].pressures_kpa[1] == pytest.approx(85.5)
 
 
 def test_total_length_scales_layers_and_individual_layers_update_the_total(dialog):

@@ -1,6 +1,7 @@
 """Regression tests for combining the western and Chinese font selections."""
 
 import os
+from collections.abc import Iterator
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -21,6 +22,21 @@ def _han_family() -> str | None:
         if QRawFont.fromFont(QFont(family)).supportsCharacter(0x4E2D):
             return family
     return None
+
+
+@pytest.fixture
+def western_family() -> Iterator[str]:
+    """Register Matplotlib's bundled font in Qt, including on macOS."""
+    _app()
+    path = mpl_fonts.findfont(
+        mpl_fonts.FontProperties(family=["DejaVu Sans"]), fallback_to_default=False
+    )
+    font_id = QFontDatabase.addApplicationFont(path)
+    assert font_id >= 0
+    try:
+        yield QFontDatabase.applicationFontFamilies(font_id)[0]
+    finally:
+        QFontDatabase.removeApplicationFont(font_id)
 
 
 def test_font_face_scans_name_tables_when_matplotlib_misses(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -49,24 +65,25 @@ def test_western_alias_masks_han_glyphs() -> None:
     assert not QRawFont.fromFont(QFont(alias)).supportsCharacter(0x4E2D)
 
 
-def test_western_alias_is_unique_per_chinese_family() -> None:
+def test_western_alias_is_unique_per_chinese_family(western_family: str) -> None:
     _app()
     families = QFontDatabase.families()
     assert len(families) > 1
-    first = fonts._western_family("DejaVu Sans", families[0])
-    second = fonts._western_family("DejaVu Sans", families[1])
+    first = fonts._western_family(western_family, families[0])
+    second = fonts._western_family(western_family, families[1])
     assert first.startswith("MorphOpt Western ")
     assert second.startswith("MorphOpt Western ")
     assert first != second
 
 
-def test_font_pairs_western_alias_with_chinese_family() -> None:
+def test_font_pairs_western_alias_with_chinese_family(western_family: str) -> None:
     app = _app()
     manager = fonts.FontManager()
     manager._defaults = {role: QFont(app.font()) for role in fonts.ROLES}
-    manager._western = {role: QFont("DejaVu Sans") for role in fonts.ROLES}
+    manager._western = {role: QFont(western_family) for role in fonts.ROLES}
     manager._chinese = {role: "" for role in fonts.ROLES}
-    chinese = QFontDatabase.families()[0]
+    chinese = _han_family()
+    assert chinese is not None, "The UI needs an installed font with Han glyphs"
     manager._chinese["body"] = chinese
 
     families = manager.font("body").families()

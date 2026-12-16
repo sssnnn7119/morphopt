@@ -9,6 +9,7 @@ from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -1292,6 +1293,9 @@ class QuickstartDialog(QDialog):
             self.fields["result_folder"].setText(directory)
 
     def _create(self):
+        # Button clicks do not necessarily move focus away from an editor.
+        for field in self.findChildren(QAbstractSpinBox):
+            field.interpretText()
         try:
             problem = build_quickstart(self.options())
             generate_source(problem)
