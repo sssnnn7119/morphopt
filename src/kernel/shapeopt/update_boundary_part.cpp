@@ -41,11 +41,7 @@ namespace morphopt
 
     void UpdaterBoundaryPart::add_symmetry(const CPGEOSymmetryConstraint &p_constraint)
     {
-        const auto part = this->part();
-        detail::require(p_constraint.m_surface_index < part->m_surfaceinterfaces.size(),
-                        "Invalid CPGEO symmetry surface");
-        auto &surface = dynamic_cast<CPGEOSurface &>(*part->m_surfaceinterfaces.at(p_constraint.m_surface_index));
-        surface.m_generators.push_back(p_constraint.m_transform);
+        this->part()->add_symmetry(p_constraint);
     }
 
     UpdaterBoundaryPart::~UpdaterBoundaryPart() = default;

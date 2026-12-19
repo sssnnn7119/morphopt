@@ -22,12 +22,30 @@ MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlin
 
 ### Python launcher
 
-The Python package runs the same C++ executable as the standalone CLI. On Linux, use Python 3.12 or newer and a PyTorch 2.9.1 build matching the executable's CPU or CUDA configuration. Pip installs the dependencies in [pyproject.toml](pyproject.toml). The system must also provide compatible VTK, libzip and reentrant Qhull libraries.
+The MorphOpt package installs the desktop app (`morphopt-ui`), command line (`morphopt`) and Python launcher together. All three use the same C++ executable. Use Linux, Python 3.12 or newer and a PyTorch 2.9.1 build matching the executable. The system must provide compatible native VTK, libzip and reentrant Qhull libraries.
 
-If you have a compatible wheel in `dist/`, install it and try the example from the repository root. You can also [install from source](#install-the-python-launcher-from-source).
+Use `python -m pip install morphopt` for a published release. To run this checkout, prepare the [native dependencies](#build-from-source) and install from the repository root.
 
 ```sh
-python -m pip install ./dist/morphopt-*.whl
+python -m pip install -e .
+morphopt-ui example/03_bending_actuator.morph
+```
+
+### Desktop app
+
+```sh
+morphopt-ui
+morphopt-ui example/03_bending_actuator_python.morph
+morphopt-ui --result /path/to/run
+```
+
+Use the model tree to edit geometry, materials, loads, solver groups and updates. The source tab shows the current task JSON. In the objective editor, combine reference-point responses with Python variables. Each Python variable has an embedded script or a `.py` file, a function name, the steps it reads and any required Jacobian columns. See the [script example](example/03_bending_actuator_python.morph). Run only trusted scripts.
+
+Choose the main device and solver workers before starting. The observer follows the native result directory, plots history and displays the saved meshes and fields. Resume from a saved iteration with new devices or keep the original as a separate branch. The finite element workspace edits and solves a private copy of a saved model.
+
+### Python and CLI examples
+
+```sh
 morphopt check example/03_bending_actuator.morph
 morphopt run example/03_bending_actuator.morph --device cpu --iterations 1
 ```
@@ -234,15 +252,13 @@ cmake --build build --target morphopt -j 4
 
 ### Install the Python launcher from source
 
-Install PyTorch 2.9.1 and setuptools 70.1 or newer in the active environment. Prepare the native dependencies above, including the CPGEO headers and library and the TorchFEA sources and static libraries built against that PyTorch installation. From the MorphOpt root, run the following command. Add `-e` before `.` for an editable install.
+Prepare the CPGEO headers and library, TorchFEA sources and static libraries built against PyTorch 2.9.1 as described above. Run `python -m pip install -e .` to build the executable with CMake and install the package in editable mode. To build a single distributable wheel, run the following command from the repository root.
 
 ```sh
-python -m pip install --no-build-isolation .
+python -m pip wheel --no-deps --wheel-dir dist .
 ```
 
-To build a wheel in `dist/` for another Linux installation with compatible libraries, run `python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .`. The wheel contains the launcher and the executable. Use the same PyTorch CPU or CUDA build when installing it.
-
-To reuse an existing executable, use this command instead. It copies the binary with its existing library search paths, which may be specific to your machine.
+Install the wheel with `python -m pip install ./dist/morphopt-*.whl` on a compatible Linux system. If PyTorch 2.9.1, CMake and setuptools 70.1 or newer are already available locally, you can reuse an existing executable with its current library search paths.
 
 ```sh
 MORPHOPT_EXECUTABLE="$PWD/build/morphopt" python -m pip install --no-build-isolation -e .
@@ -258,6 +274,7 @@ At runtime, set `MORPHOPT_EXECUTABLE` to the absolute path of a native executabl
 cmake --build build -j 4
 ctest --test-dir build -L unit --output-on-failure
 ctest --test-dir build -L morphopt -LE ral --output-on-failure
+python -m pytest tests/python tests/ui
 ```
 
 To include Python callbacks and archive checks, install CPGEO and PyVista in the Python environment described above. If you have the [five external research tasks](docs/cpp-migration.md#原始-ui-任务), point `MORPHOPT_TASK_DIR` at their directory. Otherwise, omit that option.

@@ -32,6 +32,12 @@ namespace morphopt
         /// @return Part ready for shared ownership by the geometry collection.
         static std::shared_ptr<Part> parse_part(const Json &p_part, const Json &p_updates = Json::array());
 
+        /// Build one part with the symmetries that affect its initial mesh.
+        ///
+        /// @param[in] p_request Part node and geometry updates supplied by the editor.
+        /// @return Part ready for meshing without a complete solver or optimization setup.
+        static std::shared_ptr<Part> parse_mesh_part(const Json &p_request);
+
     private:
         Json m_document;                   ///< Device-independent task definition.
         std::filesystem::path m_directory; ///< Base directory for task-relative files.
@@ -86,6 +92,12 @@ namespace morphopt
         /// @return Update bound to this part.
         static std::unique_ptr<UpdaterBoundaryPart> parse_boundary_update(const Json &p_update,
                                                                           const std::shared_ptr<BoundaryPart> &p_part);
+
+        /// Bind surface constraints in task order before initial meshing.
+        ///
+        /// @param[in,out] p_part Target boundary geometry.
+        /// @param[in] p_constraints Symmetry generators and surface relations.
+        static void bind_symmetries(BoundaryPart &p_part, const Json &p_constraints);
 
         /// Decode scalar responses and their expression.
         ///

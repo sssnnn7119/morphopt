@@ -35,6 +35,13 @@ namespace morphopt
         m_surfaceinterfaces.push_back(std::move(p_surface));
     }
 
+    void BoundaryPart::add_symmetry(const CPGEOSymmetryConstraint &p_constraint)
+    {
+        detail::require(p_constraint.m_surface_index < m_surfaceinterfaces.size(), "Invalid CPGEO symmetry surface");
+        auto &surface = dynamic_cast<CPGEOSurface &>(*m_surfaceinterfaces.at(p_constraint.m_surface_index));
+        surface.m_generators.push_back(p_constraint.m_transform);
+    }
+
     void BoundaryPart::add_relation(SurfaceRelationConstraint p_relation)
     {
         const auto &source = *m_surfaceinterfaces.at(p_relation.m_source);

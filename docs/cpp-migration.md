@@ -29,12 +29,22 @@
 | `optcore/history`、`postprocess/snapshots` | `History` 创建结果目录、归档任务与可执行文件，管理目录锁和已提交步号。后处理模块导出设计快照 |
 | `optcore/logging` | 初始化 MorphOpt 和 TorchFEA 的日志，续算时追加记录 |
 | `optcore/python_variable`、`src/python/objective.py` | 有自定义变量时启动独立进程，交换求解归档、设计参数及各装配字段的梯度 |
+| [`python/morphopt/ui/`](../python/morphopt/ui/) | 用 PySide6 编辑任务、预览几何、启动优化和管理续算 |
+| [`python/morphopt/postprocess/`](../python/morphopt/postprocess/) | 读取结果目录、显示物理场、导出几何和历史动画 |
 
 C++ 直接调用 CPGEO 的 C 接口和 TorchFEA 的 C++ 内核、CAD 及灵敏度模块。形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。NPZ 使用 libzip 读写，VTK 原生库负责视图和预览。命令行检查无需 GPU。
 
 几何集合可注册多个部件，每个部件可定义多个实例。固定部件包括 CAD 历史、结构化六面体盒和 INP 网格。CAD 边界采用三角面网格，单元的二次插值由 TorchFEA 在初始化时展开。日志按实例记录展开后的节点数。界面选区仍引用原始部件上的命名节点集和面集。
 
 均质材料包括 LinearElastic、NeoHookean、NeoHookeanLnJ、MooneyRivlin、Yeoh、Gent、ArrudaBoyce 和 Ogden。SIMP 在高斯点插值控制场，经 sigmoid 与 RAMP 得到相对刚度。其设计梯度针对原始控制变量。体积分数按积分权重计算，材料更新使用 FixedUpdate，支持 Sensitivity、QuadraticSensitivity 和 DensityFieldMinimize。
+
+### 桌面界面
+
+用 `morphopt-ui example/03_bending_actuator_python.morph` 打开定义。编辑器的模型树、JSON 预览和运行输入共用同一份定义。点击运行时，界面为当前编辑状态创建临时任务文件，调用 `morphopt run`，从进程输出的 `Result:` 行取得本次结果路径。主设备和求解器设备只用于当次启动。导出 Python 脚本时，界面把调用 `morphopt.run` 的脚本、同名任务和 `morphopt_assets/` 放在同一目录。
+
+编辑器可以在材料和工况还未定义时预览部件。它将部件和相关几何更新配置交给 `morphopt mesh PART.json OUTPUT.tfea`，再通过 TorchFEA 读取模型中的节点、单元和命名集合。网格生成和正式优化使用同一套部件解析与初始化逻辑。
+
+用 `morphopt-ui --result 结果目录` 浏览已完成的任务。界面读取历史记录和已保存的视图，打开归档任务的可编辑副本。续算时选择第 N 步表示保留到该步，传给内核的起始步是 N + 1。勾选保留原结果会传入 `--keep-original`。独立的有限元分析只修改选定步的模型副本。
 
 ### 原始 UI 任务
 
@@ -226,7 +236,7 @@ def weighted_ry(states, design):
 | `scripts/morphopt_assets/` | 文件任务使用的 Python 脚本、INP 网格、STL 曲面和 STEP 模型 |
 | `scripts/native_task.txt` | 纯 C++ 任务的标签，任务定义由可执行文件提供 |
 | `scripts/morphopt/morphopt` | 本次运行的完整可执行文件，使用 `resume` 恢复 |
-| `Open MorphOpt.cmd`、`Open MorphOpt.desktop` | 原结果查看器启动入口，需要已安装的 morphopt-ui |
+| `Open MorphOpt.cmd`、`Open MorphOpt.desktop` | 结果查看器启动入口，需要已安装的 `morphopt-ui` |
 | `log/femodel&results/femodel_N.tfea` | 第 N 次求解的模型 |
 | `log/femodel&results/result_load_case_{1,2}_iter_N.tres`、`load_cases.json` | 两个独立静力结果和工况顺序 |
 | `log/femodel&results/design_gradient_N.npz` | 当前物理目标对各设计组件的总导数 |

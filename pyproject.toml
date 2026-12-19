@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "morphopt"
 version = "5.0.0.dev0"
-description = "Differentiable shape and topology optimization with the native MorphOpt CLI"
+description = "Differentiable shape and topology optimization with the MorphOpt desktop app and native CLI"
 readme = "README.md"
 requires-python = ">=3.12"
 classifiers = ["Operating System :: POSIX :: Linux"]
@@ -14,18 +14,34 @@ dependencies = [
     "cpgeo>=2.1.5,<3",
     "torchfea>=2.0.2,<3",
     "numpy>=2.0",
+    "PySide6-Essentials>=6.8,<7",
+    "pyvista>=0.47.1",
+    "pyvistaqt>=0.11.3",
+    "vtk>=9.6.1,<10",
+    "cadquery-ocp>=8.0.1.1",
+    "scipy>=1.13",
+    "matplotlib>=3.8",
+    "fonttools>=4",
+    "imageio>=2.37",
+    "pillow>=10",
 ]
 
 [project.scripts]
 morphopt = "morphopt.cli:main"
+morphopt-ui = "morphopt.ui:run_app"
 
 [tool.setuptools]
 include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["python"]
-include = ["morphopt"]
+include = ["morphopt", "morphopt.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
 morphopt = ["py.typed"]
+"morphopt.ui" = ["locales/*.json", "theme/styles/*.qss", "assets/*.svg"]
+
+[tool.pytest.ini_options]
+pythonpath = ["python"]
+testpaths = ["tests/python", "tests/ui"]

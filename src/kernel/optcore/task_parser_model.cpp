@@ -61,6 +61,23 @@ namespace morphopt
         return params;
     }
 
+    std::shared_ptr<Part> TaskParser::parse_mesh_part(const Json &p_request)
+    {
+        const auto updates = p_request.value("geometry", Json::array());
+        auto part = parse_part(p_request.at("part"), updates);
+        if (auto *boundary = dynamic_cast<BoundaryPart *>(part.get()))
+        {
+            for (const auto &update : updates)
+            {
+                if (text(update, "part_name") == part->m_name)
+                {
+                    bind_symmetries(*boundary, update.at("symmetry_constraints"));
+                }
+            }
+        }
+        return part;
+    }
+
     std::shared_ptr<Part> TaskParser::parse_part(const Json &p_part, const Json &p_updates)
     {
         require(text(p_part, "kind") == "part", "Expected part");

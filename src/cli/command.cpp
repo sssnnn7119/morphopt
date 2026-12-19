@@ -4,6 +4,7 @@
 #include "optcore/task_parser.h"
 
 #include <charconv>
+#include <fstream>
 #include <iostream>
 #include <string_view>
 #include <vector>
@@ -32,21 +33,40 @@ int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
     namespace fs = std::filesystem;
     const std::string_view command = p_argc > 1 ? p_argv[1] : "";
     const bool check = command == "check";
+    const bool mesh = !compiled && command == "mesh";
     const bool resume = command == "resume";
     const bool help = command == "--help" || command == "-h";
     const bool need_path = resume || !compiled;
     const int first_option = need_path ? 3 : 2;
-    if ((!check && !resume && command != "run") || p_argc < first_option || (check && p_argc != first_option))
+    if ((!check && !mesh && !resume && command != "run") || p_argc < first_option ||
+        (check && p_argc != first_option) || (mesh && p_argc != 4))
     {
         const auto input = compiled ? "" : " TASK.morph";
         auto &out = help ? std::cout : std::cerr;
         out << "Usage: " << p_argv[0] << " check" << input << " | run" << input
             << " [--output DIR] | resume RUN [--start-step N] [--keep-original]\n"
             << "  run/resume: --device DEVICE [--solver-devices D1,D2,...] [--iterations N]\n";
+        if (!compiled)
+        {
+            out << "       " << p_argv[0] << " mesh PART.json OUTPUT.tfea\n";
+        }
         return help ? 0 : 2;
     }
     try
     {
+        if (mesh)
+        {
+            // The editor can inspect an isolated part before materials and loads are defined.
+            std::ifstream input(p_argv[2]);
+            require(input.is_open(), "Cannot open part definition");
+            auto part = TaskParser::parse_mesh_part(Json::parse(input));
+            const auto output = fs::absolute(p_argv[3]);
+            part->reinitialize(output.parent_path(), 0);
+            torchfea::AssemblyDefinition model;
+            part->add_to_assembly(model);
+            torchfea::FEAController(std::move(model)).save_model(output);
+            return 0;
+        }
         std::string device, output;
         std::vector<std::string> workers;
         int count = 0, start_step = 0;

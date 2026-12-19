@@ -220,7 +220,13 @@ namespace morphopt
                 throw std::invalid_argument("Unsupported shape constraint: " + type);
             }
         }
-        for (const auto &constraint : p_update.at("symmetry_constraints"))
+        bind_symmetries(*p_part, p_update.at("symmetry_constraints"));
+        return update;
+    }
+
+    void TaskParser::bind_symmetries(BoundaryPart &p_part, const Json &p_constraints)
+    {
+        for (const auto &constraint : p_constraints)
         {
             const auto &index = constraint.at("surface_index");
             require(index.is_number_unsigned(), "Invalid symmetry surface index");
@@ -230,15 +236,15 @@ namespace morphopt
             if (type == "CPGEORelation" || type == "BspRelation")
             {
                 const auto target = constraint.at("related_surface_index").get<std::size_t>();
-                const auto &source = p_part->m_surfaceinterfaces.at(id);
+                const auto &source = p_part.m_surfaceinterfaces.at(id);
                 require((type == "BspRelation") == bool(dynamic_cast<const BspSurface *>(source.get())),
                         "Surface type does not match " + type);
-                p_part->add_relation(
+                p_part.add_relation(
                     SurfaceRelationConstraint(id, target, params.value("pose", std::array<double, 6>{})));
             }
             else if (type.starts_with("Bsp"))
             {
-                auto bsp = std::dynamic_pointer_cast<BspSurface>(p_part->m_surfaceinterfaces.at(id));
+                auto bsp = std::dynamic_pointer_cast<BspSurface>(p_part.m_surfaceinterfaces.at(id));
                 require(bsp != nullptr, "Expected a B-spline surface for " + type);
                 if (type == "BspMirror")
                 {
@@ -267,7 +273,7 @@ namespace morphopt
             }
             else if (type == "CPGEOMirror")
             {
-                update->add_symmetry(
+                p_part.add_symmetry(
                     CPGEOMirrorConstraint(id, text(params, "plane"), params.at("offset").get<double>()));
             }
             else if (type == "CPGEORotation")
@@ -284,7 +290,7 @@ namespace morphopt
                 {
                     axis = xyz(params, "axis");
                 }
-                update->add_symmetry(
+                p_part.add_symmetry(
                     CPGEORotationalSymmetryConstraint(id, axis, count(params, "order"), xyz(params, "center")));
             }
             else
@@ -292,6 +298,5 @@ namespace morphopt
                 throw std::invalid_argument("Unsupported symmetry: " + type);
             }
         }
-        return update;
     }
 }

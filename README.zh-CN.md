@@ -22,12 +22,30 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 
 ### Python 启动器
 
-Python 包调用与独立命令行工具相同的 C++ 可执行文件。在 Linux 下使用 Python 3.12 及以上版本，选择与可执行文件的 CPU 或 CUDA 配置匹配的 PyTorch 2.9.1。pip 会安装 [pyproject.toml](pyproject.toml) 中声明的依赖。系统还需提供兼容的 VTK、libzip 和可重入版 Qhull 动态库。
+安装 MorphOpt 会同时提供桌面界面 `morphopt-ui`、命令行 `morphopt` 和 Python 启动器。三者共用同一个 C++ 可执行文件。请使用 Linux、Python 3.12 及以上版本和与可执行文件匹配的 PyTorch 2.9.1。系统还需提供兼容的 VTK、libzip 和可重入版 Qhull 动态库。
 
-如果 `dist/` 中已有兼容的 wheel，在仓库根目录安装后即可运行算例。也可以[从源码安装](#从源码安装-python-启动器)。
+从软件源安装已发布的版本时，运行 `python -m pip install morphopt`。要使用当前仓库中的开发版，请先按[源码构建说明](#从源码构建)准备原生依赖，再在仓库根目录运行以下命令。
 
 ```sh
-python -m pip install ./dist/morphopt-*.whl
+python -m pip install -e .
+morphopt-ui example/03_bending_actuator.morph
+```
+
+### 桌面界面
+
+```sh
+morphopt-ui
+morphopt-ui example/03_bending_actuator_python.morph
+morphopt-ui --result /path/to/run
+```
+
+在模型树中编辑几何、材料、载荷、求解分组和更新策略。代码页实时显示当前任务的 JSON。目标函数可以组合参考点响应和 Python 变量。为每个 Python 变量选择内嵌脚本或外部 `.py` 文件，再填写函数名、使用的工况和所需的载荷雅可比列。可参考[弯曲算例](example/03_bending_actuator_python.morph)。请只运行可信脚本。
+
+启动前选择主设备和求解器的工作设备。优化监视界面从结果目录读取历史曲线、网格和物理场。续算时可以更换设备、指定已完成的迭代步，并选择是否保留原结果另开分支。有限元界面可以单独编辑和求解已保存模型的副本。
+
+### Python 和命令行示例
+
+```sh
 morphopt check example/03_bending_actuator.morph
 morphopt run example/03_bending_actuator.morph --device cpu --iterations 1
 ```
@@ -234,15 +252,13 @@ cmake --build build --target morphopt -j 4
 
 ### 从源码安装 Python 启动器
 
-在当前环境安装 PyTorch 2.9.1 和 setuptools 70.1 及以上版本。按上文准备原生依赖，包括 CPGEO 头文件和库、TorchFEA 源码以及使用当前 PyTorch 编译的 TorchFEA 静态库。在 MorphOpt 仓库根目录运行以下命令。需要可编辑安装时，在 `.` 前加 `-e`。
+按上文准备 CPGEO 头文件和库、TorchFEA 源码及针对 PyTorch 2.9.1 编译的 TorchFEA 静态库。运行 `python -m pip install -e .`，安装过程会调用 CMake 构建可执行文件。若要生成可分发的单个 wheel，可以在仓库根目录运行以下命令。
 
 ```sh
-python -m pip install --no-build-isolation .
+python -m pip wheel --no-deps --wheel-dir dist .
 ```
 
-若要在 `dist/` 中生成 wheel，运行 `python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .`。wheel 包含启动器和可执行文件。目标 Linux 环境需要兼容的系统库，且 PyTorch 的 CPU 或 CUDA 版本应与构建环境一致。
-
-已有可执行文件时，可以改用以下命令。安装时会复制该文件并保留其动态库搜索路径，其中可能包含本机特有的路径。
+在兼容的 Linux 环境中用 `python -m pip install ./dist/morphopt-*.whl` 安装。如果本机已经安装了 PyTorch 2.9.1、CMake 和 setuptools 70.1 及以上版本，可以直接复用现有可执行文件及其动态库搜索路径。
 
 ```sh
 MORPHOPT_EXECUTABLE="$PWD/build/morphopt" python -m pip install --no-build-isolation -e .
@@ -258,6 +274,7 @@ MORPHOPT_EXECUTABLE="$PWD/build/morphopt" python -m pip install --no-build-isola
 cmake --build build -j 4
 ctest --test-dir build -L unit --output-on-failure
 ctest --test-dir build -L morphopt -LE ral --output-on-failure
+python -m pytest tests/python tests/ui
 ```
 
 测试 Python 回调和归档回读时，请在上面的 Python 环境中额外安装 CPGEO 和 PyVista。如果本地有[五个论文算例](docs/cpp-migration.md#原始-ui-任务)，请将 `MORPHOPT_TASK_DIR` 设为这些外部 `.morph` 文件所在的目录。没有这些文件时，省略该选项即可。
