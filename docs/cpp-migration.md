@@ -211,7 +211,7 @@ def weighted_ry(states, design):
 
 | 路径 | 内容 |
 |---|---|
-| `cache/`、`fea/` | 保留的工作目录。三角网格在内存中传递 |
+| `cache/` | 预留的缓存目录 |
 | `scripts/MAIN_SCRIPT_FOR_RESTART.morph` | 文件任务的有效配置，保留原归档文件名以便手动续算 |
 | `scripts/native_task.txt` | 纯 C++ 任务的标签，任务定义由可执行文件提供 |
 | `scripts/morphopt/morphopt` | 本次运行的完整可执行文件，使用 `resume` 恢复 |

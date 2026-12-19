@@ -159,8 +159,8 @@ namespace morphopt
         {
             root = parent / (name + "_" + std::to_string(suffix));
         }
-        for (auto dir : {"cache", "fea", "scripts/morphopt", "log/params", "log/materials", "log/views",
-                         "log/femodel&results", "log/geometry", "log/geometryupdater", "log/materialupdater"})
+        for (auto dir : {"cache", "scripts/morphopt", "log/params", "log/materials", "log/views", "log/femodel&results",
+                         "log/geometry", "log/geometryupdater", "log/materialupdater"})
         {
             fs::create_directories(root / dir);
         }

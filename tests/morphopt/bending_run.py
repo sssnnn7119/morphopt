@@ -26,7 +26,8 @@ def verify(root: Path, count: int) -> None:
     """
     log = root / "log"
     models = log / "femodel&results"
-    assert all((root / name).is_dir() for name in ("cache", "fea", "scripts", "log"))
+    assert all((root / name).is_dir() for name in ("cache", "scripts", "log"))
+    assert not (root / "fea").exists()
     for name in ["morphopt.log", "torchfea.log"]:
         assert (log / name).stat().st_size > 0
     scripts = root / "scripts"
