@@ -2,15 +2,11 @@
 
 namespace morphopt
 {
-    CPGEOSurface::CPGEOSurface(const std::string &p_name, const Json &p_settings)
-        : ControlPointSurface(p_name, p_settings.at("is_updatable").get<bool>())
+    CPGEOSurface::CPGEOSurface(const std::string &p_name, bool p_updatable, double p_radius, double p_length,
+                               double p_seed, std::array<double, 3> p_location, double p_perturbation, bool p_fixed)
+        : ControlPointSurface(p_name, p_updatable), m_r0(p_radius), m_length(p_length), m_seed_size(p_seed),
+          m_init_location(p_location), m_perturbation_L(p_perturbation), m_fix_end_caps(p_fixed)
     {
-        using namespace detail;
-        this->m_r0 = positive(p_settings, "r0");
-        this->m_length = positive(p_settings, "length");
-        this->m_seed_size = positive(p_settings, "seed_size");
-        this->m_init_location = xyz(p_settings, "init_location");
-        this->m_perturbation_L = p_settings.at("perturbation_L").get<double>();
-        this->m_fix_end_caps = p_settings.at("fix_end_caps").get<bool>();
+        detail::require(p_radius > 0 && p_length > 0 && p_seed > 0, "Invalid cylinder dimensions");
     }
 }

@@ -1,23 +1,21 @@
 #include "opt_runner.h"
 
-#include "optcore/history.h"
+#include "optcore/task_parser.h"
 #include "optcore/logging.h"
 #include "optcore/python_variable.h"
 
 #include <logging.h>
+#include <ATen/Parallel.h>
+#include <cstdlib>
 
 #include <charconv>
 #include <chrono>
 #include <fstream>
-#include <fcntl.h>
+#include <dirent.h>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <sys/file.h>
-#include <sys/wait.h>
-#include <sys/prctl.h>
-#include <thread>
-#include <unistd.h>
 
 namespace morphopt
 {
@@ -68,13 +66,12 @@ namespace morphopt
             }
         }
 
-        /// Create the traditional timestamped folder with a frozen task and restart launcher.
+        /// Create a timestamped result directory with the executable for manual resume.
         ///
         /// @param[in] p_task Effective settings.
-        /// @param[in] p_document Task document including execution overrides.
         /// @param[in] p_binary Current CLI executable.
         /// @return New run directory.
-        fs::path create_run(const Controller &p_task, const Json &p_document, const fs::path &p_binary)
+        fs::path create_run(const Controller &p_task, const fs::path &p_binary)
         {
             auto now = std::time(nullptr);
             std::ostringstream stamp;
@@ -87,7 +84,6 @@ namespace morphopt
                 fs::create_directories(root / dir);
             }
             fs::copy_file(p_binary, root / "scripts/morphopt/morphopt");
-            std::ofstream(root / definition) << p_document.dump(2) << '\n';
             std::ofstream windows(root / "Open MorphOpt.cmd", std::ios::binary);
             for (char c : std::string_view(R"CMD(@echo off
 setlocal DisableDelayedExpansion
@@ -127,68 +123,58 @@ Exec=sh -c "if command -v morphopt-ui >/dev/null; then exec morphopt-ui --result
             return root;
         }
 
-        /// Execute consecutive updates in a fresh native worker.
-        ///
-        /// @param[in] p_root Result directory.
-        /// @param[in] p_count Number of additional updates.
-        /// @param[in] p_device Optional solver and updater override.
-        void worker(const fs::path &p_root, int p_count, const std::string &p_device)
+        /// Keep an exclusive directory lock until optimization exits, including on exceptions.
+        struct RunLock
         {
-            const auto log = p_root / "log";
-            open_log(log / "morphopt.log");
-            try
+            DIR *m_directory;
+
+            /// Lock the result directory before opening logs.
+            ///
+            /// @param[in] p_root Existing result directory.
+            explicit RunLock(const fs::path &p_root) : m_directory(opendir(p_root.c_str()))
             {
-                auto task = load_task(p_root / definition);
-                validate_task(task);
-                if (!p_device.empty())
+                if (!m_directory || flock(dirfd(m_directory), LOCK_EX | LOCK_NB) != 0)
                 {
-                    task.m_device = task.m_updater.m_device = p_device;
-                    task.m_solver.m_process_devices = {p_device};
+                    if (m_directory)
+                    {
+                        closedir(m_directory);
+                    }
+                    throw std::runtime_error("Cannot lock output directory");
                 }
-                torchfea::enable_logging(torchfea::LogLevel::info, log / "torchfea.log", torchfea::LogLevel::debug);
-                task.opt_loop(p_root, p_count);
             }
-            catch (const std::exception &error)
-            {
-                log_message("opt_runner", error.what(), "ERROR");
-                throw;
-            }
-        }
+            RunLock(const RunLock &) = delete;
+            RunLock &operator=(const RunLock &) = delete;
+            ~RunLock() { closedir(m_directory); }
+        };
     }
 
-    Controller load_task(const std::filesystem::path &p_path)
+    Controller load_task(const fs::path &p_path)
     {
-        std::ifstream stream(p_path);
-        if (!stream)
-        {
-            throw std::runtime_error("Cannot open task: " + p_path.string());
-        }
-        return Controller(Json::parse(stream));
+        return TaskParser(p_path).parse();
     }
 
-    int optimize(int p_argc, char **p_argv)
+    int optimize(int p_argc, char **p_argv, std::optional<Controller> p_task)
     {
         using namespace detail;
-        std::string command = p_argv[1];
-        if (command == "_worker")
-        {
-            require(p_argc == 5, "Invalid worker arguments");
-            worker(p_argv[2], number(p_argv[3]), p_argv[4]);
-            return 0;
-        }
-        require(command == "run" || command == "resume", "Expected check, run or resume");
+        require(p_argc >= 2, "Expected run or resume");
+        const std::string command = p_argv[1];
+        require(command == "run" || command == "resume", "Expected run or resume");
         const bool fresh = command == "run";
-        fs::path root = fs::absolute(p_argv[2]);
-        const auto binary = fs::canonical("/proc/self/exe");
-        std::string device;
+        const bool compiled = p_task.has_value();
+        const bool need_path = !fresh || !compiled;
+        require(!need_path || p_argc >= 3, "Missing task or result path");
+        fs::path root;
+        if (need_path)
+        {
+            root = fs::absolute(p_argv[2]);
+        }
+        std::string device, output;
         int count = 0;
-        std::ifstream input(fresh ? root : root / definition);
-        require(input.good(), "Missing task definition");
-        Json document = Json::parse(input);
-        for (int i = 3; i < p_argc; i += 2)
+        for (int i = need_path ? 3 : 2; i < p_argc; i += 2)
         {
             require(i + 1 < p_argc, "Missing option value");
             std::string option = p_argv[i], value = p_argv[i + 1];
+            require(!value.empty(), "Empty option value");
             if (option == "--iterations")
             {
                 count = number(value);
@@ -196,111 +182,93 @@ Exec=sh -c "if command -v morphopt-ui >/dev/null; then exec morphopt-ui --result
             else if (option == "--device")
             {
                 device = value;
-                document["device"] = device;
-                for (auto &node : document.at("root").at("children"))
-                {
-                    if (node.at("kind") == "solver")
-                    {
-                        node.at("params")["num_process"] = 1;
-                        node.at("params")["process_devices"] = Json::array({device});
-                    }
-                    if (node.at("kind") == "updater")
-                    {
-                        node.at("params")["device"] = device;
-                    }
-                }
             }
             else if (option == "--output" && fresh)
             {
-                document["result_folder"] = value;
+                output = value;
             }
             else
             {
                 throw std::invalid_argument("Unsupported option: " + option);
             }
         }
-        const Controller task(document);
+
+        const fs::path native_settings = "scripts/native_task.txt";
+        std::optional<TaskParser> parser;
+        if (!compiled)
+        {
+            parser.emplace(fresh ? root : root / definition);
+            parser->override_execution(device, output);
+            p_task.emplace(parser->parse());
+        }
+        else
+        {
+            if (!fresh)
+            {
+                std::ifstream input(root / native_settings);
+                std::string label, saved_device;
+                require(std::getline(input, label) && std::getline(input, saved_device) && label == p_task->m_label,
+                        "Expected a matching compiled task archive");
+                if (device.empty())
+                {
+                    device = saved_device;
+                }
+            }
+            if (!device.empty())
+            {
+                p_task->m_device = p_task->m_updater.m_device = device;
+                p_task->m_solver.m_process_devices = {device};
+            }
+            if (!output.empty())
+            {
+                p_task->m_result_folder = output;
+            }
+        }
+        auto &task = *p_task;
         validate_task(task);
         PythonVariables::check(task.m_objfun);
         if (fresh)
         {
-            root = create_run(task, document, binary);
+            root = create_run(task, fs::canonical("/proc/self/exe"));
+            if (parser)
+            {
+                parser->save(root / definition);
+            }
+            else
+            {
+                std::ofstream settings(root / native_settings);
+                settings.exceptions(std::ios::badbit | std::ios::failbit);
+                settings << task.m_label << '\n' << device << '\n';
+                settings.close();
+            }
         }
+        parser.reset();
+        RunLock lock(root);
         std::cout << "Result: " << root.string() << std::endl;
-        int lock = open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        require(lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0, "Cannot lock output directory");
-        // Pass runtime choices to the new process before any numerical library initializes.
         setenv("MKL_THREADING_LAYER", "GNU", 0);
-        setenv("OMP_NUM_THREADS", "4", 0);
+        if (!std::getenv("OMP_NUM_THREADS"))
+        {
+            setenv("OMP_NUM_THREADS", "4", 0);
+            at::set_num_threads(4);
+        }
 #ifdef MORPHOPT_MKL
         setenv("PYPARDISO_MKL_RT", MORPHOPT_MKL, 0);
 #endif
 #ifdef MORPHOPT_GMSH
         setenv("TORCHFEA_GMSH_LIBRARY", MORPHOPT_GMSH, 0);
 #endif
-        const auto supervisor = getpid();
-        const int initial = History::committed(root);
-        int current = initial, retries = 0;
-        while (!count || current - initial < count)
+        const auto log = root / "log";
+        open_log(log / "morphopt.log");
+        try
         {
-            const int interval = static_cast<int>(task.m_restart_per_iteration);
-            // Recycle the worker at iteration two and one iteration before each period.
-            int budget = interval - (current + 1) % interval;
-            if (current < 2)
-            {
-                budget = std::min(budget, 2 - current);
-            }
-            if (count)
-            {
-                budget = std::min(budget, count - (current - initial));
-            }
-            const auto amount = std::to_string(budget);
-            auto pid = fork();
-            require(pid >= 0, "Cannot create worker");
-            if (pid == 0)
-            {
-                // Do not leave a GPU worker running when its supervisor is stopped.
-                if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != supervisor)
-                {
-                    _exit(126);
-                }
-                execl(binary.c_str(), binary.c_str(), "_worker", root.c_str(), amount.c_str(), device.c_str(), nullptr);
-                _exit(127);
-            }
-            int status = 0;
-            while (waitpid(pid, &status, 0) < 0)
-            {
-                if (errno != EINTR)
-                {
-                    throw std::runtime_error("Cannot wait for worker");
-                }
-            }
-            int before = current;
-            current = History::committed(root);
-            if (current > before)
-            {
-                retries = 0;
-            }
-            if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
-            {
-                require(current == before + budget, "Worker stopped without a complete checkpoint");
-                continue;
-            }
-            if (WIFSIGNALED(status) && (WTERMSIG(status) == SIGINT || WTERMSIG(status) == SIGTERM))
-            {
-                return 130;
-            }
-            require(current > 0, "Optimization failed before the first checkpoint");
-            ++retries;
-            if (retries > 1)
-            {
-                std::this_thread::sleep_for(std::chrono::seconds(std::min(30, retries)));
-            }
-            int code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
-            std::cout << "Worker exited with code " << code << ". Restarting from checkpoint " << current << " in "
-                      << root.string() << "." << std::endl;
+            torchfea::enable_logging(torchfea::LogLevel::info, log / "torchfea.log", torchfea::LogLevel::debug);
+            task.opt_loop(root, count);
         }
-        close(lock);
+        catch (const std::exception &error)
+        {
+            log_message("opt_runner", error.what(), "ERROR");
+            throw;
+        }
         return 0;
     }
 }

@@ -5,7 +5,7 @@
 
 namespace morphopt
 {
-    /// Open the log for this worker in append mode.
+    /// Open the log for this run in append mode.
     /// @param[in] p_path Log file in the run folder.
     void open_log(const std::filesystem::path &p_path);
 

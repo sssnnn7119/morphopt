@@ -11,22 +11,25 @@ namespace morphopt
     class FEAParams : public BaseParams<BaseFEAComponent>
     {
     public:
-        std::vector<std::string> m_steps; ///< Load cases in registration order.
-        std::map<std::string, std::map<std::string, std::vector<double>>>
-            m_fea_steps_params; ///< Step, component, amplitudes.
+        using StepValues = std::map<std::string, std::vector<double>>;
+        std::vector<std::string> m_steps;                     ///< Load cases in registration order.
+        std::map<std::string, StepValues> m_fea_steps_params; ///< Step, component, amplitudes.
 
-        /// Resolve FEA targets before defining load cases.
+        /// Register a component before defining the load cases.
         ///
-        /// @param[in] p_loads Component declarations.
-        /// @param[in] p_steps Named load cases.
-        /// @param[in] p_geometry Geometry containing the assembly instances.
-        FEAParams(const Json &p_loads, const Json &p_steps, const GeometryParams &p_geometry);
+        /// @param[in] p_component Owned FEA definition.
+        void add_component(std::unique_ptr<BaseFEAComponent> p_component);
+
+        /// Resolve geometry targets and coupling references after all components are registered.
+        ///
+        /// @param[in] p_geometry Complete assembly geometry.
+        void validate(const GeometryParams &p_geometry) const;
 
         /// Register a load case using component defaults for omitted values.
         ///
         /// @param[in] p_name Unique step name.
         /// @param[in] p_values Load amplitudes keyed by component name.
-        void add_step(const std::string &p_name, const Json &p_values);
+        void add_step(const std::string &p_name, const StepValues &p_values);
 
         /// Register definitions on a static TorchFEA controller.
         ///

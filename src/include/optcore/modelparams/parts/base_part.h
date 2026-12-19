@@ -57,11 +57,12 @@ namespace morphopt
         virtual void save(const std::filesystem::path &p_folder, int p_step) const = 0;
 
     protected:
-        /// Read common part settings and register an identity placement if none is specified.
+        /// Set the exterior region and use an identity placement when none is supplied.
         ///
-        /// @param[in] p_part Named part node.
-        /// @param[in] p_geometry_kind Child kind handled by the concrete geometry.
-        Part(const Json &p_part, const std::string &p_geometry_kind);
+        /// @param[in] p_name Registered part name.
+        /// @param[in] p_exterior Exterior surface set.
+        /// @param[in] p_instances Assembly placements in registration order.
+        Part(std::string p_name, std::string p_exterior, std::vector<Instance> p_instances);
 
         /// Register a placement of this part.
         ///

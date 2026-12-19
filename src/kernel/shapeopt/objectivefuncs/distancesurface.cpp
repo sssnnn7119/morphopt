@@ -9,20 +9,17 @@
 
 namespace morphopt
 {
-    Distance::Distance(const Json &p_settings, std::size_t p_surface_count)
+    Distance::Distance(std::vector<std::vector<double>> p_distances) : m_min_distance(std::move(p_distances))
     {
-        using namespace detail;
-        const auto &matrix = p_settings.at("min_distance");
-        require(matrix.is_array() && matrix.size() == p_surface_count, "Invalid min_distance row count");
-        for (const auto &row : matrix)
+        m_barrier.m_name = "Distance_0";
+        for (const auto &row : m_min_distance)
         {
-            require(row.is_array() && row.size() == p_surface_count, "Invalid min_distance column count");
-            for (const auto &distance : row)
+            detail::require(row.size() == m_min_distance.size(), "Invalid min_distance column count");
+            for (double distance : row)
             {
-                require(distance.is_number() && distance >= 0, "Invalid min_distance value");
+                detail::require(distance >= 0, "Invalid min_distance value");
             }
         }
-        matrix.get_to(this->m_min_distance);
     }
 
     void Distance::initialize(const std::vector<ShapeSamples> &p_blocks)

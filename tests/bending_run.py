@@ -107,6 +107,19 @@ def verify(root: Path, count: int) -> None:
         assert json.loads((path.with_suffix("") / "load_cases.json").read_text()) == {
             case: ["actuator-1"] for case in cases
         }
+        with np.load(models / f"design_gradient_{i}.npz") as gradients:
+            assert set(gradients.files) == {
+                "geometry/actuator",
+                "feamodel/RP_1",
+                "materials/material_1",
+            }
+            count = sum(scene[f"net_{j}"].n_points for j in range(2))
+            assert gradients["geometry/actuator"].shape == (count, 3)
+            assert gradients["feamodel/RP_1"].shape == (3,)
+            assert gradients["materials/material_1"].shape == (2,)
+            assert all(np.isfinite(block).all() for block in gradients.values())
+            assert np.linalg.norm(gradients["geometry/actuator"]) > 0
+            assert np.linalg.norm(gradients["materials/material_1"]) > 0
         angles = []
         for case in cases:
             result = torchfea.StaticResult.load(models / f"result_{case}_iter_{i}.tres")
@@ -179,26 +192,29 @@ def run(binary: str, source: Path, folder: Path) -> None:
     ]
     path = folder / "cpu.morph"
     path.write_text(json.dumps(task))
+    native = variable["type"] == "displacement"
     command = [
         binary,
         "run",
         str(path),
         "--iterations",
-        "1",
+        "1" if native else "3",
         "--device",
         "cpu",
         "--output",
     ]
-    if variable["type"] == "displacement":
+    if native:
         env = dict(os.environ, PATH="/missing", MORPHOPT_PYTHON="/missing/python")
         subprocess.run([*command, str(folder)], env=env, check=True)
         root = next(folder.glob(task["label"] + "_T*"))
         verify(root, 1)
         return
     marker = folder / "fail_once"
+    pids = folder / "python_pids"
     variable["source"] = (
-        f"from pathlib import Path\nmarker=Path({str(marker)!r})\n"
+        f"import os\nfrom pathlib import Path\nmarker=Path({str(marker)!r})\n"
         "if marker.exists():\n    marker.unlink()\n    raise RuntimeError('test transient failure')\n"
+        f"with Path({str(pids)!r}).open('a') as stream:\n    print(os.getpid(), file=stream)\n"
         + variable["source"]
     )
     path.write_text(json.dumps(task))
@@ -209,25 +225,24 @@ def run(binary: str, source: Path, folder: Path) -> None:
         text=True,
         check=False,
     )
-    assert failure.returncode != 0 and "before the first checkpoint" in failure.stderr
-    assert "Restarting" not in failure.stderr
+    assert failure.returncode != 0 and "test transient failure" in failure.stderr
+    # The same interpreter must remain alive across the former step-two process boundary.
     subprocess.run([*command, str(folder)], check=True)
+    first, second, third = pids.read_text().splitlines()
+    assert first == second == third and not Path("/proc", first).exists()
     root = next(folder.glob(task["label"] + "_T*"))
     checkpoint = (root / "log/history_record.csv").read_bytes()
     marker.touch()
-    subprocess.run(
-        [
-            str(root / "scripts/morphopt/morphopt"),
-            "resume",
-            str(root),
-            "--iterations",
-            "1",
-        ],
-        check=True,
-    )
+    resume = [str(root / "scripts/morphopt/morphopt"), "resume", str(root), "--iterations", "1"]
+    failure = subprocess.run(resume, capture_output=True, text=True, check=False)
+    assert failure.returncode != 0 and "test transient failure" in failure.stderr
+    assert (root / "log/history_record.csv").read_bytes() == checkpoint
+    subprocess.run(resume, check=True)
     assert (root / "log/history_record.csv").read_bytes().startswith(checkpoint)
     assert "test transient failure" in (root / "log/morphopt.log").read_text()
-    verify(root, 2)
+    _, _, _, fourth = pids.read_text().splitlines()
+    assert fourth != first and not Path("/proc", fourth).exists()
+    verify(root, 4)
 
 
 if __name__ == "__main__":

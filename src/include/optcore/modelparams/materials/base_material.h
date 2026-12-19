@@ -14,7 +14,6 @@ namespace morphopt
     {
     public:
         std::string m_part_name;                                   ///< Part receiving the material.
-        std::string m_elementname;                                 ///< Empty for all elements of the part.
         MaterialModels::NeoHookeanLnJParams m_material_parameters; ///< Constitutive parameters.
         double m_density;                                          ///< Mass per unit volume.
 
@@ -24,9 +23,13 @@ namespace morphopt
         virtual void set_materials(torchfea::FEAController &p_fe) const = 0;
 
     protected:
-        /// Read and validate the material model and target.
+        /// Define a whole-part material.
         ///
-        /// @param[in] p_node Named material node.
-        explicit BaseMaterial(const Json &p_node);
+        /// @param[in] p_name Registered material name.
+        /// @param[in] p_part Target part name.
+        /// @param[in] p_model Elastic moduli in model stress units.
+        /// @param[in] p_density Mass per unit volume.
+        BaseMaterial(std::string p_name, std::string p_part, MaterialModels::NeoHookeanLnJParams p_model,
+                     double p_density);
     };
 }

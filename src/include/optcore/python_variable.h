@@ -1,11 +1,29 @@
 #pragma once
-#include "optcore/objfunc.h"
+
+#include "optcore/modelparams/params.h"
+#include "optcore/task.h"
+
+#include <ATen/core/Tensor.h>
+#include <filesystem>
+#include <map>
+#include <sys/types.h>
 
 namespace morphopt
 {
-    /// Optional external evaluator for tasks with Python variables.
-    struct PythonVariables
+    class ObjectiveFunction;
+
+    /// One private interpreter and synchronous exchange directory per mixed objective.
+    class PythonVariables
     {
+    public:
+        /// Reserve an exchange directory before starting the interpreter.
+        PythonVariables();
+
+        /// Shut down the interpreter and remove its files.
+        ~PythonVariables();
+        PythonVariables(const PythonVariables &) = delete;
+        PythonVariables &operator=(const PythonVariables &) = delete;
+
         /// Parse callbacks without evaluating their module bodies.
         /// @param[in] p_objective Validated task objective.
         static void check(const ObjectiveFunction &p_objective);
@@ -14,10 +32,31 @@ namespace morphopt
         /// @param[in] p_objective Validated task objective.
         /// @param[in] p_folder Model and solution archive.
         /// @param[in] p_step Archived step index.
-        /// @param[in] p_part Name of the design part.
+        /// @param[in] p_model Definition with differentiable assembly fields.
+        /// @param[in] p_design Named views on the shared design leaf.
+        /// @param[in] p_leaf Independent flattened coordinates.
         /// @param[out] p_values Unweighted scalar responses.
-        /// @return CPU derivative by volume node.
-        static at::Tensor evaluate(const ObjectiveFunction &p_objective, const std::filesystem::path &p_folder,
-                                   int p_step, const std::string &p_part, std::map<std::string, double> &p_values);
+        /// @return Total CPU derivative in design order.
+        at::Tensor evaluate(const ObjectiveFunction &p_objective, const std::filesystem::path &p_folder, int p_step,
+                            const torchfea::AssemblyDefinition &p_model, const DesignVariables &p_design,
+                            const at::Tensor &p_leaf, std::map<std::string, double> &p_values);
+
+    private:
+        std::filesystem::path m_folder;
+        pid_t m_child = -1;
+        int m_request = -1; ///< Event counter for work and shutdown notifications.
+        int m_reply = -1;   ///< Pipe closed automatically on child failure.
+
+        /// Start the helper with private notifications independent of user output.
+        void start();
+
+        /// Signal shutdown and reap the child.
+        /// @return Child exit status or -1 when unavailable.
+        int stop() noexcept;
+
+        /// Publish one request and wait for acknowledgement after the response files close.
+        /// @param[in] p_objective Callbacks to validate or evaluate.
+        /// @param[in] p_request Optional model and result paths.
+        void run(const ObjectiveFunction &p_objective, Json p_request = Json::object());
     };
 }

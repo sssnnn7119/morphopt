@@ -49,6 +49,7 @@ int main(int, char **p_argv)
         dynamic_cast<morphopt::Cylinder &>(*update.m_constraints_funcs.at(2)).m_radius = 7.9;
         auto &meshes = part.m_meshes;
         long count = 0;
+        std::vector<at::Tensor> gradients;
         for (const auto &surface : part.m_surfaceinterfaces)
         {
             auto spec = dynamic_cast<const morphopt::CPGEOSurface &>(*surface);
@@ -58,13 +59,15 @@ int main(int, char **p_argv)
             mesh.m_volume_ids.resize(rows);
             std::iota(mesh.m_volume_ids.begin(), mesh.m_volume_ids.end(), 0L);
             auto field = at::cos(0.15 * at::arange(rows * 3, at::kDouble)).reshape({rows, 3});
-            mesh.pullback(field);
-            count += mesh.m_gradient.size();
+            count += mesh.m_snapshot->m_control_mesh.m_vertex_count;
             morphopt::GroupedBasis map(*mesh.basis(mesh.m_reference, CPGEO_BASIS_FIRST), false, at::Device("cpu"));
             const auto &net = mesh.m_snapshot->m_control_mesh;
             auto controls = at::from_blob(const_cast<double *>(net.m_vertices),
                                           {static_cast<int64_t>(net.m_vertex_count), 3}, at::kDouble);
-            auto gradient = at::from_blob(mesh.m_gradient.data(), controls.sizes(), at::kDouble);
+            controls.requires_grad_(true);
+            auto mapped = mesh.map_design_nodes(controls);
+            auto gradient = torch::autograd::grad({mapped}, {controls}, {field}).front();
+            gradients.push_back(gradient);
             auto samples = map(controls).select(1, 2);
             auto value = (field * samples).sum();
             if (!at::allclose(samples, at::from_blob(mesh.m_nodes.data(), {rows, 3}, at::kDouble), 1e-10, 1e-10) ||
@@ -73,12 +76,12 @@ int main(int, char **p_argv)
                 throw std::runtime_error("CPGEO evaluation or transpose mismatch");
             }
         }
-        for (const auto &mesh : meshes)
+        for (size_t i = 0; i < meshes.size(); ++i)
         {
-            morphopt::ShapeSamples block(mesh, at::Device("cpu"), true, true);
+            morphopt::ShapeSamples block(meshes[i], gradients[i], at::Device("cpu"), true, true);
             check_transpose(block);
         }
-        update.reinitialize("cpu");
+        update.reinitialize("cpu", at::cat(gradients));
         update.m_tolerance = 0.05;
         auto grid = at::arange(count * 3, at::kDouble).view({count, 3});
         auto direction = at::sin(grid * 0.25);

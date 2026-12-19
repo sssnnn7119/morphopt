@@ -11,22 +11,44 @@
 namespace morphopt
 {
     struct ShapeSamples;
+    struct ShapeDerivative;
 
     /// First-order shape update of one boundary part.
     class UpdaterBoundaryPart : public BaseUpdater
     {
     public:
-        BoundaryPart &m_part;                                              ///< Geometry target owned by Params.
         double m_tolerance = 0;                                            ///< Relaxation set by the active policy.
         double m_max_step_length;                                          ///< Maximum displacement in model units.
         std::vector<std::unique_ptr<BaseObjective>> m_obj_funcs;           ///< Local objective terms.
         std::vector<std::unique_ptr<BaseConstraints>> m_constraints_funcs; ///< Penalties in declaration order.
 
-        /// Bind update limits, objectives and constraints to the declared surfaces.
+        /// Bind a shape subproblem to one registered part.
         ///
-        /// @param[in] p_update Boundary update definition.
-        /// @param[in] p_part Target of this update.
-        UpdaterBoundaryPart(const Json &p_update, BoundaryPart &p_part);
+        /// @param[in] p_part Target owned by the model.
+        /// @param[in] p_iterations Iteration limit per solve.
+        /// @param[in] p_length Maximum physical displacement.
+        /// @param[in] p_strategy Adaptive scheduling policy.
+        /// @param[in] p_objective First-order objective.
+        UpdaterBoundaryPart(const std::shared_ptr<BoundaryPart> &p_part, int p_iterations, double p_length,
+                            std::unique_ptr<UpdateStrategy> p_strategy, std::unique_ptr<ShapeDerivative> p_objective);
+
+        /// Lock the boundary part supplied to the constructor.
+        ///
+        /// @return A strong reference valid for the caller's operation.
+        [[nodiscard]] std::shared_ptr<BoundaryPart> part() const
+        {
+            return std::static_pointer_cast<BoundaryPart>(this->target());
+        }
+
+        /// Append one geometric penalty in evaluation order.
+        ///
+        /// @param[in] p_constraint Owned penalty definition.
+        void add_constraint(std::unique_ptr<BaseConstraints> p_constraint);
+
+        /// Register a reflection on its target control surface.
+        ///
+        /// @param[in] p_mirror Reflection plane and target index.
+        void add_mirror(CPGEOMirrorConstraint p_mirror);
 
         /// Release frozen sampling data if a solve was interrupted.
         ~UpdaterBoundaryPart() override;
@@ -34,7 +56,8 @@ namespace morphopt
         /// Bind the solved mesh, physical gradient and fixed quadrature for this update.
         ///
         /// @param[in] p_device Evaluation device for the subproblem.
-        void reinitialize(const std::string &p_device) override;
+        /// @param[in] p_gradient Physical derivative in the target coordinates.
+        void reinitialize(const std::string &p_device, const at::Tensor &p_gradient) override;
 
         /// Evaluate the physical derivative and raw penalties without editing the mesh.
         ///

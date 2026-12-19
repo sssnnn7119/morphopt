@@ -5,22 +5,13 @@
 
 namespace morphopt
 {
-    Part::Part(const Json &p_part, const std::string &p_geometry_kind)
-        : BaseModelComponent(p_part), m_exterior_surface(p_part.at("params").value("exterior_surface", ""))
+    Part::Part(std::string p_name, std::string p_exterior, std::vector<Instance> p_instances)
+        : BaseModelComponent(std::move(p_name)), m_exterior_surface(std::move(p_exterior))
     {
-        using namespace detail;
-        for (const auto &child : p_part.at("children"))
+        for (auto &instance : p_instances)
         {
-            const auto kind = text(child, "kind");
-            if (kind == "instance")
-            {
-                const auto &params = child.at("params");
-                this->add_instance({text(child, "name"), xyz(params, "translation"), xyz(params, "rotation")});
-            }
-            else
-            {
-                require(kind == p_geometry_kind, "Unknown part child: " + kind);
-            }
+            detail::require(!instance.m_name.empty(), "Missing instance name");
+            this->add_instance(std::move(instance));
         }
         if (this->m_instances.empty())
         {

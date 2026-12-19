@@ -231,6 +231,16 @@ namespace morphopt
         };
     };
 
+    std::shared_ptr<BaseModelComponent> BaseUpdater::target() const
+    {
+        auto target = this->m_target.lock();
+        if (!target)
+        {
+            throw std::runtime_error("Updater target expired: " + this->m_interface_name);
+        }
+        return target;
+    }
+
     Tensor BaseUpdater::merit(const std::vector<Tensor> &p_terms) const
     {
         detail::require(p_terms.size() == this->m_constraint_weights.size() + 1, "Unexpected closure term count");
@@ -282,28 +292,24 @@ namespace morphopt
                 {"update_strategy_state", this->m_update_strategy->history_data()}};
     }
 
-    Updaters::Updaters(const Json &p_settings, Params &p_params) : m_device(detail::text(p_settings, "device"))
+    Updaters::Updaters(std::string p_device) : m_device(std::move(p_device))
     {
-        using namespace detail;
-        require(p_settings.at("materials").empty(), "Material updates are not implemented");
-        for (const auto &update : p_settings.at("geometry"))
-        {
-            const auto name = text(update, "part_name");
-            require(p_params.m_geometry.has_interface(name), "Unknown updater part: " + name);
-            require(!this->m_geometry.contains(name), "Repeated updater: " + name);
-            auto *part = dynamic_cast<BoundaryPart *>(&p_params.m_geometry.interface(name));
-            require(part != nullptr, "Expected BoundaryPart for updater: " + name);
-            this->m_geometry.emplace(name, std::make_unique<UpdaterBoundaryPart>(update, *part));
-        }
-        require(!this->m_geometry.empty(), "Missing geometry updater");
+        detail::require(!m_device.empty(), "Missing updater device");
     }
 
-    void Updaters::update()
+    void Updaters::add_geometry(std::unique_ptr<BaseUpdater> p_update)
+    {
+        detail::require(p_update != nullptr, "Missing geometry updater");
+        const auto name = p_update->m_interface_name;
+        detail::require(m_geometry.emplace(name, std::move(p_update)).second, "Repeated updater: " + name);
+    }
+
+    void Updaters::update(const DesignVariables &p_gradients)
     {
         this->m_var_updaters.clear();
         for (auto &[name, updater] : this->m_geometry)
         {
-            updater->reinitialize(this->m_device);
+            updater->reinitialize(this->m_device, p_gradients["geometry/" + name]);
             this->m_var_updaters.emplace(name, updater->update());
         }
     }

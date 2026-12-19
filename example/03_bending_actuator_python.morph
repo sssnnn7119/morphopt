@@ -2,7 +2,6 @@
   "label": "03_bending_actuator_python",
   "result_folder": "outputs/03_bending_actuator_python",
   "device": "cuda:0",
-  "restart_per_iteration": 20,
   "root": {
     "kind": "problem",
     "name": "03_bending_actuator",
@@ -102,6 +101,7 @@
             "name": "RP_1",
             "params": {
               "type": "ReferencePoint",
+              "sensitivity": true,
               "rp_location": [
                 0.0,
                 0.0,
@@ -187,6 +187,7 @@
             "name": "material_1",
             "params": {
               "type": "HomogeneousMaterial",
+              "sensitivity": true,
               "part_name": "actuator",
               "material_model": "NeoHookeanLnJ",
               "mu": 0.482,

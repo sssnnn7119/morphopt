@@ -1,6 +1,6 @@
 #pragma once
 
-#include "optcore/task.h"
+#include "optcore/validation.h"
 #include "shapeopt/objectivefuncs/basefuncs.h"
 
 namespace morphopt
@@ -10,10 +10,14 @@ namespace morphopt
     {
         double m_max_curvature; ///< Maximum curvature in inverse model lengths.
 
-        /// Read the curvature limit.
+        /// Set the upper curvature bound.
         ///
-        /// @param[in] p_settings Fairness parameters.
-        explicit Fairness(const Json &p_settings) : m_max_curvature(detail::positive(p_settings, "max_curvature")) {}
+        /// @param[in] p_max_curvature Positive curvature limit.
+        explicit Fairness(double p_max_curvature) : m_max_curvature(p_max_curvature)
+        {
+            detail::require(p_max_curvature > 0, "Invalid max_curvature");
+            m_barrier.m_name = "Fairness_0";
+        }
 
         /// Evaluate the Fairness penalty in surface order.
         ///

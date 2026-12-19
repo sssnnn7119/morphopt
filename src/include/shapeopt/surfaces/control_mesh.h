@@ -31,7 +31,6 @@ namespace morphopt
         std::vector<Point> m_nodes;                 ///< Corresponding physical points.
         std::vector<Face> m_faces;                  ///< Connectivity in sampling order.
         std::vector<int64_t> m_volume_ids;          ///< Boundary sample to volume node.
-        std::vector<Point> m_gradient;              ///< Derivative per control.
         bool m_rebuilt = false;
 
         /// Build or restore a control mesh.
@@ -56,9 +55,14 @@ namespace morphopt
         /// @return Owned sparse basis table.
         Basis basis(const std::vector<Point> &p_points, cpgeo_basis_order p_order) const;
 
-        /// Apply the transpose of the sample map to the physical derivative.
-        /// @param[in] p_nodes CPU derivative by volume node.
-        void pullback(const at::Tensor &p_nodes);
+        /// Copy the control coordinates used at equilibrium.
+        /// @return CPU tensor with one xyz row per control.
+        at::Tensor control_points() const;
+
+        /// Evaluate the frozen linear basis on the solved sampling sites.
+        /// @param[in] p_controls Differentiable control coordinates.
+        /// @return Physical boundary coordinates in mesh sampling order.
+        at::Tensor map_design_nodes(const at::Tensor &p_controls) const;
 
         /// Persist the accepted control mesh and fixed caps.
         /// @param[in] p_path Destination archive.

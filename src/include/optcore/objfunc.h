@@ -1,8 +1,11 @@
 #pragma once
 
 #include "optcore/modelparams/params.h"
+#include "optcore/python_variable.h"
+#include <memory>
 
 #include <controller.h>
+#include <sensitivity/sensitivity_analyzer.h>
 
 #include <filesystem>
 #include <map>
@@ -30,45 +33,84 @@ namespace morphopt
         int m_component;
     };
 
-    /// Named responses combined into one scalar using addition and subtraction.
+    /// Scalar objective evaluated on differentiable design and equilibrium states.
     class ObjectiveFunction
     {
     public:
-        std::map<std::string, PythonVariable> m_python;
-        std::map<std::string, Displacement> m_displacements;
+        using States = std::map<std::string, torchfea::StaticSensitivityState>;
+
+        /// A native callback may return just its scalar or also report signed contributions.
+        struct Result
+        {
+            at::Tensor m_value;                  ///< Differentiable scalar passed to the adjoint.
+            std::vector<double> m_contributions; ///< Optional history values in expression order.
+
+            /// Accept a plain tensor from a user-defined objective.
+            ///
+            /// @param[in] p_value Scalar tensor with its computation graph intact.
+            /// @param[in] p_contributions Optional signed terms for the history row.
+            Result(at::Tensor p_value, std::vector<double> p_contributions = {})
+                : m_value(std::move(p_value)), m_contributions(std::move(p_contributions))
+            {
+            }
+        };
+
+        using Function = std::function<Result(const States &, const DesignVariables &)>;
+
+        std::map<std::string, PythonVariable> m_python;      ///< Inline functions for the external adjoint.
+        std::map<std::string, Displacement> m_displacements; ///< Built-in responses sent to the Python process.
         std::string m_expression;
         std::vector<std::string> m_steps;
         std::vector<std::string> m_loads;
 
-        std::vector<std::pair<char, std::string>> m_terms; ///< Signed contributions in expression order.
+        std::vector<std::pair<char, std::string>> m_terms; ///< Signed terms sent to the Python process.
 
-        std::unique_ptr<torchfea::FEAController> m_fe; ///< Live controller, empty outside the worker.
+        std::unique_ptr<torchfea::FEAController> m_fe; ///< Live controller, empty before the first solve.
         double m_value = 0;                            ///< Current objective value.
         Json m_metrics;                                ///< Named scalar responses for the history row.
 
-        /// Check the expression and collect the selected TorchFEA dependencies.
+        /// Define a differentiable C++ scalar directly on the selected equilibria.
         ///
-        /// @param[in] p_definition The objective_function object of the objective node.
-        /// @param[in] p_params Registered model and load cases.
-        ObjectiveFunction(const Json &p_definition, const Params &p_params);
+        /// @param[in] p_steps Required load cases.
+        /// @param[in] p_function Callback returning one floating scalar tensor.
+        /// @param[in] p_loads Optional load Jacobians to compute for each step.
+        ObjectiveFunction(std::vector<std::string> p_steps, Function p_function, std::vector<std::string> p_loads = {});
 
-        /// Compute the nodal derivative on an existing equilibrium and record the scalar responses.
+        /// Define an expression that needs the external Python adjoint.
+        ///
+        /// @param[in] p_steps Required load cases.
+        /// @param[in] p_python Inline variables evaluated by the interpreter.
+        /// @param[in] p_loads Load Jacobians required by the variables.
+        /// @param[in] p_displacements Built-in variables evaluated alongside the Python functions.
+        /// @param[in] p_terms Ordered signs and names from the expression.
+        ObjectiveFunction(std::vector<std::string> p_steps, std::map<std::string, PythonVariable> p_python,
+                          std::vector<std::string> p_loads, std::map<std::string, Displacement> p_displacements,
+                          std::vector<std::pair<char, std::string>> p_terms);
+
+        /// Check objective dependencies against registered model components.
+        ///
+        /// @param[in] p_fea Complete FEA model and load cases.
+        void validate(const FEAParams &p_fea) const;
+
+        /// Differentiate a solved model with respect to a named, possibly coupled design.
         /// @param[in] p_definition Solved finite element model.
         /// @param[in] p_results Converged load cases.
-        /// @param[in] p_part Design part name.
+        /// @param[in] p_design Independent coordinates at equilibrium.
+        /// @param[in] p_apply Differentiable mapping from the coordinates to model parameters.
         /// @param[in] p_folder Archive shared with the optional Python process.
         /// @param[in] p_step One-based archive index.
-        /// @return CPU gradient with one xyz row per design node.
-        at::Tensor design_gradient(const torchfea::AssemblyDefinition &p_definition,
-                                   const std::vector<torchfea::StaticResult> &p_results, const std::string &p_part,
-                                   const std::filesystem::path &p_folder, int p_step);
+        /// @return Total derivatives in the original component order and shapes.
+        DesignVariables design_gradient(const torchfea::AssemblyDefinition &p_definition,
+                                        const std::vector<torchfea::StaticResult> &p_results,
+                                        const DesignVariables &p_design, const ApplyDesign &p_apply,
+                                        const std::filesystem::path &p_folder, int p_step);
 
-        /// Differentiate the objective and project nodal sensitivities onto each control mesh.
-        ///
-        /// @param[in,out] p_params Model whose control gradients are updated.
+        /// Collect the design, compute its gradients and record the scalar responses.
+        /// @param[in] p_params Model components and their parameterizations.
         /// @param[in] p_folder Saved finite element model and equilibria.
         /// @param[in] p_step Current step in the archive.
-        void sensitivity_analysis(Params &p_params, const std::filesystem::path &p_folder, int p_step);
+        /// @return Physical gradient by collection and component.
+        DesignVariables sensitivity_analysis(const Params &p_params, const std::filesystem::path &p_folder, int p_step);
 
         /// Archive the solved model and its load cases.
         ///
@@ -77,25 +119,8 @@ namespace morphopt
         /// @param[in] p_steps Load cases in declaration order.
         void save(const std::filesystem::path &p_folder, int p_step, const std::vector<std::string> &p_steps) const;
 
-        /// Combine scalar responses without detaching tensor gradients.
-        ///
-        /// @tparam Value Scalar or differentiable tensor type.
-        /// @param[in] p_values Values for the current evaluation keyed by variable name.
-        /// @return One scalar objective to minimize.
-        template <typename Value> Value evaluate(const std::map<std::string, Value> &p_values) const
-        {
-            auto result = p_values.at(this->m_terms.front().second);
-            if (this->m_terms.front().first == '-')
-            {
-                result = -result;
-            }
-            for (std::size_t i = 1; i < this->m_terms.size(); ++i)
-            {
-                const auto &[op, name] = this->m_terms[i];
-                const auto &value = p_values.at(name);
-                result = op == '+' ? result + value : result - value;
-            }
-            return result;
-        }
+    private:
+        Function m_function; ///< Required for every native objective, including parsed expressions.
+        std::unique_ptr<PythonVariables> m_python_worker; ///< Created only for the first mixed sensitivity.
     };
 }

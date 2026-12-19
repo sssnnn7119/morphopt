@@ -26,16 +26,23 @@ namespace morphopt
         int m_max_step_iter;                               ///< Iteration budget for each solve.
         std::string m_objective_name;                      ///< Physical term shown in the inner log.
         std::vector<Weight> m_constraint_weights;          ///< Ordered as the raw penalties.
-        std::string m_interface_name;                      ///< Target in the corresponding parameter collection.
+        const std::string m_interface_name;                ///< Target in the corresponding parameter collection.
         std::unique_ptr<UpdateStrategy> m_update_strategy; ///< Subproblem scheduling policy.
 
         /// Release the updater through the owning collection.
         virtual ~BaseUpdater() = default;
 
+        /// Keep the target alive for one operation.
+        ///
+        /// @return A temporary strong reference to the component in Params.
+        /// @throws std::runtime_error If the model has released its last owner.
+        [[nodiscard]] std::shared_ptr<BaseModelComponent> target() const;
+
         /// Prepare the target and its frozen geometry for an outer update.
         ///
         /// @param[in] p_device Updater evaluation device.
-        virtual void reinitialize(const std::string &p_device) = 0;
+        /// @param[in] p_gradient Physical derivative in the target coordinates.
+        virtual void reinitialize(const std::string &p_device, const at::Tensor &p_gradient) = 0;
 
         /// Evaluate trial terms without committing the design.
         ///
@@ -88,13 +95,15 @@ namespace morphopt
         ///
         /// @param[in] p_target Component owned by Params.
         /// @param[in] p_max_step_iter Iteration budget per solve.
-        BaseUpdater(const BaseModelComponent &p_target, int p_max_step_iter)
-            : m_max_step_iter(p_max_step_iter), m_interface_name(p_target.m_name)
+        BaseUpdater(const std::shared_ptr<BaseModelComponent> &p_target, int p_max_step_iter)
+            : m_max_step_iter(p_max_step_iter), m_interface_name(p_target ? p_target->m_name : ""), m_target(p_target)
         {
+            detail::require(p_target != nullptr, "Missing updater target");
         }
 
     private:
-        struct Optimizer; ///< Inner solver implementations.
+        const std::weak_ptr<BaseModelComponent> m_target; ///< Only the model retains the target between operations.
+        struct Optimizer;                                 ///< Inner solver implementations.
     };
 
     /// Registered design updates and their computation device.
@@ -103,14 +112,19 @@ namespace morphopt
         std::string m_device;                                           ///< Device used by the update phase.
         std::map<std::string, std::unique_ptr<BaseUpdater>> m_geometry; ///< Geometry updates keyed by part.
 
-        /// Resolve updater targets against the registered parts.
+        /// Select the device for shape updates.
         ///
-        /// @param[in] p_settings Updater node parameters.
-        /// @param[in] p_params Registered model shared with the solver.
-        Updaters(const Json &p_settings, Params &p_params);
+        /// @param[in] p_device Torch device name.
+        explicit Updaters(std::string p_device);
+
+        /// Register one updater per target part.
+        ///
+        /// @param[in] p_update Owned update definition.
+        void add_geometry(std::unique_ptr<BaseUpdater> p_update);
 
         /// Compute all increments against the same unmodified design.
-        void update();
+        /// @param[in] p_gradients Physical sensitivities in the registered component shapes.
+        void update(const DesignVariables &p_gradients);
 
         /// Commit the accepted increments to the registered targets.
         void update_variables();

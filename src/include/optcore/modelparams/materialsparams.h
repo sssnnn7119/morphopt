@@ -11,11 +11,15 @@ namespace morphopt
     class MaterialsParams : public BaseParams<BaseMaterial>
     {
     public:
-        /// Validate assignment coverage and register material definitions.
+        /// Register a material under its component name.
         ///
-        /// @param[in] p_materials Materials node.
+        /// @param[in] p_material Owned material assignment.
+        void add_material(std::unique_ptr<BaseMaterial> p_material) { add_interface(std::move(p_material)); }
+
+        /// Check that each part has one material.
+        ///
         /// @param[in] p_geometry Geometry containing the target parts.
-        MaterialsParams(const Json &p_materials, const GeometryParams &p_geometry);
+        void validate(const GeometryParams &p_geometry) const;
 
         /// Assign the constitutive model before controller initialization.
         ///

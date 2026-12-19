@@ -1,4 +1,5 @@
 #include "opt_runner.h"
+#include "optcore/task_parser.h"
 #include "optcore/modelparams/fea/contact.h"
 #include "optcore/modelparams/fea/pressure.h"
 #include "optcore/modelparams/materials/homogeneous_material.h"
@@ -9,6 +10,9 @@
 #include <array>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string_view>
 
 /// Check the bending controller and the native scalar expression.
 ///
@@ -16,6 +20,39 @@
 /// @return Zero when the expected model is assembled.
 int main(int, char **p_argv)
 {
+    // A detached updater must neither extend the model's lifetime nor dereference an expired target.
+    std::weak_ptr<morphopt::Part> observed;
+    std::unique_ptr<morphopt::BaseUpdater> detached;
+    {
+        auto controller = morphopt::load_task(p_argv[1]);
+        const auto &owner = controller.m_params.m_geometry.interface_ptr("actuator");
+        observed = owner;
+        detached = std::move(controller.m_updater.m_geometry.at("actuator"));
+        if (owner.use_count() != 1 || detached->target() != owner)
+        {
+            std::cerr << "Unexpected ownership of the updater target\n";
+            return 1;
+        }
+    }
+    if (!observed.expired())
+    {
+        std::cerr << "Updater kept the part alive after controller destruction\n";
+        return 1;
+    }
+    try
+    {
+        dynamic_cast<morphopt::UpdaterBoundaryPart &>(*detached).add_mirror({0, "xz", 0.});
+        std::cerr << "Expired updater target was accepted\n";
+        return 1;
+    }
+    catch (const std::runtime_error &error)
+    {
+        if (std::string_view(error.what()) != "Updater target expired: actuator")
+        {
+            throw;
+        }
+    }
+
     const auto task = morphopt::load_task(p_argv[1]);
     const auto &geometry = task.m_params.m_geometry;
     const morphopt::Part &part = geometry.interface("actuator");
@@ -33,8 +70,8 @@ int main(int, char **p_argv)
     auto &children = part_node.at("children");
     auto placement = children.at(0);
     children.erase(0);
-    const morphopt::BoundaryPart implicit_part(part_node);
-    const auto &identity = implicit_part.instances().at(0);
+    const auto implicit_part = morphopt::TaskParser::parse_part(part_node);
+    const auto &identity = implicit_part->instances().at(0);
     if (identity.m_name != part.m_name || identity.m_translation != zero || identity.m_rotation != zero)
     {
         std::cerr << "Missing default identity instance\n";
@@ -43,8 +80,8 @@ int main(int, char **p_argv)
     placement.at("params").at("translation") = {1, 2, 3};
     placement.at("params").at("rotation") = {0, 0.5, 0};
     children.push_back(placement);
-    const morphopt::BoundaryPart moved_part(part_node);
-    const auto &pose = moved_part.instances().at(0);
+    const auto moved_part = morphopt::TaskParser::parse_part(part_node);
+    const auto &pose = moved_part->instances().at(0);
     if (pose.m_translation != std::array<double, 3>{1, 2, 3} || pose.m_rotation != std::array<double, 3>{0, 0.5, 0})
     {
         std::cerr << "Incorrect instance pose\n";
@@ -79,9 +116,8 @@ int main(int, char **p_argv)
     const auto &strategy = dynamic_cast<const morphopt::AdaptiveShapeUpdate &>(*update.m_update_strategy);
     if (task.m_updater.m_device != "cuda:0" || update.m_constraints_funcs.size() != 3 ||
         update.m_obj_funcs.size() != 1 || strategy.m_max_solves != 3 || task.m_objfun.m_steps.size() != 2 ||
-        !task.m_objfun.m_python.empty() || task.m_objfun.m_displacements.size() != 2 ||
-        !task.m_objfun.m_loads.empty() ||
-        task.m_objfun.evaluate<double>({{"positive_ry", 1.0}, {"negative_ry", -0.5}}) != -1.5)
+        !task.m_objfun.m_python.empty() || !task.m_objfun.m_loads.empty() ||
+        task.m_objfun.m_expression != "-positive_ry + negative_ry")
     {
         std::cerr << "Unexpected updater or objective configuration\n";
         return 1;

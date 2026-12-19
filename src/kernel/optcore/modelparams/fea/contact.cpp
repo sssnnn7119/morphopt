@@ -4,9 +4,13 @@
 
 namespace morphopt
 {
-    SelfContact::SelfContact(const Json &p_node, const GeometryParams &p_geometry)
-        : BaseFEAComponent(p_node), m_instance_name(detail::text(p_node.at("params"), "instance_name")),
-          m_surface_name(detail::text(p_node.at("params"), "surface_name"))
+    SelfContact::SelfContact(std::string p_name, std::string p_instance_name, std::string p_surface_name)
+        : BaseFEAComponent(std::move(p_name)), m_instance_name(std::move(p_instance_name)),
+          m_surface_name(std::move(p_surface_name))
+    {
+    }
+
+    void SelfContact::validate(const GeometryParams &p_geometry) const
     {
         const auto &part = p_geometry.part_for_instance(this->m_instance_name);
         detail::require(part.m_surface_sets.contains(this->m_surface_name), "Unknown surface for " + this->m_name);

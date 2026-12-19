@@ -1,82 +1,50 @@
 #include "optcore/modelparams/feaparams.h"
 
-#include "optcore/modelparams/fea/boundary_condition.h"
-#include "optcore/modelparams/fea/contact.h"
 #include "optcore/modelparams/fea/couple.h"
-#include "optcore/modelparams/fea/pressure.h"
 #include "optcore/modelparams/fea/reference_point.h"
+#include <cmath>
 
 namespace morphopt
 {
-    FEAParams::FEAParams(const Json &p_loads, const Json &p_steps, const GeometryParams &p_geometry)
+    void FEAParams::add_component(std::unique_ptr<BaseFEAComponent> p_component)
+    {
+        detail::require(m_steps.empty(), "Register components before defining load cases");
+        add_interface(std::move(p_component));
+    }
+
+    void FEAParams::validate(const GeometryParams &p_geometry) const
     {
         using namespace detail;
-        for (const auto &node : p_loads.at("children"))
-        {
-            require(text(node, "kind") == "fea_component", "Expected FEA component");
-            const auto type = text(node.at("params"), "type");
-            if (type == "ReferencePoint")
-            {
-                this->add_interface(std::make_unique<ReferencePoint>(node));
-            }
-            else if (type == "Pressure")
-            {
-                this->add_interface(std::make_unique<Pressure>(node, p_geometry));
-            }
-            else if (type == "ContactSelf")
-            {
-                this->add_interface(std::make_unique<SelfContact>(node, p_geometry));
-            }
-            else if (type == "Couple")
-            {
-                this->add_interface(std::make_unique<Couple>(node, p_geometry));
-            }
-            else if (type == "BoundaryCondition")
-            {
-                this->add_interface(std::make_unique<BoundaryCondition>(node, p_geometry));
-            }
-            else
-            {
-                throw std::invalid_argument("Unsupported FEA component: " + type);
-            }
-        }
-
-        // A coupling can precede its reference point in the task.
+        require(!m_steps.empty(), "No load cases");
         for (const auto &component : this->interfaces())
         {
+            component->validate(p_geometry);
             if (const auto *couple = dynamic_cast<const Couple *>(component.get()))
             {
                 require(this->has_interface<ReferencePoint>(couple->m_rp_name),
                         "Unknown reference point for " + couple->m_name);
             }
         }
-        const auto &steps = p_steps.at("params").at("step_values");
-        require(steps.is_object() && !steps.empty(), "No load cases");
-        for (const auto &[name, values] : steps.items())
-        {
-            this->add_step(name, values);
-        }
     }
 
-    void FEAParams::add_step(const std::string &p_name, const Json &p_values)
+    void FEAParams::add_step(const std::string &p_name, const StepValues &p_values)
     {
         using namespace detail;
-        require(!p_name.empty() && p_values.is_object() && !this->m_fea_steps_params.contains(p_name),
-                "Invalid load case: " + p_name);
-        std::map<std::string, std::vector<double>> step;
+        require(!p_name.empty() && !this->m_fea_steps_params.contains(p_name), "Invalid load case: " + p_name);
+        StepValues step;
         for (const auto &component : this->interfaces())
         {
             step.emplace(component->m_name, component->m_values);
         }
-        for (const auto &[name, values] : p_values.items())
+        for (const auto &[name, values] : p_values)
         {
             require(step.contains(name), "Unknown load: " + name);
             auto &amplitudes = step.at(name);
-            require(values.is_array() && values.size() == amplitudes.size(), "Invalid parameter count for " + name);
+            require(values.size() == amplitudes.size(), "Invalid parameter count for " + name);
             for (std::size_t i = 0; i < values.size(); ++i)
             {
-                require(values[i].is_number(), "Invalid amplitude for " + name);
-                amplitudes[i] = values[i].get<double>();
+                require(std::isfinite(values[i]), "Invalid amplitude for " + name);
+                amplitudes[i] = values[i];
             }
         }
         this->m_fea_steps_params.emplace(p_name, std::move(step));

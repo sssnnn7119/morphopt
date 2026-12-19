@@ -1,7 +1,11 @@
 """Evaluate a trusted .morph objective in a separate process."""
 
 import ast
+import gc
+import inspect
 import json
+import math
+import os
 import sys
 from pathlib import Path
 
@@ -27,6 +31,28 @@ def compile_variables(request):
     return codes
 
 
+def model_field(definition, path):
+    """Locate a differentiable field in the current archived model.
+
+    Args:
+        definition (torchfea.AssemblyDefinition): Current definition.
+        path (list[str]): Field type and owning components.
+
+    Returns:
+        tuple: Parameter object and the name of its tensor attribute.
+    """
+    field, name, *target = path
+    if field == "nodes":
+        return definition.get_part(name).parameters, "nodes"
+    if field == "reference_point":
+        return definition.get_reference_point(name).parameters, "node"
+    if field in {"mu", "kappa"}:
+        element, material = target
+        block = definition.get_part(name).get_element(element)
+        return block.get_material(material).parameters, field
+    raise ValueError(f"Unknown model field {field}")
+
+
 def evaluate(request, codes, directory):
     """Differentiate a mixed objective on the archived equilibrium.
 
@@ -36,7 +62,7 @@ def evaluate(request, codes, directory):
         directory (Path): Private exchange directory for this call.
 
     Returns:
-        None. Writes named values and a contiguous float64 nodal gradient.
+        None. Writes named values and a flat float64 derivative for the design and bound model fields.
     """
     import numpy as np
     import torch
@@ -52,21 +78,42 @@ def evaluate(request, codes, directory):
     model = torchfea.FEAController.load_model(request["model"], devices=["cpu"])
     results = [torchfea.StaticResult.load(path) for path in request["results"]]
     analyzer = torchfea.StaticSensitivityAnalyzer(model.definition, results)
-    part = request["part"]
-    design = model.definition.get_part(part).parameters.nodes
+    with np.load(directory / "design.npz") as data:
+        coordinates = torch.from_numpy(data["design"])
+    fields = [model_field(model.definition, path) for path in request["fields"]]
+    design = torch.cat(
+        [coordinates, *(getattr(owner, key).flatten() for owner, key in fields)]
+    )
+    variables = {"geometry": {}, "feamodel": {}, "materials": {}}
     values = {}
 
-    def bind(definition, nodes):
-        """Bind the current design to the sensitivity model.
+    def bind(definition, leaf):
+        """Bind independent direct inputs and physical fields on the same adjoint leaf.
 
         Args:
             definition (torchfea.AssemblyDefinition): Temporary assembly.
-            nodes (torch.Tensor): Differentiable part coordinates.
+            leaf (torch.Tensor): Original coordinates followed by assembly fields.
 
         Returns:
-            None. Updates the selected part in place.
+            None. Retains shaped views only for this evaluation.
         """
-        definition.get_part(part).parameters = torchfea.PartParameters(nodes)
+        offset = 0
+        for name, shape in request["blocks"]:
+            group, component = name.split("/", 1)
+            count = math.prod(shape)
+            variables.setdefault(group, {})[component] = leaf.narrow(
+                0, offset, count
+            ).view(shape)
+            offset += count
+        for path in request["fields"]:
+            owner, key = model_field(definition, path)
+            original = getattr(owner, key)
+            setattr(
+                owner, key, leaf.narrow(0, offset, original.numel()).view_as(original)
+            )
+            offset += original.numel()
+        if offset != leaf.numel():
+            raise ValueError("Inconsistent design layout")
 
     def objective(states):
         """Combine signed responses on the same computation graph.
@@ -79,7 +126,13 @@ def evaluate(request, codes, directory):
         """
         terms = {}
         for name, spec in request["python"].items():
-            value = functions[name]({key: states[key] for key in spec["steps"]})
+            fn = functions[name]
+            selected = {key: states[key] for key in spec["steps"]}
+            value = (
+                fn(selected, design=variables)
+                if "design" in inspect.signature(fn).parameters
+                else fn(selected)
+            )
             if not (
                 isinstance(value, torch.Tensor)
                 and value.ndim == 0
@@ -96,7 +149,9 @@ def evaluate(request, codes, directory):
         values.update({key: term.item() for key, term in terms.items()})
         return sum(sign * terms[name] for sign, name in request["terms"])
 
-    if request["loads"]:
+    # The displacement-only API requires a dependency on a solved GC. The general
+    # API also accepts objectives depending exclusively on the design.
+    if request["loads"] or not request["displacements"]:
         gradient = analyzer.get_jacobian_sensitivity(
             request["steps"], request["loads"], design, bind, objective
         )
@@ -109,9 +164,28 @@ def evaluate(request, codes, directory):
     )
 
 
+def serve(folder, request_fd, reply_fd):
+    """Handle one synchronous request at a time until the C++ owner requests shutdown.
+
+    Args:
+        folder (Path): Working directory shared with this worker only.
+        request_fd (int): Event descriptor, 1 for work and 2 for shutdown.
+        reply_fd (int): Completion pipe owned by this interpreter.
+
+    Returns:
+        None. An uncaught callback error terminates the worker without acknowledging stale results.
+    """
+    os.set_inheritable(request_fd, False)
+    os.set_inheritable(reply_fd, False)
+    while os.eventfd_read(request_fd) == 1:
+        task = json.loads((folder / "request.json").read_text())
+        compiled = compile_variables(task)
+        if "model" in task:
+            evaluate(task, compiled, folder)
+            # Release callback cycles and their autograd graphs before the next design.
+            gc.collect()
+        os.write(reply_fd, b"K")
+
+
 if __name__ == "__main__":
-    folder = Path(sys.argv[1])
-    task = json.loads((folder / "request.json").read_text())
-    compiled = compile_variables(task)
-    if "model" in task:
-        evaluate(task, compiled, folder)
+    serve(Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]))

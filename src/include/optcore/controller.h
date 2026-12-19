@@ -8,37 +8,37 @@
 namespace morphopt
 {
 
-    /// Own the components initialized from one .morph task.
+    /// Own the components of one optimization task.
     struct Controller
     {
         std::string m_label;
         std::string m_result_folder;
         std::string m_device;
-        std::size_t m_restart_per_iteration;
         Params m_params;
         Solver m_solver;
         Updaters m_updater;
         ObjectiveFunction m_objfun;
         History m_history; ///< Committed optimization steps.
 
-        /// Build components in dependency order without executing user code.
+        /// Assemble and validate one executable optimization.
         ///
-        /// @param[in] p_task Parsed task document.
-        explicit Controller(const Json &p_task);
+        /// @param[in] p_label Run label.
+        /// @param[in] p_result_folder Parent directory for results.
+        /// @param[in] p_device Main execution device.
+        /// @param[in] p_params Registered model and load cases.
+        /// @param[in] p_solver Work-condition solver.
+        /// @param[in] p_updater Updates bound to the registered parts.
+        /// @param[in] p_objective Scalar objective and its dependencies.
+        Controller(std::string p_label, std::string p_result_folder, std::string p_device, Params p_params,
+                   Solver p_solver, Updaters p_updater, ObjectiveFunction p_objective);
 
-        /// Run consecutive outer steps in the current worker.
+        /// Run consecutive outer steps in the current process.
         ///
         /// @param[in] p_root Timestamped result directory.
-        /// @param[in] p_count Number of additional steps.
+        /// @param[in] p_count Additional steps, or zero to continue until stopped.
         void opt_loop(const std::filesystem::path &p_root, int p_count);
 
     private:
-        /// Construct the registered components from indexed nodes.
-        ///
-        /// @param[in] p_task Root execution settings.
-        /// @param[in] p_nodes Unique components indexed by kind.
-        Controller(const Json &p_task, const Json &p_nodes);
-
         /// Build, solve, differentiate and update the current design.
         ///
         /// @param[in] p_root Timestamped result directory.

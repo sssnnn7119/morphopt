@@ -2,17 +2,9 @@
 
 namespace morphopt
 {
-    CPGEOMirrorConstraint::CPGEOMirrorConstraint(const Json &p_mirror, std::size_t p_surface_count)
+    CPGEOMirrorConstraint::CPGEOMirrorConstraint(std::size_t p_index, std::string p_plane, double p_offset)
+        : m_surface_index(p_index), m_plane(std::move(p_plane)), m_offset(p_offset)
     {
-        using namespace detail;
-        const auto &index = p_mirror.at("surface_index");
-        const auto &params = p_mirror.at("params");
-        this->m_plane = text(params, "plane");
-        require(text(p_mirror, "type") == "CPGEOMirror" && index.is_number_unsigned() && index < p_surface_count &&
-                    (this->m_plane == "xz" || this->m_plane == "xy" || this->m_plane == "yz") &&
-                    params.at("offset").is_number(),
-                "Invalid CPGEO mirror");
-        this->m_surface_index = index.get<std::size_t>();
-        this->m_offset = params.at("offset").get<double>();
+        detail::require(m_plane == "xz" || m_plane == "xy" || m_plane == "yz", "Invalid CPGEO mirror");
     }
 }

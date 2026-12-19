@@ -9,12 +9,17 @@ from tempfile import TemporaryDirectory
 import torchfea
 
 
-def solve(height: float, loads: dict[str, float]) -> tuple:
+def solve(
+    height: float, loads: dict[str, float], mu=0.482, kappa=4.8, rp_x=1.0
+) -> tuple:
     """Solve a tetrahedron with one free rotation under the task's pressure cases.
 
     Args:
         height (float): Reference height of the top node.
         loads (dict[str, float]): Independent pressure targets by case name.
+        mu (float): Base shear modulus before coupling to the design height.
+        kappa (float): Bulk modulus.
+        rp_x (float): X position of the constrained reference point.
 
     Returns:
         tuple: Controller and converged results in registration order.
@@ -24,18 +29,18 @@ def solve(height: float, loads: dict[str, float]) -> tuple:
     nodes = torchfea.PartParameters([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, height]])
     part = torchfea.PartDefinition(nodes, 1)
     material = torchfea.NeoHookeanLnJDefinition(
-        torchfea.NeoHookeanLnJParameters(0.482, 4.8)
+        torchfea.NeoHookeanLnJParameters(mu + 0.1 * (height**2 - 1), kappa)
     )
-    part.add_element(
-        torchfea.elements.C3D4Definition([[0, 1, 2, 3]], material), "solid"
-    )
+    part.add_element(torchfea.elements.C3D4Definition([[0, 1, 2, 3]], material), "C3D4")
     part.add_node_set([0, 1, 2], "base")
     part.add_node_set([3], "tip")
-    part.add_surface(torchfea.SurfaceDefinition([("solid", [0], 2)]), "face")
+    part.add_surface(torchfea.SurfaceDefinition([("C3D4", [0], 2)]), "face")
     model.add_part(part, "actuator")
     model.add_instance(torchfea.InstanceDefinition("actuator"), "actuator-1")
     model.add_reference_point(
-        torchfea.ReferencePointDefinition(torchfea.ReferencePointParameters([1, 0, 1])),
+        torchfea.ReferencePointDefinition(
+            torchfea.ReferencePointParameters([rp_x, 0, 1])
+        ),
         "RP_1",
     )
     model.add_constraint(torchfea.CoupleDefinition("actuator-1", "tip", "RP_1"), "tie")
@@ -55,8 +60,23 @@ def solve(height: float, loads: dict[str, float]) -> tuple:
     return controller, controller.solve()
 
 
+def pressure_jacobian(controller, results):
+    """Extract the equilibrium rotation derivative with respect to pressure.
+
+    Args:
+        controller (torchfea.FEAController): Solved single-element model.
+        results (list): Independent pressure equilibria.
+
+    Returns:
+        float: Rotation derivative for the positive pressure case.
+    """
+    analyzer = torchfea.StaticSensitivityAnalyzer(controller.definition, results)
+    blocks = analyzer.get_jacobian(["load_case_1"], ["pressure_1"])
+    return blocks["load_case_1"]["pressure_1"][0, 0].item()
+
+
 def verify(folder: Path) -> None:
-    """Compare both MorphOpt adjoints with the same independent finite difference.
+    """Compare parsed, compiled and mixed adjoints with independent finite differences.
 
     Args:
         folder (Path): Temporary archive for the common equilibrium.
@@ -70,19 +90,43 @@ def verify(folder: Path) -> None:
         name: params["pressure_1"][0]
         for name, params in steps["params"]["step_values"].items()
     }
+    objective = next(
+        node for node in task["root"]["children"] if node["kind"] == "objective"
+    )
+    objective["params"]["objective_function"]["expression"] = (
+        "negative_ry - positive_ry - positive_ry + negative_ry"
+    )
+    (folder / "repeated.morph").write_text(json.dumps(task))
     model, results = solve(1.0, loads)
     model.save_model(folder / "femodel_1.tfea")
     for result in results:
         result.save(folder / f"result_{result.name}_iter_1.tres")
     target = results[1].gc[0] - results[0].gc[0]
     delta = 1e-5
-    _, plus = solve(1 + delta, loads)
-    _, minus = solve(1 - delta, loads)
-    difference = (plus[1].gc[0] - plus[0].gc[0] - minus[1].gc[0] + minus[0].gc[0]) / (
-        2 * delta
-    )
+    differences = []
+    for index in range(4):
+        point = [1.0, 0.482, 4.8, 1.0]
+        point[index] += delta
+        model_plus, plus = solve(point[0], loads, *point[1:])
+        point[index] -= 2 * delta
+        model_minus, minus = solve(point[0], loads, *point[1:])
+        if index == 0:
+            jacobian_difference = (
+                pressure_jacobian(model_plus, plus)
+                - pressure_jacobian(model_minus, minus)
+            ) / (2 * delta)
+        difference = (
+            plus[1].gc[0] - plus[0].gc[0] - minus[1].gc[0] + minus[0].gc[0]
+        ) / (2 * delta)
+        differences.append(str(difference.item()))
     subprocess.run(
-        [*sys.argv[1:4], str(folder), str(target.item()), str(difference.item())],
+        [
+            *sys.argv[1:4],
+            str(folder),
+            str(target.item()),
+            *differences,
+            str(jacobian_difference),
+        ],
         check=True,
     )
 

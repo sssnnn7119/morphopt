@@ -33,10 +33,16 @@ namespace morphopt
         double m_violation_tolerance;               ///< Allowed excess over the current tolerance.
         double m_weight_change_limit;               ///< Bound on each penalty weight change.
 
-        /// Read the adaptive policy parameters.
+        /// Configure the adaptive shape penalty schedule.
         ///
-        /// @param[in] p_settings Strategy parameter object.
-        explicit AdaptiveShapeUpdate(const Json &p_settings);
+        /// @param[in] p_max_solves Maximum solves per update.
+        /// @param[in] p_initial_tolerance Starting constraint relaxation.
+        /// @param[in] p_final_tolerance Smallest relaxation.
+        /// @param[in] p_tightening_increment Relaxation decrement.
+        /// @param[in] p_violation_tolerance Allowed excess over the current tolerance.
+        /// @param[in] p_weight_change_limit Maximum weight ratio per change.
+        AdaptiveShapeUpdate(int p_max_solves, double p_initial_tolerance, double p_final_tolerance,
+                            double p_tightening_increment, double p_violation_tolerance, double p_weight_change_limit);
 
         /// Schedule repair, ordinary solves and local penalty retries.
         ///

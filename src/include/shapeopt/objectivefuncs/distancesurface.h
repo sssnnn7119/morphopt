@@ -1,6 +1,6 @@
 #pragma once
 
-#include "optcore/task.h"
+#include "optcore/validation.h"
 #include "shapeopt/objectivefuncs/basefuncs.h"
 
 #include <cstddef>
@@ -13,11 +13,10 @@ namespace morphopt
     {
         std::vector<std::vector<double>> m_min_distance; ///< Square matrix in surface order, in model units.
 
-        /// Validate one clearance per ordered surface pair.
+        /// Define one clearance per ordered surface pair.
         ///
-        /// @param[in] p_settings Distance parameters.
-        /// @param[in] p_surface_count Number of surfaces on the part.
-        Distance(const Json &p_settings, std::size_t p_surface_count);
+        /// @param[in] p_distances Square matrix in surface order.
+        explicit Distance(std::vector<std::vector<double>> p_distances);
 
         /// Bind candidate pairs, area weights and minimum gaps at the solved design.
         ///

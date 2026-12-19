@@ -1,6 +1,6 @@
 #pragma once
 
-#include "optcore/task.h"
+#include "optcore/validation.h"
 
 #include <cstddef>
 #include <string>
@@ -14,10 +14,11 @@ namespace morphopt
         std::string m_plane;         ///< Coordinate plane of reflection.
         double m_offset;             ///< Plane offset in model units.
 
-        /// Resolve a CPGEO mirror against the declared surfaces.
+        /// Define a symmetry plane for a control surface.
         ///
-        /// @param[in] p_mirror Mirror definition.
-        /// @param[in] p_surface_count Number of surfaces in the part.
-        CPGEOMirrorConstraint(const Json &p_mirror, std::size_t p_surface_count);
+        /// @param[in] p_index Surface index on the part.
+        /// @param[in] p_plane Coordinate plane.
+        /// @param[in] p_offset Normal offset.
+        CPGEOMirrorConstraint(std::size_t p_index, std::string p_plane, double p_offset);
     };
 }

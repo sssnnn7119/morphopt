@@ -13,6 +13,10 @@ namespace morphopt
 
     void open_log(const std::filesystem::path &p_path)
     {
+        if (output.is_open())
+        {
+            output.close();
+        }
         output.exceptions(std::ios::badbit | std::ios::failbit);
         output.open(p_path, std::ios::app);
     }

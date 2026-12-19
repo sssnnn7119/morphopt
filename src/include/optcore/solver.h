@@ -15,11 +15,16 @@ namespace morphopt
         std::vector<std::string> m_process_devices;
         std::vector<std::vector<std::string>> m_task_step_list;
 
-        /// Validate explicit chains and append unlisted cases as independent roots.
+        /// Set the worker devices and explicit load chains.
         ///
-        /// @param[in] p_settings Solver node parameters.
-        /// @param[in] p_params Registered model shared with the updater.
-        Solver(const Json &p_settings, const Params &p_params);
+        /// @param[in] p_devices TorchFEA worker devices in order.
+        /// @param[in] p_groups Explicit load chains, one per root.
+        explicit Solver(std::vector<std::string> p_devices, std::vector<std::vector<std::string>> p_groups = {});
+
+        /// Resolve chains and append unlisted cases as independent roots.
+        ///
+        /// @param[in] p_fea Registered load cases.
+        void configure(const FEAParams &p_fea);
 
         /// Solve the registered chains on TorchFEA workers.
         ///

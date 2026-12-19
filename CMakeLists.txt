@@ -35,6 +35,7 @@ add_library(morphopt_kernel STATIC
     src/kernel/optcore/logging.cpp
     src/kernel/shapeopt/surfaces/npz.cpp
     src/kernel/optcore/controller.cpp
+    src/kernel/optcore/task_parser.cpp
     src/kernel/shapeopt/surfaces/control_mesh.cpp
     src/kernel/shapeopt/surfaces/grouped_basis.cpp
     src/kernel/optcore/modelparams/fea/boundary_condition.cpp
@@ -103,6 +104,8 @@ target_link_libraries(morphopt PRIVATE morphopt_kernel)
 set_target_properties(morphopt PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
 install(TARGETS morphopt RUNTIME DESTINATION bin)
 include(CTest)
+add_executable(bending_cpp EXCLUDE_FROM_ALL example/03_bending_actuator.cpp)
+target_link_libraries(bending_cpp PRIVATE morphopt_kernel)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()

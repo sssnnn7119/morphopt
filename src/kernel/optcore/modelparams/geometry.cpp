@@ -1,25 +1,20 @@
 #include "optcore/modelparams/geometry.h"
 
-#include "shapeopt/boundary_part.h"
-
 namespace morphopt
 {
-    GeometryParams::GeometryParams(const Json &p_geometry)
+    void GeometryParams::add_part(std::shared_ptr<Part> p_part)
     {
-        using namespace detail;
-        for (const auto &node : p_geometry.at("children"))
+        detail::require(p_part && p_part->m_surface_sets.contains(p_part->m_exterior_surface),
+                        "Unknown exterior_surface");
+        for (const auto &instance : p_part->instances())
         {
-            require(text(node, "kind") == "part", "Expected part");
-            const auto type = text(node.at("params"), "type");
-            require(type == "BoundaryPart", "Unsupported part: " + type);
-            const auto &name = this->add_interface(std::make_unique<BoundaryPart>(node));
-            for (const auto &instance : this->interface(name).instances())
-            {
-                require(this->m_instance_parts.emplace(instance.m_name, name).second,
-                        "Duplicate instance: " + instance.m_name);
-            }
+            detail::require(!m_instance_parts.contains(instance.m_name), "Duplicate instance: " + instance.m_name);
         }
-        require(!this->interfaces().empty(), "Missing geometry parts");
+        const auto &name = add_interface(std::move(p_part));
+        for (const auto &instance : interface(name).instances())
+        {
+            m_instance_parts.emplace(instance.m_name, name);
+        }
     }
 
     const Part &GeometryParams::part_for_instance(const std::string &p_instance) const

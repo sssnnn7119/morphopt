@@ -53,7 +53,7 @@ namespace morphopt
 
     void History::save(const fs::path &p_log, const Json &p_record)
     {
-        // The CSV is the commit point. A killed worker may leave uncommitted files at the next index.
+        // The CSV is the commit point. An interruption may leave uncommitted files at the next index.
         const auto path = p_log / "history_record.csv";
         std::ostringstream out;
         if (this->m_iteration == 0)

@@ -4,12 +4,6 @@ namespace morphopt
 {
     namespace fs = std::filesystem;
 
-    Params::Params(const Json &p_nodes)
-        : m_geometry(p_nodes.at("geometry")), m_feamodel(p_nodes.at("loads"), p_nodes.at("steps"), m_geometry),
-          m_materials(p_nodes.at("materials"), m_geometry)
-    {
-    }
-
     void Params::reinitialize(const fs::path &p_log, int p_step)
     {
         for (auto &part : this->m_geometry.interfaces())
@@ -32,6 +26,46 @@ namespace morphopt
             this->m_num_nodes += definition.m_parameters.get_node_count() * part->instances().size();
         }
         return fe;
+    }
+
+    DesignVariables Params::obtain_design_sensitivity_vars() const
+    {
+        DesignVariables design;
+        auto collect = [&](const std::string &prefix, const auto &collection)
+        {
+            for (const auto &component : collection.interfaces())
+            {
+                auto value = component->obtain_design_sensitivity_vars();
+                if (value.defined() && value.numel())
+                {
+                    design.insert(prefix + component->m_name, value.detach());
+                }
+            }
+        };
+        collect("geometry/", m_geometry);
+        collect("feamodel/", m_feamodel);
+        collect("materials/", m_materials);
+        return design;
+    }
+
+    void Params::modify_assembly(const DesignVariables &p_design, torchfea::AssemblyDefinition &p_model) const
+    {
+        size_t applied = 0;
+        auto bind = [&](const std::string &prefix, const auto &collection)
+        {
+            for (const auto &component : collection.interfaces())
+            {
+                if (const auto *value = p_design.find(prefix + component->m_name))
+                {
+                    component->modify_assembly(*value, p_model);
+                    ++applied;
+                }
+            }
+        };
+        bind("geometry/", m_geometry);
+        bind("feamodel/", m_feamodel);
+        bind("materials/", m_materials);
+        detail::require(applied == p_design.size(), "Unbound design variable");
     }
 
     void Params::save(const fs::path &p_log, int p_step) const

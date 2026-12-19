@@ -4,10 +4,13 @@
 
 namespace morphopt
 {
-    Couple::Couple(const Json &p_node, const GeometryParams &p_geometry)
-        : BaseFEAComponent(p_node), m_instance_name(detail::text(p_node.at("params"), "instance_name")),
-          m_set_nodes_name(detail::text(p_node.at("params"), "set_nodes_name")),
-          m_rp_name(detail::text(p_node.at("params"), "rp_name"))
+    Couple::Couple(std::string p_name, std::string p_instance_name, std::string p_set_nodes_name, std::string p_rp_name)
+        : BaseFEAComponent(std::move(p_name)), m_instance_name(std::move(p_instance_name)),
+          m_set_nodes_name(std::move(p_set_nodes_name)), m_rp_name(std::move(p_rp_name))
+    {
+    }
+
+    void Couple::validate(const GeometryParams &p_geometry) const
     {
         const auto &part = p_geometry.part_for_instance(this->m_instance_name);
         detail::require(part.m_node_sets.contains(this->m_set_nodes_name), "Unknown node set for " + this->m_name);

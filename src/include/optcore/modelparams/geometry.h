@@ -6,13 +6,13 @@
 namespace morphopt
 {
     /// Register parts and resolve assembly names across all parts.
-    class GeometryParams : public BaseParams<Part>
+    class GeometryParams : public BaseParams<Part, std::shared_ptr<Part>>
     {
     public:
-        /// Create the declared parts in task order.
+        /// Register a part and its instances in assembly order.
         ///
-        /// @param[in] p_geometry Geometry node.
-        explicit GeometryParams(const Json &p_geometry);
+        /// @param[in] p_part Part retained by the model for the lifetime of the task.
+        void add_part(std::shared_ptr<Part> p_part);
 
         /// Resolve an assembly placement to its source part.
         ///

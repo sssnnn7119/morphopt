@@ -298,21 +298,33 @@ namespace morphopt
         m_nodes = evaluate(mesh->m_vertices, mesh->m_vertex_count);
     }
 
-    void ControlMesh::pullback(const at::Tensor &p_nodes)
+    at::Tensor ControlMesh::control_points() const
     {
-        auto map = basis(m_reference, CPGEO_BASIS_VALUE);
-        m_gradient.assign(m_snapshot->m_control_mesh.m_vertex_count, {});
-        auto field = p_nodes.accessor<double, 2>();
-        for (size_t i = 0; i < m_volume_ids.size(); ++i)
+        const auto &net = m_snapshot->m_control_mesh;
+        return at::from_blob(const_cast<double *>(net.m_vertices), {static_cast<int64_t>(net.m_vertex_count), 3},
+                             at::kDouble)
+            .clone();
+    }
+
+    at::Tensor ControlMesh::map_design_nodes(const at::Tensor &p_controls) const
+    {
+        // Using increments preserves the exact archived coordinates, independent of summation order.
+        const auto origin = control_points();
+        detail::require(p_controls.sizes() == origin.sizes(), "Unexpected control layout");
+        const auto delta = p_controls - origin;
+        const auto map = basis(m_reference, CPGEO_BASIS_VALUE);
+        const auto count = static_cast<int64_t>(map->m_nonzero_count);
+        std::vector<int64_t> rows(count);
+        for (size_t i = 0; i < m_reference.size(); ++i)
         {
-            for (auto k = map->m_query_point_offsets[i]; k < map->m_query_point_offsets[i + 1]; ++k)
-            {
-                for (int j = 0; j < 3; ++j)
-                {
-                    m_gradient[map->m_control_indices[k]][j] += map->m_value[k] * field[m_volume_ids[i]][j];
-                }
-            }
+            std::fill(rows.begin() + map->m_query_point_offsets[i], rows.begin() + map->m_query_point_offsets[i + 1],
+                      i);
         }
+        auto columns = at::from_blob(const_cast<int32_t *>(map->m_control_indices), {count}, at::kInt).to(at::kLong);
+        auto weights = at::from_blob(const_cast<double *>(map->m_value), {count, 1}, at::kDouble).clone();
+        auto base =
+            at::from_blob(const_cast<Point *>(m_nodes.data()), {static_cast<int64_t>(m_nodes.size()), 3}, at::kDouble);
+        return base.index_add(0, at::tensor(rows, at::kLong), delta.index_select(0, columns) * weights);
     }
 
     void ControlMesh::save(const fs::path &p_path) const

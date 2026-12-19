@@ -4,23 +4,21 @@
 
 namespace morphopt
 {
-    Solver::Solver(const Json &p_settings, const Params &p_params)
+    Solver::Solver(std::vector<std::string> p_devices, std::vector<std::vector<std::string>> p_groups)
+        : m_process_devices(std::move(p_devices)), m_task_step_list(std::move(p_groups))
     {
         using namespace detail;
-        p_settings.at("process_devices").get_to(this->m_process_devices);
-        const auto &count = p_settings.at("num_process");
-        require(!this->m_process_devices.empty() && count.is_number_integer() &&
-                    count == this->m_process_devices.size(),
-                "num_process must match process_devices");
+        require(!m_process_devices.empty(), "Missing process_devices");
         for (const auto &device : this->m_process_devices)
         {
             require(!device.empty(), "Empty worker device");
         }
-        const auto &steps = p_params.m_feamodel.m_fea_steps_params;
-        if (p_settings.contains("task_step_list"))
-        {
-            p_settings.at("task_step_list").get_to(this->m_task_step_list);
-        }
+    }
+
+    void Solver::configure(const FEAParams &p_fea)
+    {
+        using namespace detail;
+        const auto &steps = p_fea.m_fea_steps_params;
         std::set<std::string> seen;
         for (const auto &group : this->m_task_step_list)
         {
@@ -30,7 +28,7 @@ namespace morphopt
                 require(steps.contains(name) && seen.insert(name).second, "Unknown or repeated solver step: " + name);
             }
         }
-        for (const auto &name : p_params.m_feamodel.m_steps)
+        for (const auto &name : p_fea.m_steps)
         {
             if (!seen.contains(name))
             {

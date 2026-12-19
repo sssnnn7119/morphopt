@@ -14,7 +14,7 @@
 ./build/morphopt run example/03_bending_actuator.morph --device cuda:0 --iterations 5
 ```
 
-有自定义变量时，默认从 PATH 查找 `python3`，也可指定解释器路径。本机的 `mine` 环境可这样运行。
+含自定义变量的任务需要 Python 3.10 以上。首次计算灵敏度时启动常驻子进程，后续迭代复用，本次优化退出时回收。默认从 PATH 查找 `python3`，也可指定解释器路径。本机的 `mine` 环境可这样运行。
 
 ```bash
 export MORPHOPT_PYTHON="$HOME/.conda/envs/mine/bin/python"
@@ -27,7 +27,25 @@ export MORPHOPT_PYTHON="$HOME/.conda/envs/mine/bin/python"
 - `--output DIR` 指定新任务的结果父目录。默认使用任务中的 `result_folder`，相对路径从启动目录解析。
 - `--iterations N` 指定本次新增的外层更新数。省略时持续运行，可用 Ctrl+C 停止。两个示例独立划分体网格，尺寸存在随机扰动。精确比较两种目标时应使用同一份求解存档。
 
+## 用 C++ 定义任务
+
+[完整弯曲算例](example/03_bending_actuator.cpp) 的 `define_task()` 直接注册部件、工况、材料、求解器、更新器和目标函数。`objective_function(states, design)` 使用 TorchFEA 的工况和设计张量，返回可求导的标量。修改后重新编译该目标即可。
+
+```bash
+cmake --build build --target bending_cpp -j 4
+./build/bending_cpp check
+./build/bending_cpp run --device cpu --iterations 1
+```
+
+也可以[保留 .morph 参数，只用 C++ 写目标函数](docs/cpp-migration.md#用-c-定义目标函数)。两种入口最终都构造同一个 `Controller`。
+
+## 设计灵敏度
+
+两份示例每轮都在 `log/femodel&results/design_gradient_N.npz` 保存物理目标对 CPGEO 控制点、参考点位置和材料参数的总导数。优化器仍只更新控制点。自定义目标可用 `fn(states, design)` 直接读取设计变量。新增非线性参数化和梯度字段见[端到端设计灵敏度](docs/cpp-migration.md#端到端设计灵敏度)。
+
 ## 恢复
+
+优化在当前进程中连续运行。发生错误时程序记录错误并退出，已提交的步骤可手动续算。
 
 将 `run_dir` 换成首次运行输出的完整结果路径。历史记录最后一行对应最近一次已提交的更新。可选用当前程序或归档中的同版程序。
 
@@ -37,6 +55,8 @@ run_dir=outputs/03_bending_actuator/03_bending_actuator_TYYYYMMDD_HHMMSS
 # 使用归档中的程序时改用下一行
 "$run_dir/scripts/morphopt/morphopt" resume "$run_dir" --iterations 5
 ```
+
+纯 C++ 算例使用 `./build/bending_cpp resume "$run_dir" --iterations 5`，也可以使用归档的程序。恢复时请使用相同的任务定义。
 
 ## 构建
 

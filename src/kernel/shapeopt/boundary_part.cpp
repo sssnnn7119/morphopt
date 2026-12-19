@@ -9,33 +9,59 @@
 
 namespace morphopt
 {
-    BoundaryPart::BoundaryPart(const Json &p_part) : Part(p_part, "surface")
+    BoundaryPart::BoundaryPart(std::string p_name, std::string p_exterior, double p_seed, int p_order,
+                               std::vector<Instance> p_instances)
+        : Part(std::move(p_name), std::move(p_exterior), std::move(p_instances)), m_fea_seed_size(p_seed),
+          m_mesh_order(p_order)
     {
-        using namespace detail;
-        const auto &settings = p_part.at("params");
-        this->m_fea_seed_size = positive(settings, "fea_seed_size");
-        this->m_mesh_order = count(settings, "mesh_order");
-        require(this->m_mesh_order == 1, "Only linear volume meshes are defined");
-        for (const auto &child : p_part.at("children"))
+        detail::require(p_seed > 0, "Invalid fea_seed_size");
+        detail::require(p_order == 1, "Only linear volume meshes are defined");
+    }
+
+    void BoundaryPart::add_surface(std::unique_ptr<CPGEOSurface> p_surface)
+    {
+        const auto prefix = "surface_" + std::to_string(m_surfaceinterfaces.size());
+        detail::require(p_surface && p_surface->m_name == prefix, "Expected surface name: " + prefix);
+        m_surface_sets.insert(prefix + "_All");
+        if (p_surface->m_fix_end_caps)
         {
-            if (child.at("kind") != "surface")
+            m_node_sets.insert(prefix + "_Bottom");
+            m_node_sets.insert(prefix + "_Head");
+        }
+        m_surfaceinterfaces.push_back(std::move(p_surface));
+    }
+
+    at::Tensor BoundaryPart::obtain_design_sensitivity_vars() const
+    {
+        std::vector<at::Tensor> controls;
+        for (size_t i = 0; i < m_meshes.size(); ++i)
+        {
+            if (m_surfaceinterfaces[i]->m_is_updatable)
+            {
+                controls.push_back(m_meshes[i].control_points());
+            }
+        }
+        return controls.empty() ? at::Tensor{} : at::cat(controls);
+    }
+
+    void BoundaryPart::modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const
+    {
+        auto nodes = p_model.get_parts().at(m_name)->m_parameters.m_nodes;
+        int64_t offset = 0;
+        for (size_t i = 0; i < m_meshes.size(); ++i)
+        {
+            if (!m_surfaceinterfaces[i]->m_is_updatable)
             {
                 continue;
             }
-            const auto &params = child.at("params");
-            const auto type = text(params, "type");
-            require(type == "cpgeo_cylinder", "Unsupported surface: " + type);
-            const auto prefix = "surface_" + std::to_string(this->m_surfaceinterfaces.size());
-            auto surface = std::make_unique<CPGEOSurface>(prefix, params);
-            this->m_surface_sets.insert(prefix + "_All");
-            if (surface->m_fix_end_caps)
-            {
-                this->m_node_sets.insert(prefix + "_Bottom");
-                this->m_node_sets.insert(prefix + "_Head");
-            }
-            this->m_surfaceinterfaces.push_back(std::move(surface));
+            const auto &mesh = m_meshes[i];
+            auto count = static_cast<int64_t>(mesh.m_snapshot->m_control_mesh.m_vertex_count);
+            auto points = mesh.map_design_nodes(p_design.narrow(0, offset, count));
+            nodes = nodes.index_copy(0, at::tensor(mesh.m_volume_ids, at::kLong), points);
+            offset += count;
         }
-        require(this->m_surface_sets.contains(this->m_exterior_surface), "Unknown exterior_surface");
+        detail::require(offset == p_design.size(0), "Control count mismatch for " + m_name);
+        p_model.set_part_parameters(m_name, torchfea::PartParameters(nodes));
     }
 
     void BoundaryPart::reinitialize(const fs::path &p_folder, int p_step)

@@ -16,11 +16,19 @@ namespace morphopt
         std::string m_set_nodes_name;     ///< Target node set.
         std::vector<int64_t> m_index_dof; ///< Translation indices in XYZ order.
 
-        /// Read the BoundaryCondition definition.
+        /// Define a BoundaryCondition component.
         ///
-        /// @param[in] p_node Named FEA component node.
-        /// @param[in] p_geometry Assembly used to resolve the target region.
-        BoundaryCondition(const Json &p_node, const GeometryParams &p_geometry);
+        /// @param[in] p_name Registered component name.
+        /// @param[in] p_instance_name Target assembly instance.
+        /// @param[in] p_set_nodes_name Target node set.
+        /// @param[in] p_index_dof Constrained XYZ indices.
+        BoundaryCondition(std::string p_name, std::string p_instance_name, std::string p_set_nodes_name,
+                          std::vector<int64_t> p_index_dof);
+
+        /// Check the target set on the named instance.
+        ///
+        /// @param[in] p_geometry Complete assembly geometry.
+        void validate(const GeometryParams &p_geometry) const override;
 
         /// Register the BoundaryCondition definition under its task name.
         ///

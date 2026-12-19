@@ -48,9 +48,11 @@ namespace morphopt
         /// Bind symmetry, refined triangle samples and the three-point curvature rule.
         ///
         /// @param[in] p_mesh Current CPGEO state.
+        /// @param[in] p_gradient Derivative by control point.
         /// @param[in] p_device Device for differentiation.
         /// @param[in] p_active Whether controls can move.
         /// @param[in] p_fairness Whether to prepare curvature samples.
-        ShapeSamples(const ControlMesh &p_mesh, const at::Device &p_device, bool p_active, bool p_fairness);
+        ShapeSamples(const ControlMesh &p_mesh, const Tensor &p_gradient, const at::Device &p_device, bool p_active,
+                     bool p_fairness);
     };
 }

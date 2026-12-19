@@ -9,11 +9,18 @@
 
 namespace morphopt
 {
+    class GeometryParams;
+
     /// Named FEA component with default amplitudes for new load cases.
     class BaseFEAComponent : public BaseModelComponent
     {
     public:
         std::vector<double> m_values; ///< Default load parameters in TorchFEA order.
+
+        /// Resolve any geometry sets after registration.
+        ///
+        /// @param[in] p_geometry Complete assembly geometry.
+        virtual void validate([[maybe_unused]] const GeometryParams &p_geometry) const {}
 
         /// Register this component on an editable TorchFEA controller.
         ///
@@ -33,10 +40,10 @@ namespace morphopt
     protected:
         /// Initialize one zero amplitude per independent load parameter.
         ///
-        /// @param[in] p_node FEA component definition.
+        /// @param[in] p_name Component name.
         /// @param[in] p_count Number of scalar load parameters.
-        explicit BaseFEAComponent(const Json &p_node, std::size_t p_count = 0)
-            : BaseModelComponent(p_node), m_values(p_count)
+        explicit BaseFEAComponent(std::string p_name, std::size_t p_count = 0)
+            : BaseModelComponent(std::move(p_name)), m_values(p_count)
         {
         }
     };

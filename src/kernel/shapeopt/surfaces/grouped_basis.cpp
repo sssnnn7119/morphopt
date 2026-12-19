@@ -180,16 +180,16 @@ namespace morphopt
         return p_points.index_select(0, m_primary) * m_mask + m_translation;
     }
 
-    ShapeSamples::ShapeSamples(const ControlMesh &p_mesh, const at::Device &p_device, bool p_active, bool p_fairness)
+    ShapeSamples::ShapeSamples(const ControlMesh &p_mesh, const Tensor &p_gradient, const at::Device &p_device,
+                               bool p_active, bool p_fairness)
     {
         const auto &state = *p_mesh.m_snapshot;
         const auto &mesh = state.m_control_mesh;
         const auto &map = state.m_symmetry;
         const auto n = long(mesh.m_vertex_count);
-        detail::require(long(p_mesh.m_gradient.size()) == n, "Missing control sensitivities");
+        detail::require(p_gradient.sizes() == at::IntArrayRef({n, 3}), "Missing control sensitivities");
         m_origin = at::from_blob(const_cast<double *>(mesh.m_vertices), {n, 3}, at::kDouble).clone().to(p_device);
-        m_gradient =
-            at::from_blob(const_cast<Point *>(p_mesh.m_gradient.data()), {n, 3}, at::kDouble).clone().to(p_device);
+        m_gradient = p_gradient.to(p_device);
         auto primary = at::arange(n, at::kLong);
         auto mask = at::full({n, 3}, p_active ? 1. : 0., at::kDouble);
         auto translation = at::zeros({n, 3}, at::kDouble);

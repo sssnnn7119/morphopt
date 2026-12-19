@@ -1,176 +1,164 @@
 #include "optcore/objfunc.h"
 
 #include "optcore/history.h"
-#include "optcore/python_variable.h"
-#include "shapeopt/boundary_part.h"
-#include "optcore/modelparams/fea/reference_point.h"
+#include "shapeopt/surfaces/npz.h"
 
-#include <sensitivity/sensitivity_analyzer.h>
-#include <algorithm>
-#include <cctype>
 #include <set>
 
 namespace morphopt
 {
-    ObjectiveFunction::ObjectiveFunction(const Json &p_definition, const Params &p_params)
-        : m_expression(detail::text(p_definition, "expression"))
+    ObjectiveFunction::ObjectiveFunction(std::vector<std::string> p_steps, Function p_function,
+                                         std::vector<std::string> p_loads)
+        : m_expression("C++"), m_steps(std::move(p_steps)), m_loads(std::move(p_loads)),
+          m_function(std::move(p_function))
+    {
+        detail::require(static_cast<bool>(m_function), "Missing C++ objective");
+    }
+
+    ObjectiveFunction::ObjectiveFunction(std::vector<std::string> p_steps,
+                                         std::map<std::string, PythonVariable> p_python,
+                                         std::vector<std::string> p_loads,
+                                         std::map<std::string, Displacement> p_displacements,
+                                         std::vector<std::pair<char, std::string>> p_terms)
+        : m_python(std::move(p_python)), m_displacements(std::move(p_displacements)), m_steps(std::move(p_steps)),
+          m_loads(std::move(p_loads)), m_terms(std::move(p_terms))
+    {
+        detail::require(!m_python.empty() && !m_terms.empty(), "Incomplete Python objective");
+    }
+
+    void ObjectiveFunction::validate(const FEAParams &p_fea) const
     {
         using namespace detail;
-        const auto &variables = p_definition.at("variables");
-        require(variables.is_object() && !variables.empty(), "Missing objective variables");
-        std::size_t pos = 0;
-        pos = this->m_expression.find_first_not_of(" \t\r\n");
-        char op = '+';
-        if (pos != std::string::npos && this->m_expression[pos] == '-')
+        require(!m_steps.empty(), "Missing objective steps");
+        std::set<std::string> steps, loads;
+        for (const auto &step : m_steps)
         {
-            op = this->m_expression[pos++];
+            require(p_fea.m_fea_steps_params.contains(step), "Unknown objective step: " + step);
+            require(steps.insert(step).second, "Repeated objective step: " + step);
         }
-        std::set<std::string> used;
-        while (true)
+        for (const auto &[name, callback] : m_python)
         {
-            pos = this->m_expression.find_first_not_of(" \t\r\n", pos);
-            require(pos != std::string::npos && (std::isalpha(static_cast<unsigned char>(this->m_expression[pos])) ||
-                                                 this->m_expression[pos] == '_'),
-                    "Expected variable in expression: " + this->m_expression);
-            const auto begin = pos++;
-            while (
-                pos < this->m_expression.size() &&
-                (std::isalnum(static_cast<unsigned char>(this->m_expression[pos])) || this->m_expression[pos] == '_'))
+            for (const auto &[load, index] : callback.m_loads)
             {
-                ++pos;
+                require(p_fea.has_interface(load) && index < p_fea.interface(load).m_values.size(),
+                        "Invalid load parameter: " + load);
             }
-            const auto name = this->m_expression.substr(begin, pos - begin);
-            require(variables.contains(name), "Unknown objective variable: " + name);
-            used.insert(name);
-            this->m_terms.emplace_back(op, name);
-            pos = this->m_expression.find_first_not_of(" \t\r\n", pos);
-            if (pos == std::string::npos)
-            {
-                break;
-            }
-            op = this->m_expression[pos++];
-            require(op == '+' || op == '-', "Only scalar + and - are implemented");
         }
-
-        const auto &fea = p_params.m_feamodel;
-        for (const auto &[name, variable] : variables.items())
+        for (const auto &load : m_loads)
         {
-            require(used.contains(name), "Unused objective variable: " + name);
-            const auto type = text(variable, "type");
-            std::vector<std::string> steps;
-            if (type == "displacement")
-            {
-                const auto rp = text(variable, "reference_point");
-                require(fea.has_interface<ReferencePoint>(rp), "Unknown reference point: " + rp);
-                const std::array<std::string, 6> components{"ux", "uy", "uz", "rx", "ry", "rz"};
-                const auto component = std::ranges::find(components, text(variable, "component"));
-                require(component != components.end(), "Invalid component: " + name);
-                steps.push_back(text(variable, "step"));
-                this->m_displacements.emplace(
-                    name, Displacement{steps.front(), rp, static_cast<int>(component - components.begin())});
-            }
-            else if (type == "python")
-            {
-                auto &callback = this->m_python[name];
-                callback.m_function = text(variable, "function");
-                callback.m_source = text(variable, "source");
-                require(!variable.contains("file"), "Only inline Python variables are supported");
-                variable.at("steps").get_to(steps);
-                require(!steps.empty() && std::set<std::string>(steps.begin(), steps.end()).size() == steps.size(),
-                        "Expected distinct steps: " + name);
-                callback.m_steps = steps;
-                const auto &loads = variable.at("loads");
-                require(loads.is_array(), "Expected loads array: " + name);
-                std::set<std::pair<std::string, std::size_t>> seen;
-                for (const auto &pair : loads)
-                {
-                    require(pair.is_array() && pair.size() == 2 && pair.at(0).is_string() &&
-                                pair.at(1).is_number_integer(),
-                            "Expected [load, index] in " + name);
-                    const auto load = pair.at(0).get<std::string>();
-                    require(fea.has_interface(load) && pair.at(1) >= 0 &&
-                                pair.at(1) < fea.interface(load).m_values.size(),
-                            "Invalid load parameter: " + load);
-                    const auto index = pair.at(1).get<std::size_t>();
-                    require(seen.emplace(load, index).second, "Repeated load parameter: " + load);
-                    callback.m_loads.emplace_back(load, index);
-                    if (std::ranges::find(this->m_loads, load) == this->m_loads.end())
-                    {
-                        this->m_loads.push_back(load);
-                    }
-                }
-            }
-            else
-            {
-                throw std::invalid_argument("Unsupported variable type: " + type);
-            }
-            for (const auto &step : steps)
-            {
-                require(fea.m_fea_steps_params.contains(step), "Unknown objective step: " + step);
-                if (std::ranges::find(this->m_steps, step) == this->m_steps.end())
-                {
-                    this->m_steps.push_back(step);
-                }
-            }
+            require(p_fea.has_interface(load) && !p_fea.interface(load).m_values.empty(),
+                    "Unknown objective load: " + load);
+            require(loads.insert(load).second, "Repeated objective load: " + load);
         }
     }
 
-    at::Tensor ObjectiveFunction::design_gradient(const torchfea::AssemblyDefinition &p_definition,
-                                                  const std::vector<torchfea::StaticResult> &p_results,
-                                                  const std::string &p_part, const fs::path &p_folder, int p_step)
+    DesignVariables ObjectiveFunction::design_gradient(const torchfea::AssemblyDefinition &p_definition,
+                                                       const std::vector<torchfea::StaticResult> &p_results,
+                                                       const DesignVariables &p_design, const ApplyDesign &p_apply,
+                                                       const std::filesystem::path &p_folder, int p_step)
     {
-        const auto &nodes = p_definition.get_parts().at(p_part)->m_parameters.m_nodes;
-        std::map<std::string, double> values;
+        detail::require(!p_design.is_empty(), "No active design variables");
+        std::vector<at::Tensor> blocks;
+        for (const auto &item : p_design)
+        {
+            const auto &value = item.value();
+            detail::require(value.is_floating_point() && value.numel() > 0, "Invalid design block: " + item.key());
+            blocks.push_back(value.detach().cpu().to(at::kDouble).flatten());
+        }
+        auto design = at::cat(blocks);
+        detail::require(design.isfinite().all().item<bool>(), "Nonfinite design");
+        // TorchFEA owns one flat leaf. Every component receives a differentiable
+        // view on it, including when several assembly fields depend on the same block.
+        auto unpack = [&](const at::Tensor &vector)
+        {
+            DesignVariables views;
+            int64_t offset = 0;
+            for (const auto &item : p_design)
+            {
+                const auto &value = item.value();
+                views.insert(item.key(), vector.narrow(0, offset, value.numel()).view_as(value).to(value.options()));
+                offset += value.numel();
+            }
+            return views;
+        };
+        std::vector<double> contributions;
         at::Tensor gradient;
         if (m_python.empty())
         {
             const torchfea::StaticSensitivityAnalyzer analyzer(p_definition, p_results);
+            DesignVariables bound;
             auto bind = [&](torchfea::AssemblyDefinition &model, const at::Tensor &design)
-            { model.set_part_parameters(p_part, torchfea::PartParameters(design)); };
-            auto objective = [&](const std::map<std::string, torchfea::StaticSensitivityState> &states)
             {
-                std::map<std::string, at::Tensor> responses;
-                for (const auto &[name, variable] : m_displacements)
-                {
-                    const auto &state = states.at(variable.m_step);
-                    const auto &assembly = state.apply();
-                    const auto begin = assembly.get_rgc_slice(variable.m_reference_point).first;
-                    auto response = assembly.gc_to_rgc(state.m_gc).select(0, begin + variable.m_component);
-                    values[name] = response.item<double>();
-                    responses.emplace(name, std::move(response));
-                }
-                return evaluate(responses);
+                bound = unpack(design);
+                p_apply(model, bound);
             };
-            gradient = analyzer.get_sensitivity(m_steps, nodes, bind, objective);
+            auto objective = [&](const States &states)
+            {
+                auto result = this->m_function(states, bound);
+                detail::require(result.m_value.defined() && result.m_value.is_floating_point() &&
+                                    result.m_value.numel() == 1,
+                                "Objective must return a floating scalar");
+                this->m_value = result.m_value.item<double>();
+                contributions = std::move(result.m_contributions);
+                return result.m_value;
+            };
+            // This adjoint supports direct design terms even when no load Jacobians are requested.
+            gradient = analyzer.get_jacobian_sensitivity(m_steps, m_loads, design, bind, objective);
         }
         else
         {
-            gradient = PythonVariables::evaluate(*this, p_folder, p_step, p_part, values);
+            if (!m_python_worker)
+            {
+                m_python_worker = std::make_unique<PythonVariables>();
+            }
+            auto model = p_definition;
+            auto variables = unpack(design.requires_grad_(true));
+            p_apply(model, variables);
+            detail::require(model.get_model_hash() == p_definition.get_model_hash(),
+                            "Design mapping changed the solved model");
+            std::map<std::string, double> values;
+            gradient = m_python_worker->evaluate(*this, p_folder, p_step, model, variables, design, values);
+            this->m_value = 0.;
+            for (const auto &[op, name] : this->m_terms)
+            {
+                const double term = op == '-' ? -values.at(name) : values.at(name);
+                contributions.push_back(term);
+                this->m_value += term;
+            }
         }
-        m_value = evaluate(values);
-        detail::require(std::isfinite(m_value) && gradient.sizes() == nodes.sizes() &&
+        detail::require(std::isfinite(m_value) && gradient.sizes() == design.sizes() &&
                             gradient.scalar_type() == at::kDouble && gradient.isfinite().all().item<bool>(),
                         "Invalid objective or design gradient");
-        m_metrics = Json::object();
-        for (const auto &[op, name] : m_terms)
+        if (contributions.empty())
         {
-            m_metrics["objective_" + std::to_string(m_metrics.size())] = (op == '-' ? -1 : 1) * values.at(name);
+            contributions.push_back(this->m_value);
         }
-        return gradient;
+        this->m_metrics = Json::object();
+        for (std::size_t i = 0; i < contributions.size(); ++i)
+        {
+            this->m_metrics["objective_" + std::to_string(i)] = contributions[i];
+        }
+        return unpack(gradient);
     }
 
-    void ObjectiveFunction::sensitivity_analysis(Params &p_params, const fs::path &p_folder, int p_step)
+    DesignVariables ObjectiveFunction::sensitivity_analysis(const Params &p_params,
+                                                            const std::filesystem::path &p_folder, int p_step)
     {
-        auto &boundary = dynamic_cast<BoundaryPart &>(*p_params.m_geometry.interfaces().front());
-        const auto gradient = design_gradient(m_fe->get_definition(), m_fe->get_solver().get_results(), boundary.m_name,
-                                              p_folder, p_step);
-        for (auto &mesh : boundary.m_meshes)
+        auto apply = [&](torchfea::AssemblyDefinition &model, const DesignVariables &design)
+        { p_params.modify_assembly(design, model); };
+        auto gradients = design_gradient(m_fe->get_definition(), m_fe->get_solver().get_results(),
+                                         p_params.obtain_design_sensitivity_vars(), apply, p_folder, p_step);
+        Arrays fields;
+        for (const auto &item : gradients)
         {
-            mesh.pullback(gradient);
+            fields.emplace(item.key(), item.value());
         }
+        save_npz(p_folder / ("design_gradient_" + std::to_string(p_step) + ".npz"), fields);
+        return gradients;
     }
 
-    void ObjectiveFunction::save(const fs::path &p_folder, int p_step, const std::vector<std::string> &p_steps) const
+    void ObjectiveFunction::save(const std::filesystem::path &p_folder, int p_step,
+                                 const std::vector<std::string> &p_steps) const
     {
         const auto step = std::to_string(p_step);
         m_fe->save_model(p_folder / ("femodel_" + step + ".tfea"));

@@ -15,11 +15,18 @@ namespace morphopt
         std::string m_set_nodes_name; ///< Target node set.
         std::string m_rp_name;        ///< Coupled reference point.
 
-        /// Read the Couple definition.
+        /// Define a Couple component.
         ///
-        /// @param[in] p_node Named FEA component node.
-        /// @param[in] p_geometry Assembly used to resolve the target region.
-        Couple(const Json &p_node, const GeometryParams &p_geometry);
+        /// @param[in] p_name Registered component name.
+        /// @param[in] p_instance_name Target assembly instance.
+        /// @param[in] p_set_nodes_name Target node set.
+        /// @param[in] p_rp_name Coupled reference point.
+        Couple(std::string p_name, std::string p_instance_name, std::string p_set_nodes_name, std::string p_rp_name);
+
+        /// Check the target set on the named instance.
+        ///
+        /// @param[in] p_geometry Complete assembly geometry.
+        void validate(const GeometryParams &p_geometry) const override;
 
         /// Register the Couple definition under its task name.
         ///

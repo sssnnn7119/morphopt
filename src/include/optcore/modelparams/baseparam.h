@@ -1,6 +1,6 @@
 #pragma once
 
-#include "optcore/task.h"
+#include "optcore/validation.h"
 
 #include <map>
 #include <memory>
@@ -13,7 +13,8 @@ namespace morphopt
     /// Own named interfaces in their original registration order.
     ///
     /// @tparam Component Common base of the interfaces in this collection.
-    template <typename Component> class BaseParams
+    /// @tparam Owner Owning pointer type for the registered components.
+    template <typename Component, typename Owner = std::unique_ptr<Component>> class BaseParams
     {
     public:
         /// Access the collection in task order.
@@ -21,23 +22,29 @@ namespace morphopt
         /// @return Interfaces owned by this collection.
         [[nodiscard]] const auto &interfaces() const { return this->m_interfaces; }
 
+        /// Access the registered owner without transferring it.
+        ///
+        /// @param[in] p_name Registration name.
+        /// @return Owning pointer stored in the collection.
+        [[nodiscard]] const Owner &interface_ptr(const std::string &p_name) const
+        {
+            return this->m_interfaces.at(this->m_indices.at(p_name));
+        }
+
         /// Look up a registered interface.
         ///
         /// @param[in] p_name Registration name.
         /// @return Component owned by this collection.
         [[nodiscard]] const Component &interface(const std::string &p_name) const
         {
-            return *this->m_interfaces.at(this->m_indices.at(p_name));
+            return *this->interface_ptr(p_name);
         }
 
         /// Bind a mutable runtime target by registration name.
         ///
         /// @param[in] p_name Registered component name.
         /// @return Component owned by this collection.
-        [[nodiscard]] Component &interface(const std::string &p_name)
-        {
-            return *this->m_interfaces.at(this->m_indices.at(p_name));
-        }
+        [[nodiscard]] Component &interface(const std::string &p_name) { return *this->interface_ptr(p_name); }
 
         /// Check both the registration name and the requested component type.
         ///
@@ -53,10 +60,11 @@ namespace morphopt
     protected:
         /// Register one uniquely named component.
         ///
-        /// @param[in] p_interface Component transferred to this collection.
+        /// @param[in] p_interface Owning pointer to store in this collection.
         /// @return Registered name.
-        const std::string &add_interface(std::unique_ptr<Component> p_interface)
+        const std::string &add_interface(Owner p_interface)
         {
+            detail::require(p_interface && !p_interface->m_name.empty(), "Missing component or name");
             const auto &name = p_interface->m_name;
             detail::require(this->m_indices.emplace(name, this->m_interfaces.size()).second,
                             "Duplicate interface: " + name);
@@ -65,7 +73,7 @@ namespace morphopt
         }
 
     private:
-        std::vector<std::unique_ptr<Component>> m_interfaces; ///< Insertion order used by the model.
-        std::map<std::string, std::size_t> m_indices;         ///< Name to position in m_interfaces.
+        std::vector<Owner> m_interfaces;              ///< Insertion order used by the model.
+        std::map<std::string, std::size_t> m_indices; ///< Name to position in m_interfaces.
     };
 }

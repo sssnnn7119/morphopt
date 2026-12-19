@@ -32,14 +32,15 @@ namespace morphopt
 
     }
 
-    AdaptiveShapeUpdate::AdaptiveShapeUpdate(const Json &p_settings)
-        : m_max_solves(detail::count(p_settings, "max_solves")),
-          m_initial_tolerance(p_settings.at("initial_tolerance").get<double>()),
-          m_final_tolerance(p_settings.at("final_tolerance").get<double>()),
-          m_tightening_increment(detail::positive(p_settings, "tightening_increment")),
-          m_violation_tolerance(detail::positive(p_settings, "violation_tolerance")),
-          m_weight_change_limit(detail::positive(p_settings, "weight_change_limit"))
+    AdaptiveShapeUpdate::AdaptiveShapeUpdate(int p_max_solves, double p_initial_tolerance, double p_final_tolerance,
+                                             double p_tightening_increment, double p_violation_tolerance,
+                                             double p_weight_change_limit)
+        : m_max_solves(p_max_solves), m_initial_tolerance(p_initial_tolerance), m_final_tolerance(p_final_tolerance),
+          m_tightening_increment(p_tightening_increment), m_violation_tolerance(p_violation_tolerance),
+          m_weight_change_limit(p_weight_change_limit)
     {
+        detail::require(p_max_solves > 0 && p_tightening_increment > 0 && p_violation_tolerance > 0,
+                        "Invalid adaptive update limits");
         detail::require(this->m_final_tolerance >= 0 && this->m_final_tolerance <= this->m_initial_tolerance &&
                             this->m_initial_tolerance < 1. / 3.,
                         "Invalid adaptive tolerance range");
@@ -71,7 +72,7 @@ namespace morphopt
         this->m_peaks.clear();
         double scale = 0;
         std::vector<double> limits;
-        bool rebuilt = std::ranges::any_of(problem.m_part.m_meshes, &ControlMesh::m_rebuilt);
+        const bool rebuilt = std::ranges::any_of(problem.part()->m_meshes, &ControlMesh::m_rebuilt);
         for (std::size_t i = 0; i < problem.m_constraints_funcs.size(); ++i)
         {
             auto &term = problem.m_constraints_funcs[i]->m_barrier;
@@ -202,9 +203,11 @@ namespace morphopt
         this->m_penalties.clear();
         for (const auto &[name, record] : data.at("penalties").items())
         {
-            this->m_penalties.emplace(name, Penalty{detail::positive(record, "initial_weight"),
-                                                    detail::positive(record, "reference_design_gradient_norm"),
-                                                    record.at("violation").get<double>()});
+            const double weight = record.at("initial_weight");
+            const double norm = record.at("reference_design_gradient_norm");
+            detail::require(weight > 0 && norm > 0 && std::isfinite(weight) && std::isfinite(norm),
+                            "Invalid saved penalty: " + name);
+            m_penalties.emplace(name, Penalty{weight, norm, record.at("violation").get<double>()});
         }
     }
 

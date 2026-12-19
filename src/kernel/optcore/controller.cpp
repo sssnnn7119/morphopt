@@ -5,47 +5,31 @@
 #include "postprocess/snapshots.h"
 
 #include <chrono>
-#include <set>
-
-namespace
-{
-    /// Index the unique top-level task components.
-    ///
-    /// @param[in] p_root Problem node.
-    /// @return Component nodes keyed by kind.
-    morphopt::Json index_nodes(const morphopt::Json &p_root)
-    {
-        using namespace morphopt::detail;
-        require(text(p_root, "kind") == "problem", "Expected problem root");
-        const std::set<std::string> kinds{"geometry", "loads", "steps", "materials", "solver", "updater", "objective"};
-        auto nodes = morphopt::Json::object();
-        for (const auto &node : p_root.at("children"))
-        {
-            const auto kind = text(node, "kind");
-            require(kinds.contains(kind) && !nodes.contains(kind), "Unknown or duplicate component: " + kind);
-            nodes[kind] = node;
-        }
-        return nodes;
-    }
-}
 
 namespace morphopt
 {
-
     namespace fs = std::filesystem;
-    Controller::Controller(const Json &p_task) : Controller(p_task, index_nodes(p_task.at("root")))
-    {
-    }
 
-    Controller::Controller(const Json &p_task, const Json &p_nodes)
-        : m_label(detail::text(p_task, "label")), m_result_folder(detail::text(p_task, "result_folder")),
-          m_device(detail::text(p_task, "device")),
-          m_restart_per_iteration(detail::count(p_task, "restart_per_iteration")), m_params(p_nodes),
-          m_solver(p_nodes.at("solver").at("params"), m_params),
-          m_updater(p_nodes.at("updater").at("params"), m_params),
-          m_objfun(p_nodes.at("objective").at("params").at("objective_function"), m_params)
+    Controller::Controller(std::string p_label, std::string p_result_folder, std::string p_device, Params p_params,
+                           Solver p_solver, Updaters p_updater, ObjectiveFunction p_objective)
+        : m_label(std::move(p_label)), m_result_folder(std::move(p_result_folder)), m_device(std::move(p_device)),
+          m_params(std::move(p_params)), m_solver(std::move(p_solver)), m_updater(std::move(p_updater)),
+          m_objfun(std::move(p_objective))
     {
-        detail::require(!p_task.contains("updater_device"), "Set device in the updater node");
+        detail::require(!m_label.empty() && !m_result_folder.empty() && !m_device.empty(),
+                        "Invalid execution settings");
+        detail::require(!m_params.m_geometry.interfaces().empty(), "Missing geometry parts");
+        m_params.m_feamodel.validate(m_params.m_geometry);
+        m_params.m_materials.validate(m_params.m_geometry);
+        m_solver.configure(m_params.m_feamodel);
+        detail::require(!m_updater.m_geometry.empty(), "Missing geometry updater");
+        for (const auto &[name, updater] : m_updater.m_geometry)
+        {
+            detail::require(m_params.m_geometry.has_interface(name) &&
+                                m_params.m_geometry.interface_ptr(name) == updater->target(),
+                            "Unknown updater part: " + name);
+        }
+        m_objfun.validate(m_params.m_feamodel);
     }
 
     void Controller::opt_loop(const fs::path &p_root, int p_count)
@@ -56,7 +40,7 @@ namespace morphopt
         {
             this->m_updater.load(log, this->m_history.m_iteration);
         }
-        for (int n = 0; n < p_count; ++n)
+        for (int n = 0; p_count == 0 || n < p_count; ++n)
         {
             m_objfun.m_fe.reset();
             auto record = step(p_root);
@@ -82,10 +66,10 @@ namespace morphopt
         info(std::format("Performing sensitivity analysis for iteration {}...", index));
         const auto folder = p_root / "log/femodel&results";
         m_objfun.save(folder, index + 1, m_params.m_feamodel.m_steps);
-        m_objfun.sensitivity_analysis(m_params, folder, index + 1);
+        const auto gradients = m_objfun.sensitivity_analysis(m_params, folder, index + 1);
         auto t3 = Clock::now();
         info(std::format("Updating surfaces for iteration {}...", index));
-        this->m_updater.update();
+        this->m_updater.update(gradients);
         this->m_updater.update_variables();
         auto t4 = Clock::now();
         using Seconds = std::chrono::duration<double>;
