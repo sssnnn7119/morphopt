@@ -25,3 +25,4 @@ __pycache__/
 # Local runs
 /ui_runs/
 .results/
+/outputs/

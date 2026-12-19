@@ -1,153 +1,120 @@
-# MorphOpt 全量 C++ 迁移计划
+# MorphOpt 内核与弯曲驱动器
 
-**状态为设计提案，基线为 MorphOpt 的 `c987070`。** 目标是交付一个可独立运行的 C++ 优化系统。C++ 应用和 Python 二次开发共用一份动态库、同一套数值实现和存档。内置任务从建模、求解、更新、重启到结果浏览均可脱离 Python 运行。只有用户选择 Python 脚本或自定义 Python 组件时才需要解释器。
+[项目首页](../README.md) · [编码规范](coding-rules.md)
 
-**第一项开发任务是打通最小的可微优化算例。** 用一份固定的四面体网格、一个设计变量和一个参考点转角目标，同时从 C 和 Python 驱动同一轮求解与更新。先验证跨库梯度、所有权和部署，再从基础组件开始实现各个模块。桌面端采用 Qt 6 与 VTK C++。
+## 当前框架
 
-## 旧工程的使用边界
+[03_bending_actuator.morph](../example/03_bending_actuator.morph) 是唯一的示例任务。它沿用原 UI 的 JSON 节点组织和双工况参数。用户用 `.morph` 描述任务，在 `variables` 内提供自定义 Python 取值函数。业务职责沿用原 Python 工程的模块划分，基线为 Git 提交 `c987070`。
 
-从空工作树开始，原 Python 工程仅用作行为参考、数值基准和算例来源。新工程不导入旧包，不保留旧类的兼容分支。文中提到的旧源码、测试和算例路径均相对于基线提交。可以在仓库外解包基线，使用独立环境运行对照实验。
+| 组件 | 当前职责 |
+|---|---|
+| `src/cli/main.cpp`、`opt_runner` | 读取任务，启动检查、优化和恢复 |
+| `optcore/controller` | `Controller` 持有各组件，通过 `opt_loop`、`step`、`save` 管理外层迭代和存档 |
+| `optcore/modelparams/params` | `Params` 组合几何、有限元和材料三个集合，负责 `reinitialize`、`create_feamodel` 和 `save` |
+| `optcore/modelparams/baseparam` | `BaseParams` 负责注册、按名称查询和按声明顺序遍历组件 |
+| `optcore/modelparams/geometry`、`parts/base_part` | `GeometryParams::generate` 创建装配，`Part::add_to_assembly` 登记部件及其实例 |
+| `optcore/modelparams/feaparams`、`fea/` | `FEAParams::create_fea` 调用各组件的 `modify_fea` 完成注册。`work_condition` 通过 `load_parameters` 组装指定工况 |
+| `optcore/modelparams/materialsparams`、`materials/` | `MaterialsParams` 核对材料分配，调用 `HomogeneousMaterial::set_materials` 设置本构和密度 |
+| `shapeopt/boundary_part`、`surfaces/` | `BoundaryPart` 负责控制网重初始化、恢复、保存和体网格生成。`CPGEOSurface` 持有圆柱参数和本面的镜像约束 |
+| `optcore/solver` | `Solver` 核对设备和工况分组，调用 TorchFEA 求解并检查收敛 |
+| `optcore/objfunc` | `ObjectiveFunction` 收集工况和载荷依赖，解析目标表达式，执行灵敏度分析并保存有限元结果 |
+| `optcore/updaters`、`strategies` | `Updaters` 先用 `update` 求出全部增量，再用 `update_variables` 统一写回。`BaseUpdater::solve_subproblem` 通过嵌套的 `Optimizer::LBFGS` 求解固定权重的子问题 |
+| `shapeopt/update_boundary_part` | `UpdaterBoundaryPart` 准备采样数据，投影试探增量，在 `closure` 中汇总各项，并将最终控制点写回部件 |
+| `shapeopt/strategies` | `AdaptiveShapeUpdate` 校准权重、安排子求解与重试，保存和恢复策略状态 |
+| `shapeopt/objectivefuncs/` | `ShapeDerivative`、`Fairness`、`Distance`、`Cylinder` 分别实现自己的求值逻辑。镜像定义在 `surfaces/cpgeo_constraints` |
+| `optcore/history`、`postprocess/snapshots` | `History` 读取已提交步号并写入历史记录。后处理模块导出设计快照 |
+| `optcore/PythonVariables` | 检查内嵌脚本，在求值时调用自定义函数，由 C++ 组合可微张量 |
 
-```bash
-baseline=$(mktemp -d)
-git archive c987070 | tar -x -C "$baseline"
-printf 'Python baseline: %s\n' "$baseline"
-```
+C++ 负责流程、控制点映射、优化与存档。CPGEO、TorchFEA 及其 CAD 模块通过内嵌解释器调用本机绑定。体网格、静力求解和伴随计算由这些库的原生模块完成。形状子问题用 ATen 和自动微分，工况并行由 TorchFEA 调度。命令行检查无需 GPU。
 
-先从 `examples/` 和 `tests/` 提取最小可复现输入和预期输出。每个样本记录来源、单位、输入顺序、随机种子和容差。新测试独立加载这些数据，发布包无需访问 Git 或旧工程。
+当前求解范围为单个 BoundaryPart、一个外壳与内腔、线性四面体、均质 NeoHookeanLnJ 材料和示例中的有限元组件。密度写入 C3D4 单元定义，静力压力模型不含惯性或重力项。
 
-## 现状与可行性
+### 与 Python 版的对应关系
 
-按基线中 `src/morphopt` 下 Git 跟踪的 Python 文件统计，含注释和空行。UI 占约 66%，应独立安排工作量。行数不能推断加速比。
+头文件和实现分别在 `src/include/` 与 `src/kernel/` 下沿用原 Python 模块路径。纯参数类型和简单内联实现只保留头文件。
 
-| 当前范围 | Python 行数 | 目标职责 |
-|---|---:|---|
-| `optcore/` | 6,954 | 控制器、设计变量布局、模型装配、求解适配、优化器与历史 |
-| `shapeopt/` | 9,008 | 曲面、采样映射、约束、子问题与几何更新 |
-| `simp/` 和 `codesign/` | 2,583 | 密度场、体积分数、偏置层及协同更新 |
-| `postprocess/` | 2,590 | 无界面归档读取、场量、不可变快照和导出 |
-| 包根与 `utils/` | 2,039 | 配置、进程监督、日志、积分和梯度校验 |
-| `ui/` | 44,192 | 问题定义、编辑、脚本生成、预览、运行监控与结果查看 |
+- `opt_runner` 在工作进程的内嵌解释器作用域内构造并释放运行中的 `Controller`，确保各组件持有的 Python 对象先于解释器销毁。外层进程负责重启和恢复。
+- `BaseUpdater::Optimizer` 的实现和 `QuadraticHistory` 都放在 `optcore/updaters.cpp`。曲率对只在一次子求解内有效，张量与控制点保留在同一设备，避免每次向量运算在 CPU 和 GPU 间传输。
+- Python 的 `BasePart` 在 C++ 中命名为 [`Part`](../src/include/optcore/modelparams/parts/base_part.h)。每个 `Part::Instance` 保存名称、三维平移和以弧度表示的旋转向量。部件未声明实例时自动创建同名零位姿实例。实例名在整个装配中唯一。载荷引用实例名，材料和形状更新器引用部件名。
+- [`FEAParams`](../src/include/optcore/modelparams/feaparams.h) 沿用 `fea_steps_params[工况名][组件名][参数下标]` 的结构。每个工况先复制组件默认值，再覆盖任务中给出的分量。压力默认值为零。耦合引用在所有组件登记后检查，允许参考点定义在耦合之后。
+- `Params::create_feamodel` 依次调用 `geometry.generate`、`feamodel.create_fea`、`materials.set_materials` 和 TorchFEA 的 `initialize`。加载任务时，更新器节点中的 `symmetry_constraints` 按曲面索引分配给对应的 `CPGEOSurface`，之后重建控制网只需读取曲面自身的定义。
 
-本机已用 C99 编译相邻 TorchFEA 的 `tests/c/test_capi.c`，直接链接其 Python 包中的 `libtorchfea.so`。CPU 测试覆盖模型与结果读写、多工况灵敏度和载荷 Jacobian 灵敏度。`tests/python/test_capi_graph.py` 的 CPU 往返梯度检查也已通过。这些结果验证了 TorchFEA 接口，MorphOpt 自身的动态库、跨两库求导、CUDA 和跨平台打包仍待实现与验收。
+## 弯曲驱动器
 
-| 依赖 | 复用方式 | 开工前要验证的边界 |
+| 项目 | 参数与行为 |
+|---|---|
+| 部件 | `BoundaryPart` 名称 `actuator`，实例 `actuator-1`，无平移或旋转。外表面 `surface_0_All`，`fea_seed_size=1.0`，`mesh_order=1` |
+| 外圆柱 | CPGEO 曲面 0，半径 8，长度 80，起点 (0, 0, 0)，固定端盖 |
+| 内圆柱 | CPGEO 曲面 1，半径 4，长度 74，起点 (0, 0, 3)，端盖不固定 |
+| 共同设置 | 两面均可更新，`seed_size=1.0`，`perturbation_L=10.0`。每面均关于 xz 平面（y = 0）和 xy 平面（z = 40）镜像 |
+| 材料 | `material_1` 为 `HomogeneousMaterial`，采用 `NeoHookeanLnJParams(mu=0.482, kappa=4.8)`，密度 `1.08e-9` |
+| 约束与接触 | `surface_0_Bottom` 固定自由度 0、1、2，`surface_0_Head` 耦合到 (0, 0, 80) 的 `RP_1`。内外表面各自启用 `SelfContact` |
+| 载荷 | `pressure_1` 作用于 `surface_1_All`。`load_case_1` 为 +0.06，`load_case_2` 为 −0.06 |
+| 执行 | 顶层 `device` 指定主设备 `cuda:0`，`restart_per_iteration=20`。更新器节点的 `params.device` 为 `cuda:0`。求解器节点的 `params.process_devices` 为 `["cuda:0", "cuda:1"]`，分别用于两个 TorchFEA 工作线程 |
+| 几何更新 | `UpdaterBoundaryPart` 绑定 `actuator`，采用一阶 `ShapeDerivative` 和 `AdaptiveShapeUpdate`。每次子求解最多 50 步，`max_step_length=0.5`，每轮最多 3 次子求解 |
+| 自适应参数 | `initial_tolerance=0.05`，`final_tolerance=0.0`，`tightening_increment=0.0002`，`violation_tolerance=0.1`，`weight_change_limit=10.0` |
+| 几何罚项 | `Fairness(max_curvature=1.0)`、`Distance(min_distance=[[2.5, 2.5], [2.5, 2.5]])`、`Cylinder(radius=10.0, height=80.0, bottom=0.0)` |
+
+工况组 `task_step_list` 仅列出第一个工况。初始化后独立求解组为 `[["load_case_1"], ["load_case_2"]]`。目标最小化负压转角与正压转角之差，单位为弧度。
+
+### 目标变量
+
+在 `kind = objective` 节点的 `params.objective_function` 中设置 `variables` 和 `expression`。现阶段支持标量变量名以及二元 `+`、`-`，所有声明的变量都要参与表达式。
+
+| 变量 | 字段 | 本例取值 |
 |---|---|---|
-| TorchFEA | 使用 `torchfea.h` 和 `TorchFEA::capi`，通过 RAII 管理句柄 | 工况链、热启动、装配参数写回、伴随回调、Jacobian 和拓扑材料。线程与设备调度继续由 TorchFEA 负责 |
-| LibTorch | C++20、ATen、Autograd，沿用项目锁定的 PyTorch 2.9.1 与 float64 | 库和 Python 必须实际加载同一套 LibTorch，核对编译器 ABI、CPU/CUDA 构建与运行库 |
-| CPGEO / BSPMap | 使用 `cpgeo.h` 和 `bspmap.h` 导出的原生函数 | 核对基函数、导数、偏移和索引类型、重建与错误语义。BSPMap 头含 C++ 声明，仅由内部 C++ 适配器包含 |
-| torchfea_cad | 继续由该项目管理 CAD 历史、拓扑与网格 | 目前依赖 Python、Gmsh 和 OCP。先定义网格与面集交换结构，再由该项目提供 Gmsh/OCCT 原生接口。此项阻塞独立 CAD 任务 |
-| SciPy、NumPy、PyVista 等 | 逐项替换最近邻、三角剖分、插值、数组存档及可视化调用 | 固定退化输入、距离并列和面方向测试。用 VTK C++ 实现显示与几何导出，渲染依赖留在应用侧 |
+| `python` | `steps`、`loads`、`function`、`source` | `positive_ry` 用内嵌函数读取正压工况下 `RP_1` 的 `ry` |
+| `displacement` | `step`、`reference_point`、`component` | `negative_ry` 读取负压工况下同一参考点的 `ry` |
 
-## 仓库和构建目标
+`expression` 为 `-positive_ry + negative_ry`，按表达式顺序把带符号的两项记为 `objective_0` 和 `objective_1`。示例用两种取值方式展示组合。两个工况也都可以使用内置位移变量。分量顺序为 `ux, uy, uz, rx, ry, rz`。
 
-沿用 TorchFEA 的内核静态库、C99 动态库和 ctypes 封装布局。以下是目标目录。按每阶段实际需要创建文件，首期只建立内核、公开接口、Python 封装及相应测试。
+- `source` 直接保存在文件中。`check` 只解析语法、检查顶层函数名和编译源码。执行时为每个变量建立独立作用域，函数对象在工作进程内复用。
+- `steps` 列出回调所需的工况。回调接收一个按工况名索引的 TorchFEA 状态字典。每次取值前调用 `state.apply()`，只在当次回调内使用状态。
+- `loads` 声明需要读取的载荷雅可比列，每项必须为 `[载荷名, 参数下标]`。当前仅接受标量压力的第 0 列。本例读取平衡位移，填 `[]`。有载荷依赖时使用 TorchFEA 的雅可比灵敏度接口。
+- 每次求值返回有限、保留计算图的零维张量。每个变量每次求值计算一次。用户回调不要调用 `.item()` 或 `.detach()` 断开梯度。
 
-```text
-CMakeLists.txt   cmake/               依赖发现、导出规则、运行库定位
-include/morphopt.h                    唯一公共 C 头文件
-src/include/                          私有 C++ 接口、所有权与数据结构
-src/kernel/                           runtime、model、solver、optimization、archive
-src/adapters/                         torchfea、cpgeo、bspmap、cad
-src/api/                              句柄、错误转换、张量桥和回调
-modules/                              shapeopt、simp、codesign、postprocess
-applications/                         cli、worker、desktop
-python/morphopt/                      _ffi、自动生成的签名、类型化 API、脚本入口
-tests/                                c、cpp、python、integration、benchmarks
-examples/   scripts/   docs/          共用算例、开发工具和双语文档
-```
+### 可更新曲面
 
-- `morphopt_kernel` 为内部静态库，使用位置无关代码。模块依赖内核协议，最终在组装层注册。内核不包含 Python、Qt 或 PyVista 头文件。
-- `morphopt_capi` 只导出 `morphopt_*`，安装 `morphopt.h` 与 `MorphOpt::capi`。产物为 `libmorphopt.so`、`libmorphopt.dylib` 或 `morphopt.dll`。同一进程只装载一份内核。
-- CLI、工作进程和桌面端通过公共接口访问任务与归档。C++ 客户端可用薄 RAII 封装。桌面和 Python 分别设构建开关，关闭两者仍可运行内置算例。
-- `morphopt_python` 打包动态库、Python 包、生成的 ctypes 签名、类型声明和 `py.typed`。所有指针操作集中在 `_ffi.py`。签名由公共头生成，CI 检查一致性。
+形状更新范围限于 CPGEO 和 BSP。当前只读取 CPGEO 圆柱。BRep 和 NURBS 面以后只作静态几何。固定曲面不参与设计变量收集、梯度分块和控制点写回。暂未支持的曲面会在读取时报错。
 
-## 公共接口与 Python 二次开发
+## 一轮优化
 
-建议以任务和会话为中心组织接口。下列名称用于说明设计，尚未发布。只维护一套执行逻辑。新脚本、UI 生成器和示例直接面向新接口。
+1. 工作进程内沿用上一轮的 CPGEO 控制网和自适应权重。恢复任务时从已提交的存档读取。新建时重建一次。后续对控制网三角形的球面中心查询基函数，按控制点累加受影响的物理面积。只有最大影响面积严格超过最小值 5 倍时才重建。
+2. 用 PyVista 输出外壳和内腔的二进制 STL，由 `torchfea_cad.CADHistory` 管理 Gmsh 会话，生成 C3D4 网格。每次建模将 `fea_seed_size` 乘以从 [0.9, 1.1] 均匀抽样的系数。按体网格节点顺序匹配 STL 采样点，每批最多 4096 个节点，最多做 5 次牛顿投影。用匹配后的 UV 重算边界坐标，再由端盖圆盘和球面上最近的固定控制点确定端部节点集。
+3. 用 TorchFEA 执行正压和负压工况，要求两者都收敛。伴随回调读取可微转角，返回关于节点坐标的物理梯度。C++ 按稀疏基函数的转置将其累加到控制点。
+4. 在控制网细分后的三角形上准备面积权重。曲率和拉伸使用三点积分，按基函数非零项数划分至多三组，缓存一、二阶导数。每次试算从实时控制点读取坐标。镜像映射、固定端盖和反正切步长限制共同作用于增量。
+5. 自适应策略用正反两个半步探测新激活罚项的梯度尺度。每次子求解重置 L-BFGS 历史，继承上一次的终点。无曲率对且方向非零时，以方向最大绝对分量的倒数为初始步长。有曲率对时从 1 开始，保留最近 20 对。严格 Armijo 检查未通过就将试探步长乘 0.2，最大增量低于 `1e-14` 时拒绝该步。连续 11 步最大增量低于 `1e-10` 时结束当前子求解。对超过局部阈值的样本追加有上限的罚项。几何约束为软约束，检查 `peak_z` 判断当前违反程度。
+6. 保存求解结果、设计快照、更新后的曲面和策略状态。先写完整的新 CSV，再原子替换旧文件。历史最后一行确定可恢复的步号。
 
-| 对象 | 主要操作 | 生命周期 |
-|---|---|---|
-| `Problem` | 注册部件、材料、工况、目标、更新器和资产，校验引用 | 可编辑。创建会话时冻结定义快照 |
-| `Session` | 初始化、执行一步、分段运行、请求停止、保存和恢复 | 独占运行状态、设备、缓存与优化历史。同一会话串行操作 |
-| `ObjectiveState` | 按名称读取 `motion`、`jacobian` 及设计量 | 仅在同步回调中借用。离开回调后视图失效 |
-| `StepResult` / `Archive` | 查询目标分项、指标、梯度、几何、历史与有限元结果 | 只读。跨迭代保留的数据必须拥有独立存储或明确的共享所有权 |
+## 结果目录
 
-**Python 目标示意**，沿用弯曲驱动器 `examples/bending_actuator/bending_actuator.py` 的工况、参考点和目标转角。假设调用方已经配置好 `problem` 的几何、载荷、材料和更新器。
+默认结果根目录为 `outputs/03_bending_actuator/03_bending_actuator_TYYYYMMDD_HHMMSS/`。下表中的 N 从 1 开始，视图步号补齐六位。几何另存第 0 步初始控制网。
 
-```python
-import morphopt
+| 路径 | 内容 |
+|---|---|
+| `cache/actuator/__surface-{0,1}.stl`、`fea/` | 当前网格输入与求解工作目录 |
+| `scripts/MAIN_SCRIPT_FOR_RESTART.morph` | 含启动时设备覆盖的有效任务 |
+| `scripts/MAIN_SCRIPT_FOR_RESTART.py`、`scripts/morphopt/morphopt`、`scripts/morphopt/libmorphopt.so` | 恢复入口、启动程序和本次构建的内核动态库 |
+| `Open MorphOpt.cmd`、`Open MorphOpt.desktop` | 原结果查看器启动入口，需要已安装的 morphopt-ui |
+| `log/femodel&results/femodel_N.tfea` | 第 N 次求解的模型 |
+| `log/femodel&results/result_load_case_{1,2}_iter_N.tres`、`load_cases.json` | 两个独立静力结果和工况顺序 |
+| `log/views/iteration_00000N.vtm`、同名目录 | 更新前曲面、控制网、位移场 VTP 和实例工况索引 |
+| `log/geometry/actuator/Surface-{0,1}_iter-N.npz` | 第 N 次更新后的控制点、三角形、参考节点、固定点和对称映射 |
+| `log/geometryupdater/actuator/step_length_N.npz` | 每个控制点的步长上限，由任务中的固定上限生成 |
+| `log/geometryupdater/actuator/update_strategy/adaptive_weights_N.json` | 松弛度、梯度尺度和罚项校准系数 |
+| `log/params/N.jpg`、`log/materials/` | 更新后的预览图和材料目录 |
+| `log/torchfea.log`、`log/morphopt.log`、`log/history_record.csv` | 求解日志、优化日志和已提交历史 |
 
+历史列为 `iteration,objective,metrics,time,num_elements,num_nodes,optimizers`，嵌套值按 JSON 保存。第 N 步目标对应第 N 步 VTM 中的设计。第 N 步 NPZ 是下一次求解的起点，下一轮可能触发控制网重建。
 
-def bending_loss(state):
-    """计算参考点绕 y 轴的转角误差平方。
+工作进程在第 2 步提交后回收，周期回收条件为 `(iteration + 1) % restart_per_iteration == 0`。本例周期为 20，对应第 19、39、59 步等。首个检查点前报错会退出。后续异常会从已提交步重启，连续失败时逐步延长等待时间。持续性错误可用 Ctrl+C 停止后查看日志。恢复时使用运行环境中安装的 TorchFEA、torchfea_cad 和 CPGEO。结果目录不再复制这些包的源码。旧版查看器中依赖 Python `ThisController` 的动态功能不由 C++ 启动脚本提供。
 
-    Args:
-        state: 本次目标回调借用的可微工况状态。
+## 日志与数值对照
 
-    Returns:
-        torch.Tensor: 保留计算图的标量损失。
-    """
-    ry = state.motion("load_case_1", "RP_1")[4]
-    return (ry - 2.0).square()
+`morphopt.log` 从 `Starting optimization step 0...` 开始，按建模、有限元求解、灵敏度分析、曲面更新、历史摘要的顺序输出。每次子求解每 10 步打印一次未做 asinh 调节的加权分项表，文件里保留 DEBUG 级别的表格和距离候选对数。`torchfea.log` 由 TorchFEA 写入。
 
+对照 Python 时要使用相同的依赖、控制网、网格尺寸随机序列、设备和线程设置。分别比较每轮输入的节点、连接关系、端盖节点集，再比较工况转角和子求解记录。时间戳、实测耗时和回收对象数量随运行环境变化。浮点累加顺序带来的控制点差异可能在下一轮重新划分网格时放大，可用同一份上一轮控制网和策略状态，单独对照下一轮。
 
-problem.set_objective(bending_loss)
-with morphopt.Session(problem, device="cpu") as session:
-    result = session.step()
-```
+## 验证范围
 
-1. **C 边界。** 采用不透明句柄、UTF-8 字符串、定宽整数、长度和输出参数。每个创建函数配销毁函数。借用对象记录所有者，销毁允许空指针。所有异常在导出层转为状态码和线程局部错误详情。普通 C 调用者可用可复制的 CPU 数组。
-2. **可微张量。** 两个库各自拥有自己的句柄类型。经 TorchFEA 的 `Tensor_to_aten` / `Tensor_from_aten` 传递独立的 `at::Tensor` 包装对象，保留存储、设备与计算图。成功后按接口转移所有权，失败由原分配方释放。禁止传裸数据指针代替张量或混用两个库的句柄。Python 端将 TorchFEA 采用的私有 AOTI 操作隔离在张量桥，启动时检查能力，缺失时明确报错。
-3. **扩展层次。** 首先开放物理目标、指标和事件订阅，再开放局部目标、约束、设计映射、自定义部件和更新策略。内置组件走原生实现。自定义组件批量收发张量，避免逐点穿越 Python。回调与上下文由会话持有，回调线程获取 GIL，异常保留原始堆栈并中断当前步。禁止回调重入同一会话。
-4. **脚本与恢复。** 内置任务持久化声明式定义及资产。Python 扩展保存脚本、入口名和必要状态，恢复时重新注册。纯原生入口遇到 Python 扩展应明确提示所需运行方式。查看已保存结果无需执行用户脚本。
-
-以恒力夹爪 `examples/force_gripper/force_gripper.py` 检验扩展能力。分别迁移 `FingerPartBuilder` 的网格生成、`ForceObjective` 的力误差积分和 `ForceMaterial` 的厚度方向平均更新。用 Python 回调验证二次开发接口，再为该算例提供等价的原生组件。两种实现逐项对照力曲线、体积分数和更新后的控制点。任意用户脚本继续由 Python 执行。
-
-## 运行和数值约定
-
-对照旧工程的 `src/morphopt/optcore/{controller,objfunc,updaters}.py`，先固定以下行为。
-
-```text
-Problem → Session → 几何检查和网格 → TorchFEA 装配、工况求解
-                 → 目标及伴随灵敏度 → 按设计变量分块 → 局部优化
-                 → 统一写回 → 提交检查点 → 发布进度
-```
-
-- **状态隔离。** 用显式会话替换 `morphopt.controller`、递归设备迁移和全局默认设备。固定 `geometry → feamodel → materials` 顺序，记录名称、形状、偏移和设备。处理空块、多个更新器与共享对象。TorchFEA 使用 CPU 设计叶张量，切片到优化设备的复制须可微，返回原始物理梯度。
-- **求解。** 保持工况父子链、根工况初值、固定几何热启动和结果注册顺序。用 TorchFEA 的设计写回与目标回调完成伴随分析。含载荷 Jacobian 的任务单独验证。FEA 线程池只由 TorchFEA 创建。
-- **子优化。** 区分跨外迭代的 SR1 物理代理和每次试算重置的 L-BFGS 历史。保留无历史时按方向最大分量确定初始步长、回退线搜索、步长限制和连续小步停止条件。固定、灵敏度、自适应策略分别验证权重、约束分项与最终接受步。迁移期间不同时调整收敛算法。
-- **曲面。** `GroupedBasis` 缓存固定索引、权重与逆排列，每次读取实时控制点。位置和五个导数共用分组，核对翻面、空行、非顺序索引及梯度累加。先做 ATen 基线，标量用反向求导，多输出用分块 VJP。验证 JVP 与二阶导数。C++ 迁移不会自动获得 `torch.compile` 的融合效果，根据实测决定是否增加专用 CPU/CUDA 算子。
-- **重建。** CPGEO 新建时首次重建，恢复和连续计算都按最大影响面积是否超过阈值乘最小影响面积判断。重建后刷新采样、映射和受影响的历史，进程重启本身不触发重建。
-- **存档。** 本轮有限元结果和快照对应更新前的设计，恢复参数对应更新后的设计。保留 `.tfea`、`.tres`，另存设计、代理历史、策略状态、指标和资产。先写临时文件并校验，再原子发布完成记录。只从已提交轮次恢复，支持指定轮次。重启后缓存由设计重建。
-- **故障。** 将 `opt_runner.py` 的监督逻辑放入独立父进程。首个检查点前失败直接报告，之后失败或 CUDA OOM 时回收工作进程并从最近完成步重启。正常暂停、用户停止和异常分开处理。原生任务启动原生 worker，脚本任务启动 Python worker。库内单步调用返回错误，进程监督由宿主选择。
-
-## 实施顺序与验收
-
-| 阶段 | 可交付成果 | 通过条件 |
-|---|---|---|
-| P0 基线 | 固定输入网格、初值、种子、载荷、设备与依赖清单，导出 Python 基准数据 | 能独立复现目标、方向导数、线搜索、权重、更新量及恢复状态。记录已有 CPGEO 重建失败样本 |
-| P1 单步优化 | CMake、C 头文件、动态库、ctypes、TorchFEA 适配、单变量目标与一步更新 | 无 Python 的 C 程序与 Python 回调得到一致的目标和梯度，中心差分通过。回调失败、过期视图和重复创建销毁有测试 |
-| P2 通用内核 | 原生装配、工况链、设计布局、优化器、运行监督和检查点 | 多工况与 Jacobian 梯度通过。连续跑三步与跑一步后恢复两步结果一致。注入首轮失败、后续 OOM 和写盘中断 |
-| P3 形状优化 | BSP、CPGEO、网格曲面、分组映射、几何约束、权重和代理 | 弯曲驱动器及工作空间算例对齐。至少覆盖一次重建和一次不重建。CAD 适配未完成时明确标记使用外部网格的测试 |
-| P4 拓扑与协同 | SIMP 密度场、材料灵敏度、偏置层及多更新器 | SIMP 夹爪、恒力夹爪与新增的最小协同算例通过，分别校验几何和材料方向导数 |
-| P5 原生几何与后处理 | CAD 历史、Gmsh 剖分、面集、BRep/NURBS、归档、场量和导出 | 混合圆柱与 STEP 单面通过。六个算例的原生等价定义均可由独立 CLI 运行、续算和读取，进程不加载 Python |
-| P6 原生桌面 | Qt 6、VTK、问题编辑与撤销、双语资源、资产预览、任务管理、历史与导出 | 打开六份 `.morph`，修改、保存、重开、导出 Python 脚本，核对曲面预设、选面、监控、结果浏览及独立 FEA |
-| P7 发布与收尾 | 原生 SDK、CLI、桌面安装包、平台 wheel、示例、API 参考和迁移指南 | 三平台干净安装通过。清除对基线目录和开发环境的引用，验证 SDK、示例、扩展与测试可独立使用 |
-
-**依赖关系。** P0 → P1 → P2 为主线。P1 同时启动 CAD 原生接口验证与安装包试构建。P2 后形状和材料可分开推进，协同更新需要两者。桌面端先通过 CLI 验证问题定义和归档协议，再依次实现编辑、运行、观察与独立有限元页。旧 UI 仅用于核对交互与截图。
-
-## 测试与发布
-
-- **数值门槛建议。** 固定拓扑和光滑状态下，CPU float64 的代数与映射测试先用 `rtol=1e-9`、`atol=1e-11`。对单位方向做多步长中心差分，按 `abs(ad-fd) / max(1, abs(ad), abs(fd))` 计算误差，初始目标为 `1e-5` 以内。非线性求解另记残差、收敛状态与目标。接触切换和重新剖分单独做分支测试，避免跨不连续点比较导数。
-- **回归入口。** 从旧工程的 `tests/optcore/`、`tests/shapeopt/`、`tests/postprocess/` 和 `tests/ui/` 提取固定样本。CTest 覆盖 C++ 数值与纯 C 接口，pytest 覆盖安装包、回调和生成脚本。增加双会话隔离、错误所有权、内存检查及长时间循环。
-- **性能门槛。** 分别记录冷启动、预加载、求解、伴随、150 步子优化、写盘和峰值显存。对同一输入比较基线的分组编译、C++ ATen 和候选融合实现。预热后至少重复五次，CUDA 计时前后同步。另测更换曲面尺寸。以端到端耗时和内存决定是否优化算子。
-- **发布。** 旧工程的通用 wheel 无法携带目标平台的动态库。新流水线从同一源码包分别构建 Linux x64、Windows x64、macOS ARM64 的平台 wheel。独立 SDK 用 CMake 安装包。单独验证 Python 依赖包能否提供头文件、导入库和运行库，缺少时从配套 SDK 构建。检查相对运行库路径、Windows DLL 查找和重复加载，禁止依赖相邻源码目录。另设真实 CUDA 测试。
-
-## 首个合并请求清单
-
-- [ ] 保存一个不需要 CAD 的固定网格样本及 Python 对照结果。以一个自由节点坐标作为设计量，验证转角对它的导数非零。
-- [ ] 从已安装的 SDK 发现 LibTorch 和 TorchFEA。建立 `morphopt_kernel`、`morphopt_capi` 和 C99 测试，检查导出符号。
-- [ ] 实现最小问题、会话、张量和错误接口。用原生目标跑通求解、伴随和单次更新。
-- [ ] 生成 ctypes 签名，用等价 Python 目标重复该步，加入梯度、异常和生命周期测试。
-- [ ] 从构建目录外运行 C 客户端和已安装的 wheel，记录两条路径的数值与耗时。通过后再迁移通用控制器。
+`check_bending`、`task_components`、`invalid_tasks` 检查任务和组件引用。`objective_gradient` 在小型 CPU 模型上对照伴随梯度和中心差分。`shape_gradient` 校验 CPGEO 映射、转置累加，并用中心差分检查一阶形状目标、曲率、间距和圆柱约束的方向导数。`bending_restart` 用粗网格完成两轮弯曲优化，注入首轮和恢复阶段异常，检查重启行为、阶段顺序、子求解表格和带符号的目标分项，并重新加载模型、结果、控制网和 VTK 位移场核对历史。

@@ -1,0 +1,231 @@
+"""Verify genuine bending solves, checkpoint recovery and the archive reader contract."""
+
+import csv
+import json
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import cpgeo
+import numpy as np
+import pyvista as pv
+import torchfea
+
+
+def verify(root: Path, count: int) -> None:
+    """Reopen every saved model, result and VTK scene independently.
+
+    Args:
+        root (Path): Run directory.
+        count (int): Expected number of completed steps.
+
+    Returns:
+        None. Raises on invalid states or inconsistent history.
+    """
+    log = root / "log"
+    models = log / "femodel&results"
+    assert all((root / name).is_dir() for name in ("cache", "fea", "scripts", "log"))
+    for name in ["morphopt.log", "torchfea.log"]:
+        assert (log / name).stat().st_size > 0
+    scripts = root / "scripts"
+    assert {path.name for path in scripts.iterdir()} == {
+        "MAIN_SCRIPT_FOR_RESTART.morph",
+        "MAIN_SCRIPT_FOR_RESTART.py",
+        "morphopt",
+    }
+    assert {path.name for path in (scripts / "morphopt").iterdir()} == {
+        "morphopt",
+        "libmorphopt.so",
+    }
+    text = (log / "morphopt.log").read_text()
+    assert (
+        " | DEBUG   | morphopt.shapeopt.objectivefuncs.distancesurface | Distance Objective Function:"
+        in text
+    )
+    assert (
+        " | INFO    | morphopt.shapeopt.strategies | Shape update: tolerance=" in text
+    )
+    assert " | DEBUG   | morphopt.optcore.updaters | " in text
+    assert "ShapeDerivative_0" in text and "| 10/10 " in text
+    logged_changes = []
+    accepted_changes = []
+    for line in text.splitlines():
+        if line.startswith("| 10/10 "):
+            total, *terms = map(float, line.strip("|").split("|")[1:])
+            assert len(terms) == 4 and np.isfinite(terms).all()
+            assert abs(total - sum(terms)) <= 1e-5 * sum(map(abs, terms))
+            logged_changes.append(terms[0])
+        elif "physical_change=" in line:
+            accepted_changes.append(float(line.split("physical_change=")[1].split()[0]))
+    # Each solve ends on a log step. Its cached derivative must agree with the
+    # independent evaluation of the accepted design before the next penalty update.
+    np.testing.assert_allclose(logged_changes, accepted_changes, rtol=1e-5, atol=1e-10)
+    cases = ["load_case_1", "load_case_2"]
+    assert json.loads((models / "load_cases.json").read_text()) == cases
+    with (log / "history_record.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == count
+    assert len(logged_changes) == sum(
+        json.loads(row["optimizers"])["actuator"]["solves"] for row in rows
+    )
+    geometry = log / "geometry/actuator"
+    updater = log / "geometryupdater/actuator"
+    original = cpgeo.CPGEO.load(geometry / "Surface-0_iter-0.npz").snapshot()
+    for i, row in enumerate(rows, 1):
+        assert int(row["iteration"]) == i
+        assert set(json.loads(row["time"])) == {"init", "fea", "sens", "update"}
+        stats = json.loads(row["optimizers"])["actuator"]
+        assert stats["solves"] in (2, 3)
+        assert stats["iterations"] == 10 * stats["solves"]
+        assert list(stats["constraint_weights"]) == [
+            "Fairness_0",
+            "Distance_0",
+            "Cylinder_0",
+        ]
+        phases = [
+            f"Starting optimization step {i - 1}...",
+            f"Creating FEA model for iteration {i - 1}...",
+            f"Performing FEA for iteration {i - 1}...",
+            f"Performing sensitivity analysis for iteration {i - 1}...",
+            f"Updating surfaces for iteration {i - 1}...",
+            f"Iteration: {i}\n",
+            f"Loss: {float(row['objective']):.6f}",
+            "Time Breakdown:",
+            "  Total Time:",
+        ]
+        cursor = 0
+        for phase in phases:
+            cursor = text.index(phase, cursor) + len(phase)
+        text = text[cursor:]
+        model = torchfea.FEAController.load_model(
+            models / f"femodel_{i}.tfea", devices=["cpu"]
+        )
+        assembly = model.initialize()
+        assert len(assembly.get_instance("actuator-1").nodes) == int(row["num_nodes"])
+        path = log / "views" / f"iteration_{i:06d}.vtm"
+        archive = pv.read(path)
+        scene = archive["Part"]["actuator"]["BoundaryPart"]
+        mesh = archive["Displacement"]["actuator-1"]
+        assert json.loads((path.with_suffix("") / "load_cases.json").read_text()) == {
+            case: ["actuator-1"] for case in cases
+        }
+        angles = []
+        for case in cases:
+            result = torchfea.StaticResult.load(models / f"result_{case}_iter_{i}.tres")
+            assert result.converged and result.name == case
+            assembly.apply(None, result.work_condition)
+            begin, _ = assembly.get_rgc_slice("RP_1")
+            angles.append(assembly.gc_to_rgc(result.gc)[begin + 4].item())
+            assert np.isfinite(mesh[f"U_{case}"]).all()
+            assert np.linalg.norm(mesh[f"U_{case}"]) > 0
+        np.testing.assert_allclose(
+            float(row["objective"]), angles[1] - angles[0], atol=1e-10
+        )
+        metrics = json.loads(row["metrics"])
+        assert list(metrics) == ["objective_0", "objective_1"]
+        np.testing.assert_allclose(
+            list(metrics.values()), [-angles[0], angles[1]], atol=1e-10
+        )
+        assert (log / "params" / f"{i}.jpg").read_bytes().startswith(b"\xff\xd8")
+        state = json.loads(
+            (updater / "update_strategy" / f"adaptive_weights_{i}.json").read_text()
+        )
+        assert state["started"] and state["design_gradient_norm"] > 0
+        with np.load(updater / f"step_length_{i}.npz") as limits:
+            for j in range(2):
+                surface = cpgeo.CPGEO.load(
+                    geometry / f"Surface-{j}_iter-{i}.npz"
+                ).snapshot()
+                controls = surface.control_points
+                a, b, k = surface.correspondence.T
+                target = (
+                    np.einsum("nij,nj->ni", surface.transforms[k, :3, :3], controls[a])
+                    + surface.transforms[k, :3, 3]
+                )
+                np.testing.assert_allclose(controls[b], target, atol=1e-9)
+                if j == 0:
+                    np.testing.assert_allclose(
+                        controls[surface.fixed_control_indices],
+                        original.control_points[original.fixed_control_indices],
+                        atol=1e-10,
+                    )
+                assert scene[f"surface_{j}"].n_cells > 0
+                before = scene[f"net_{j}"].points
+                assert len(before) == len(controls)
+                movement = np.linalg.norm(controls - before, axis=1)
+                assert np.all(movement <= limits[f"arr_{j}"] + 1e-9)
+                assert movement.max() > 1e-6
+
+
+def run(binary: str, source: Path, folder: Path) -> None:
+    """Run two small CPU solves with a transient worker failure after step one.
+
+    Args:
+        binary (str): Built executable.
+        source (Path): Full example task.
+        folder (Path): Temporary result parent.
+
+    Returns:
+        None. Verifies the completed artifact tree.
+    """
+    task = json.loads(source.read_text())
+    nodes = {node["kind"]: node for node in task["root"]["children"]}
+    part = nodes["geometry"]["children"][0]
+    part["params"]["fea_seed_size"] = 2
+    for item in part["children"]:
+        if item["kind"] == "surface":
+            item["params"]["seed_size"] = 2
+    nodes["updater"]["params"]["geometry"][0]["max_step_iter"] = 10
+    variable = nodes["objective"]["params"]["objective_function"]["variables"][
+        "positive_ry"
+    ]
+    marker = folder / "fail_once"
+    variable["source"] = (
+        f"from pathlib import Path\nmarker=Path({str(marker)!r})\n"
+        "if marker.exists():\n    marker.unlink()\n    raise RuntimeError('test transient failure')\n"
+        + variable["source"]
+    )
+    path = folder / "cpu.morph"
+    path.write_text(json.dumps(task))
+    command = [
+        binary,
+        "run",
+        str(path),
+        "--iterations",
+        "1",
+        "--device",
+        "cpu",
+        "--output",
+    ]
+    marker.touch()
+    failure = subprocess.run(
+        [*command, str(folder / "initial_failure")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert failure.returncode != 0 and "before the first checkpoint" in failure.stderr
+    assert "Restarting" not in failure.stderr
+    subprocess.run([*command, str(folder)], check=True)
+    root = next(folder.glob("03_bending_actuator_T*"))
+    checkpoint = (root / "log/history_record.csv").read_bytes()
+    marker.touch()
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(root / "scripts/MAIN_SCRIPT_FOR_RESTART.py"),
+            "--iterations",
+            "1",
+        ],
+        check=True,
+    )
+    assert (root / "log/history_record.csv").read_bytes().startswith(checkpoint)
+    assert "test transient failure" in (root / "log/morphopt.log").read_text()
+    verify(root, 2)
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as directory:
+        run(sys.argv[1], Path(sys.argv[2]), Path(directory))
