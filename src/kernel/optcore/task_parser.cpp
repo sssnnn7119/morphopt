@@ -11,6 +11,7 @@ namespace morphopt
     using detail::require;
 
     TaskParser::TaskParser(const std::filesystem::path &p_path)
+        : m_directory(std::filesystem::absolute(p_path).parent_path())
     {
         std::ifstream stream(p_path);
         if (!stream)
@@ -18,49 +19,31 @@ namespace morphopt
             throw std::runtime_error("Cannot open task: " + p_path.string());
         }
         m_document = Json::parse(stream);
-        // Keep relative mesh assets available when opening the archived task from another directory.
-        const auto base = std::filesystem::absolute(p_path).parent_path();
-        for (auto &section : m_document.at("root").at("children"))
-        {
-            if (section.at("kind") != "geometry")
-            {
-                continue;
-            }
-            for (auto &part : section.at("children"))
-            {
-                auto resolve = [&](Json &params, const std::string &key)
-                {
-                    if (params.contains(key) && params.at(key).is_string() &&
-                        !params.at(key).get_ref<const std::string &>().empty())
-                    {
-                        params[key] = (base / params.at(key).get<std::string>()).lexically_normal().string();
-                    }
-                };
-                resolve(part.at("params"), "mesh_file");
-                for (auto &child : part.at("children"))
-                {
-                    resolve(child.at("params"), "path_stl");
-                }
-            }
-        }
     }
 
     Controller TaskParser::parse(std::optional<ObjectiveFunction> p_objective) const
     {
-        const auto &root = m_document.at("root");
+        const bool compiled = p_objective.has_value();
+        auto document = m_document;
+        auto &root = document.at("root");
         require(text(root, "kind") == "problem", "Expected problem root");
         const std::set<std::string> kinds{"geometry", "loads", "steps", "materials", "solver", "updater", "objective"};
         auto nodes = Json::object();
-        for (const auto &node : root.at("children"))
+        History history;
+        for (auto &node : root.at("children"))
         {
             const auto kind = text(node, "kind");
             require(kinds.contains(kind) && !nodes.contains(kind), "Unknown or duplicate component: " + kind);
-            nodes[kind] = node;
+            auto &runtime = nodes[kind];
+            runtime = node;
+            if (kind == "geometry" || (!compiled && kind == "objective"))
+            {
+                prepare_assets(runtime, node, history);
+            }
         }
         auto params = parse_params(nodes);
         Solver solver(nodes.at("solver").at("params").value("task_step_list", std::vector<std::vector<std::string>>{}));
         auto updater = parse_updaters(nodes.at("updater").at("params"), params);
-        const bool compiled = p_objective.has_value();
         if (!compiled)
         {
             const auto &settings = nodes.at("objective").at("params");
@@ -72,7 +55,12 @@ namespace morphopt
                         std::move(solver), std::move(updater), std::move(*p_objective));
         if (!compiled)
         {
-            task.m_history.m_definition = m_document.dump(2) + "\n";
+            if (std::filesystem::path(task.m_result_folder).is_absolute())
+            {
+                document["result_folder"] = "outputs/" + task.m_label;
+            }
+            history.m_definition = document.dump(2) + "\n";
+            task.m_history = std::move(history);
         }
         return task;
     }

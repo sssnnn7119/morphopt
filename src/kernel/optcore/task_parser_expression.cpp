@@ -88,7 +88,6 @@ namespace morphopt
                 PythonVariable callback;
                 callback.m_function = text(variable, "function");
                 callback.m_source = text(variable, "source");
-                require(!variable.contains("file"), "Only inline Python variables are supported");
                 variable.at("steps").get_to(callback.m_steps);
                 std::set<std::string> seen_steps;
                 require(!callback.m_steps.empty(), "Expected distinct steps: " + name);

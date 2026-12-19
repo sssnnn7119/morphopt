@@ -5,43 +5,9 @@
 #include "optcore/modelparams/parts/inp_part.h"
 
 #include <map>
-#include <string_view>
 
 namespace morphopt
 {
-    namespace
-    {
-        /// Decode the base64 STEP payload embedded by the task editor.
-        ///
-        /// @param[in] p_data Padded base64 text.
-        /// @return Original STEP bytes for the native CAD history.
-        std::string decode_step(std::string_view p_data)
-        {
-            constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-            detail::require(!p_data.empty() && p_data.size() % 4 == 0, "Invalid embedded STEP size");
-            p_data.remove_suffix(p_data.ends_with("==") ? 2 : p_data.ends_with("=") ? 1 : 0);
-            std::string result;
-            result.reserve(p_data.size() * 3 / 4);
-            unsigned int bits = 0, pending = 0;
-            for (const char c : p_data)
-            {
-                const auto index = alphabet.find(c);
-                if (index == std::string_view::npos)
-                {
-                    throw std::invalid_argument("Invalid embedded STEP character");
-                }
-                bits = (bits << 6) | static_cast<unsigned int>(index);
-                pending += 6;
-                if (pending >= 8)
-                {
-                    pending -= 8;
-                    result.push_back(static_cast<char>((bits >> pending) & 255));
-                }
-            }
-            return result;
-        }
-    }
-
     std::shared_ptr<Part> TaskParser::parse_fixed_part(const Json &p_part, std::vector<Part::Instance> p_instances)
     {
         const auto name = text(p_part, "name");
@@ -89,7 +55,7 @@ namespace morphopt
             op.m_type = text(params, "operation_type");
             if (op.m_type == "StepImport")
             {
-                op.m_step = decode_step(params.at("data").get_ref<const std::string &>());
+                op.m_step = read_step(params);
             }
             else if (op.m_type == "Fuse" || op.m_type == "Cut" || op.m_type == "Intersect" || op.m_type == "Fragment")
             {

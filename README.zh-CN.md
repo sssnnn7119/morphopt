@@ -125,7 +125,21 @@ export MORPHOPT_PYTHON="$(command -v python3)"
 ./build/morphopt run example/03_bending_actuator_python.morph --device cpu --iterations 1
 ```
 
-函数源码保存在变量的 `source` 字段中。如果响应还直接依赖设计参数，可以使用 `fn(states, design)`。回调应返回保留计算图的标量张量。优化过程中，各次迭代复用同一个独立 Python 进程。
+修改 [positive_ry.py](example/positive_ry.py) 即可自定义正压工况的响应。[示例任务](example/03_bending_actuator_python.morph)在 `params.objective_function.variables` 中按以下方式定义 `positive_ry`，再用 `-positive_ry + negative_ry` 将它与内置转角变量组合。
+
+```json
+{
+  "type": "python",
+  "file": "positive_ry.py",
+  "function": "positive_ry",
+  "steps": ["load_case_1"],
+  "loads": []
+}
+```
+
+每个 Python 变量必须在 `file` 和内嵌源码 `source` 中二选一。MorphOpt 相对于 `.morph` 所在目录解析路径，按 UTF-8 读取脚本。`function` 指定顶层函数名，可使用 `fn(states)` 或 `fn(states, design)`。回调应返回保留计算图的标量张量。各次迭代复用同一个独立 Python 进程。
+
+MorphOpt 将脚本复制到结果目录的 `scripts/morphopt_assets/`。如果使用内嵌的 `source`，MorphOpt 会将源码写成该目录下的 `.py` 文件。两种写法在归档任务中都使用 `file` 引用脚本。脚本导入的其他模块不会自动归档，仍需在 Python 环境中提供。
 
 `check` 校验语法和函数名，跳过回调执行。**请只运行或续算可信任务。** Python 代码拥有当前用户的权限。
 
@@ -146,7 +160,11 @@ run_dir=outputs/03_bending_actuator/03_bending_actuator_TYYYYMMDD_HHMMSS
 ./build/morphopt resume "$run_dir" --device cpu --start-step 2 --iterations 1 --keep-original
 ```
 
-纯 C++ 任务使用相同的任务定义，通过 `./build/bending_cpp resume "$run_dir" --device cpu --iterations 1` 续算。两种任务都会将本次可执行文件归档到 `scripts/morphopt/morphopt`。续算时仍需保留运行所需的动态库和外部网格文件。
+**结果目录可以整体移动。** 对于 `.morph` 任务，`scripts/MAIN_SCRIPT_FOR_RESTART.morph` 通过相对路径引用 `scripts/morphopt_assets/` 下的 Python 脚本、INP 网格（`mesh_file`）、STL 曲面（`path_stl`）和 STEP 模型。CAD 操作 `StepImport` 支持内嵌 `data` 或指定 `file`，归档后统一使用 `file`。MorphOpt 自动区分同名文件，保留原始任务和输入文件不变。`resume` 和 `resume --keep-original` 都使用归档副本。
+
+如果原任务的 `result_folder` 是绝对路径，归档副本会将其改为 `outputs/<任务名>`。首次运行仍使用你指定的结果目录。
+
+纯 C++ 任务使用相同的任务定义，通过 `./build/bending_cpp resume "$run_dir" --device cpu --iterations 1` 续算。两种任务都会将本次可执行文件归档到 `scripts/morphopt/morphopt`。续算时仍需保留运行所需的动态库。
 
 ## 从源码构建
 

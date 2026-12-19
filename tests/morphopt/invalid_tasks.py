@@ -34,11 +34,21 @@ def check(task: dict, expected: str = "") -> None:
 
 
 if __name__ == "__main__":
-    task = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+    example = Path(sys.argv[2])
+    task = json.loads(example.read_text(encoding="utf-8"))
     nodes = {node["kind"]: node for node in task["root"]["children"]}
     objective = nodes["objective"]["params"]["objective_function"]
     positive = objective["variables"]["positive_ry"]
-    positive["source"] = 'raise RuntimeError("must not execute")\n' + positive["source"]
+    script = example.parent / positive["file"]
+    check(task, "Missing Python file")
+    positive["file"] = str(script.resolve())
+    check(task)
+    positive["source"] = script.read_text(encoding="utf-8")
+    check(task, "exactly one of file or source")
+    del positive["file"]
+    source = positive.pop("source")
+    check(task, "exactly one of file or source")
+    positive["source"] = 'raise RuntimeError("must not execute")\n' + source
     check(task)
     positive["source"] = "def positive_ry(states)"
     check(task, "SyntaxError")

@@ -125,7 +125,21 @@ export MORPHOPT_PYTHON="$(command -v python3)"
 ./build/morphopt run example/03_bending_actuator_python.morph --device cpu --iterations 1
 ```
 
-The task embeds the function in the variable's `source` field. Use `fn(states, design)` when the response also depends directly on design parameters. Return a scalar tensor with its gradient graph intact. MorphOpt reuses a separate Python process across iterations.
+Edit [positive_ry.py](example/positive_ry.py) to change the positive-pressure response. The [example task](example/03_bending_actuator_python.morph) defines `positive_ry` under `params.objective_function.variables` and combines it with the built-in rotation in `-positive_ry + negative_ry`.
+
+```json
+{
+  "type": "python",
+  "file": "positive_ry.py",
+  "function": "positive_ry",
+  "steps": ["load_case_1"],
+  "loads": []
+}
+```
+
+Each Python variable requires exactly one of `file` or inline `source`. MorphOpt resolves relative paths from the `.morph` directory and reads the script as UTF-8. Set `function` to the name of a top-level function with the signature `fn(states)` or `fn(states, design)`. Return a scalar tensor with its gradient graph intact. MorphOpt reuses a separate Python process across iterations.
+
+MorphOpt copies the script to `scripts/morphopt_assets/` in the result directory. If you use inline `source`, MorphOpt writes it to a `.py` file there. The archived variable uses `file` in both cases. The archive excludes imported modules, so keep them available in the Python environment.
 
 `check` validates the syntax and function name without running the callback. **Only run or resume trusted tasks.** Python code executes with your user permissions.
 
@@ -146,7 +160,11 @@ Valid starting steps range from 1 to the last committed step plus one. To repeat
 ./build/morphopt resume "$run_dir" --device cpu --start-step 2 --iterations 1 --keep-original
 ```
 
-For a compiled task, use `./build/bending_cpp resume "$run_dir" --device cpu --iterations 1` with the same task definition. Both types of run archive their executable at `scripts/morphopt/morphopt`. Keep the required native libraries and any external mesh files available.
+**You can move the entire result directory.** For a `.morph` task, `scripts/MAIN_SCRIPT_FOR_RESTART.morph` uses relative paths into `scripts/morphopt_assets/` for Python scripts, INP meshes (`mesh_file`), STL surfaces (`path_stl`) and STEP models. A CAD `StepImport` can use embedded `data` or a `file` path. The archive uses `file` for both. MorphOpt resolves filename collisions and leaves your original task and files unchanged. Both `resume` and `resume --keep-original` read the archived copies.
+
+When the input specifies an absolute `result_folder`, the archived task uses `outputs/<label>`. The original run still uses your chosen directory.
+
+For a compiled task, use `./build/bending_cpp resume "$run_dir" --device cpu --iterations 1` with the same task definition. Both types of run archive their executable at `scripts/morphopt/morphopt`. Keep the required native libraries available.
 
 ## Build from source
 

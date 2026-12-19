@@ -14,12 +14,13 @@ import pyvista as pv
 import torchfea
 
 
-def verify(root: Path, count: int) -> None:
+def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
     """Reopen every saved model, result and VTK scene independently.
 
     Args:
         root (Path): Run directory.
         count (int): Expected number of completed steps.
+        python_asset (bool): Whether the task uses an archived Python objective.
 
     Returns:
         None. Raises on invalid states or inconsistent history.
@@ -31,10 +32,10 @@ def verify(root: Path, count: int) -> None:
     for name in ["morphopt.log", "torchfea.log"]:
         assert (log / name).stat().st_size > 0
     scripts = root / "scripts"
-    assert {path.name for path in scripts.iterdir()} == {
-        "MAIN_SCRIPT_FOR_RESTART.morph",
-        "morphopt",
-    }
+    expected = {"MAIN_SCRIPT_FOR_RESTART.morph", "morphopt"}
+    if python_asset:
+        expected.add("morphopt_assets")
+    assert {path.name for path in scripts.iterdir()} == expected
     assert {path.name for path in (scripts / "morphopt").iterdir()} == {"morphopt"}
     text = (log / "morphopt.log").read_text()
     assert (
@@ -192,7 +193,6 @@ def run(binary: str, source: Path, folder: Path) -> None:
         "positive_ry"
     ]
     path = folder / "cpu.morph"
-    path.write_text(json.dumps(task))
     native = variable["type"] == "displacement"
     command = [
         binary,
@@ -205,6 +205,7 @@ def run(binary: str, source: Path, folder: Path) -> None:
         "--output",
     ]
     if native:
+        path.write_text(json.dumps(task))
         env = dict(os.environ, PATH="/missing", MORPHOPT_PYTHON="/missing/python")
         subprocess.run([*command, str(folder)], env=env, check=True)
         root = next(folder.glob(task["label"] + "_T*"))
@@ -212,12 +213,16 @@ def run(binary: str, source: Path, folder: Path) -> None:
         return
     marker = folder / "fail_once"
     pids = folder / "python_pids"
-    variable["source"] = (
+    script = folder / "functions" / variable["file"]
+    script.parent.mkdir()
+    code = (
         f"import os\nfrom pathlib import Path\nmarker=Path({str(marker)!r})\n"
         "if marker.exists():\n    marker.unlink()\n    raise RuntimeError('test transient failure')\n"
         f"with Path({str(pids)!r}).open('a') as stream:\n    print(os.getpid(), file=stream)\n"
-        + variable["source"]
+        + (source.parent / variable["file"]).read_text(encoding="utf-8")
     )
+    script.write_text(code, encoding="utf-8")
+    variable["file"] = str(script.relative_to(folder))
     path.write_text(json.dumps(task))
     marker.touch()
     failure = subprocess.run(
@@ -232,6 +237,15 @@ def run(binary: str, source: Path, folder: Path) -> None:
     first, second, third = pids.read_text().splitlines()
     assert first == second == third and not Path("/proc", first).exists()
     root = next(folder.glob(task["label"] + "_T*"))
+    # The original task stays editable. Resume must use the exact code from launch.
+    assert json.loads(path.read_text()) == task
+    assert script.read_text(encoding="utf-8") == code
+    archive = json.loads((root / "scripts/MAIN_SCRIPT_FOR_RESTART.morph").read_text())
+    variable["file"] = f"morphopt_assets/{script.name}"
+    assert archive == task
+    assert (root / "scripts" / variable["file"]).read_bytes() == script.read_bytes()
+    script.unlink()
+    root = root.rename(folder / "moved run")
     checkpoint = (root / "log/history_record.csv").read_bytes()
     marker.touch()
     resume = [
@@ -251,7 +265,7 @@ def run(binary: str, source: Path, folder: Path) -> None:
     assert "test transient failure" in (root / "log/morphopt.log").read_text()
     _, _, _, fourth = pids.read_text().splitlines()
     assert fourth != first and not Path("/proc", fourth).exists()
-    verify(root, 4)
+    verify(root, 4, python_asset=True)
 
 
 if __name__ == "__main__":

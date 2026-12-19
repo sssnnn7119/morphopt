@@ -1,15 +1,16 @@
 set(bending_task "${PROJECT_SOURCE_DIR}/example/03_bending_actuator.morph")
 set(python_task "${PROJECT_SOURCE_DIR}/example/03_bending_actuator_python.morph")
 add_test(NAME check_bending COMMAND morphopt check "${bending_task}")
-foreach(name task shape)
+foreach(name task shape assets)
     add_executable(test_${name} test_${name}.cpp)
     target_link_libraries(test_${name} PRIVATE morphopt_kernel)
 endforeach()
 add_dependencies(test_task bending_cpp)
 add_test(NAME check_bending_cpp COMMAND bending_cpp check)
 add_test(NAME task_components COMMAND test_task "${bending_task}")
+add_test(NAME archive_assets COMMAND test_assets "${bending_task}")
 add_test(NAME shape_gradient COMMAND test_shape "${bending_task}")
-set_tests_properties(check_bending check_bending_cpp task_components shape_gradient PROPERTIES
+set_tests_properties(check_bending check_bending_cpp task_components archive_assets shape_gradient PROPERTIES
     ENVIRONMENT "OMP_NUM_THREADS=4;MORPHOPT_PYTHON=/missing/python")
 
 # Opt in to the external interpreter and archive reader tests.

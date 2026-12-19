@@ -33,7 +33,19 @@ namespace morphopt
         static std::shared_ptr<Part> parse_part(const Json &p_part, const Json &p_updates = Json::array());
 
     private:
-        Json m_document; ///< Device-independent task definition.
+        Json m_document;                   ///< Device-independent task definition.
+        std::filesystem::path m_directory; ///< Base directory for task-relative files.
+
+        /// Resolve the paths used at runtime and collect the archive's relative references.
+        /// @param[in,out] p_node Geometry or objective node consumed by the kernel.
+        /// @param[in,out] p_archive Matching node in the restart document.
+        /// @param[in,out] p_history Destination for external and embedded files.
+        void prepare_assets(Json &p_node, Json &p_archive, History &p_history) const;
+
+        /// Read the embedded bytes or external file of a CAD import.
+        /// @param[in] p_params StepImport parameters with a resolved file or base64 data.
+        /// @return Raw STEP bytes.
+        static std::string read_step(const Json &p_params);
 
         /// Decode geometry, FEA components, steps and materials.
         ///

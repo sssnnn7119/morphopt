@@ -38,7 +38,7 @@ C++ 直接调用 CPGEO 的 C 接口和 TorchFEA 的 C++ 内核、CAD 及灵敏�
 
 ### 原始 UI 任务
 
-`TaskParser` 在输入层处理两种目标节点。`objective_terms` 使用带权位移和工作空间项，`metrics_terms` 记录附加位移，`jacobian_needed` 指定额外载荷。`objective_function` 使用标量变量表达式，并允许内联 Python 变量。两者都向内核提供一个标量目标。
+`TaskParser` 在输入层处理两种目标节点。`objective_terms` 使用带权位移和工作空间项，`metrics_terms` 记录附加位移，`jacobian_needed` 指定额外载荷。`objective_function` 使用标量变量表达式，支持通过脚本文件或内嵌源码定义 Python 变量。两者都向内核提供一个标量目标。
 
 | 任务 | 优化量 | 对应实现 |
 |---|---|---|
@@ -50,7 +50,16 @@ C++ 直接调用 CPGEO 的 C 接口和 TorchFEA 的 C++ 内核、CAD 及灵敏�
 
 `.morph` 中的求解器通过 `task_step_list` 定义工况链。任务文件不配置设备或工作线程数。每次 `run` 和 `resume` 都用 `--device` 指定形状和材料更新的主设备。`--solver-devices` 按顺序为每个 TorchFEA 工作线程指定设备，省略时在主设备上使用一个工作线程。启动时的分配写入 `log/morphopt.log`。
 
-INP 和 STL 相对路径以任务文件所在目录为基准，归档中的路径解析为绝对路径，恢复时须保留外部网格文件。
+脚本和模型的相对路径以 `.morph` 所在目录为基准。MorphOpt 沿用原 Python 版的导出目录结构，将任务引用的文件保存到结果目录的 `scripts/morphopt_assets/`，并在 `scripts/MAIN_SCRIPT_FOR_RESTART.morph` 中使用相对于该任务副本的路径。遇到同名文件时自动区分文件名，原始任务和输入文件保持不变。
+
+`result_folder` 指定新任务的结果父目录，相对路径以启动目录为基准。若原值是绝对路径，归档副本将它改为 `outputs/<任务名>`。续算使用命令中指定的结果目录，`--keep-original` 在其旁边新建目录并复制归档资源。
+
+| 输入 | 原任务字段 | 归档任务字段 |
+|---|---|---|
+| Python 变量 | 脚本路径 `file` 或内嵌源码 `source` | `file` 引用归档的 `.py` 文件 |
+| INP 部件 | `mesh_file` | `mesh_file` 引用网格副本 |
+| STL 曲面 | `path_stl` | `path_stl` 引用曲面副本 |
+| CAD 操作 `StepImport` | STEP 路径 `file` 或内嵌模型 `data` | `file` 引用归档的 STEP 文件 |
 
 ### 与 Python 版的对应关系
 
@@ -131,12 +140,13 @@ return parser.parse(std::move(objective));
 
 | 变量 | 字段 | 本例取值 |
 |---|---|---|
-| `python` | `steps`、`loads`、`function`、`source` | `positive_ry` 用内嵌函数读取正压工况下 `RP_1` 的 `ry` |
+| `python` | `steps`、`loads`、`function` 以及 `file` 或 `source` | [positive_ry.py](../example/positive_ry.py) 中的 `positive_ry` 读取正压工况下 `RP_1` 的 `ry` |
 | `displacement` | `step`、`reference_point`、`component` | `negative_ry` 读取负压工况下同一参考点的 `ry` |
 
 `expression` 为 `-positive_ry + negative_ry`，按表达式顺序把带符号的两项记为 `objective_0` 和 `objective_1`。原生示例中两个工况都使用内置位移变量。自定义示例仅将 `positive_ry` 替换为函数。分量顺序为 `ux, uy, uz, rx, ry, rz`。
 
-- `source` 直接保存在任务中。`check` 只解析语法、检查顶层函数名和编译源码。启动优化前的检查使用短时进程。首次计算混合目标时启动一个常驻 Python 子进程，后续迭代复用解释器和已导入的库。优化退出时回收子进程。通过 `MORPHOPT_PYTHON` 指定解释器，默认使用 `python3`。
+- `file` 和 `source` 必须二选一。解析任务时，`TaskParser` 以 `.morph` 所在目录为基准解析 `file` 的相对路径，按 UTF-8 读取脚本。归档时，外部脚本直接复制，内嵌源码写入独立的 `.py` 文件。
+- `function` 指定脚本中的顶层函数名。`check` 只解析语法、检查函数名和编译源码。启动优化前的检查使用短时进程。首次计算混合目标时启动一个常驻 Python 子进程，后续迭代复用解释器和已导入的库。优化退出时回收子进程。通过 `MORPHOPT_PYTHON` 指定解释器，默认使用 `python3`。
 - `steps` 列出回调所需的工况。回调接收一个按工况名索引的 TorchFEA 状态字典。每次取值前调用 `state.apply()`，只在当次回调内使用状态。
 - `loads` 声明需要读取的载荷雅可比列，格式为 `[载荷名, 参数下标]`。下标使用任务中的参数顺序。读平衡位移时填 `[]`。直接使用 C++ 的 TorchFEA 原生状态时按后端参数顺序访问。
 - 每次求值返回有限、保留计算图的零维张量。每个变量每次求值计算一次。用户回调不要调用 `.item()` 或 `.detach()` 断开梯度。
@@ -212,7 +222,8 @@ def weighted_ry(states, design):
 | 路径 | 内容 |
 |---|---|
 | `cache/` | 预留的缓存目录 |
-| `scripts/MAIN_SCRIPT_FOR_RESTART.morph` | 文件任务的有效配置，保留原归档文件名以便手动续算 |
+| `scripts/MAIN_SCRIPT_FOR_RESTART.morph` | 文件任务的有效配置，通过 `morphopt_assets/…` 相对路径引用归档文件 |
+| `scripts/morphopt_assets/` | 文件任务使用的 Python 脚本、INP 网格、STL 曲面和 STEP 模型 |
 | `scripts/native_task.txt` | 纯 C++ 任务的标签，任务定义由可执行文件提供 |
 | `scripts/morphopt/morphopt` | 本次运行的完整可执行文件，使用 `resume` 恢复 |
 | `Open MorphOpt.cmd`、`Open MorphOpt.desktop` | 原结果查看器启动入口，需要已安装的 morphopt-ui |
@@ -231,9 +242,11 @@ def weighted_ry(states, design):
 
 历史列为 `iteration,objective,metrics,time,num_elements,num_nodes,optimizers`，嵌套值按 JSON 保存。第 N 步目标对应第 N 步 VTM 中的设计。第 N 步 NPZ 是下一次求解的起点，下一轮可能触发控制网重建。
 
-外层迭代在同一进程中持续进行。任何一步报错都会结束本次运行。恢复时仍需兼容的原生动态库。只有含 Python 变量的任务需要 Python 环境。结果目录不复制源码。
+外层迭代在同一进程中持续进行。任何一步报错都会结束本次运行。恢复时仍需兼容的原生动态库。只有含 Python 变量的任务需要 Python 环境。脚本导入的其他模块不会自动复制，运行环境仍需提供这些依赖。
 
 ### 续算与回退
+
+`.morph` 任务的 `resume` 和 `resume --keep-original` 都读取结果目录内的任务及文件副本。可以整体移动结果目录，保留内部目录结构后从新路径续算，无需原始任务、脚本和模型文件。
 
 设历史最后一个已提交步号为 K。`resume` 默认从 K+1 继续。`--start-step N` 指定本次要计算的第一步，范围为 1 到 K+1。第 1 步使用任务初始设计，其他步从第 N−1 步的设计和更新器状态开始。`--iterations` 是本次执行的步数。
 
