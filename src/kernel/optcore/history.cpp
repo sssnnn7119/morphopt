@@ -1,23 +1,14 @@
 #include "optcore/history.h"
 
-#include <pybind11/pybind11.h>
-
 #include <fstream>
 #include <sstream>
 
 namespace morphopt
 {
     namespace fs = std::filesystem;
-    namespace py = pybind11;
+
     namespace detail
     {
-        std::string encode(const Json &p_value)
-        {
-            const auto json = py::module_::import("json");
-            return json.attr("dumps")(json.attr("loads")(p_value.dump()), py::arg("allow_nan") = false)
-                .cast<std::string>();
-        }
-
         /// Publish a complete file without exposing partial data.
         ///
         /// @param[in] p_path Destination in the current run.
@@ -83,7 +74,7 @@ namespace morphopt
                 out << ',';
             }
             first = false;
-            auto cell = detail::encode(value);
+            auto cell = value.dump();
             if (value.is_number())
             {
                 out << cell;

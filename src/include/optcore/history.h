@@ -27,12 +27,6 @@ namespace morphopt
 
     namespace detail
     {
-        /// Encode an ordered JSON value using the archive's Python formatting.
-        ///
-        /// @param[in] p_value History cell or checkpoint.
-        /// @return Text preserving Python number formatting.
-        std::string encode(const Json &p_value);
-
         /// Atomically publish a complete result file.
         ///
         /// @param[in] p_path Destination file.

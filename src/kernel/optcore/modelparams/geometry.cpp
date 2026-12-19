@@ -29,12 +29,12 @@ namespace morphopt
         return this->interface(it->second);
     }
 
-    pybind11::object GeometryParams::generate(const std::filesystem::path &p_cache)
+    torchfea::AssemblyDefinition GeometryParams::generate()
     {
-        auto assembly = pybind11::module_::import("torchfea").attr("AssemblyDefinition")();
+        torchfea::AssemblyDefinition assembly;
         for (auto &part : this->interfaces())
         {
-            part->add_to_assembly(assembly, p_cache);
+            part->add_to_assembly(assembly);
         }
         return assembly;
     }

@@ -23,12 +23,13 @@ namespace morphopt
         /// Register the Pressure definition under its task name.
         ///
         /// @param[in,out] p_fe Controller receiving the definition.
-        void modify_fea(const pybind11::object &p_fe) const override;
+        void modify_fea(torchfea::FEAController &p_fe) const override;
 
         /// Build the step parameters for this load.
         ///
         /// @param[in] p_values Step amplitudes in registration order.
         /// @return TorchFEA Pressure parameters.
-        pybind11::object load_parameters(const std::vector<double> &p_values) const override;
+        std::shared_ptr<const torchfea::LoadParameters> load_parameters(
+            const std::vector<double> &p_values) const override;
     };
 }

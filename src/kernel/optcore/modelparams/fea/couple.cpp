@@ -1,6 +1,6 @@
 #include "optcore/modelparams/fea/couple.h"
 
-#include <pybind11/stl.h>
+#include <assembly/constraints/couple.h>
 
 namespace morphopt
 {
@@ -13,12 +13,9 @@ namespace morphopt
         detail::require(part.m_node_sets.contains(this->m_set_nodes_name), "Unknown node set for " + this->m_name);
     }
 
-    void Couple::modify_fea(const pybind11::object &p_fe) const
+    void Couple::modify_fea(torchfea::FEAController &p_fe) const
     {
-        const auto torchfea = pybind11::module_::import("torchfea");
-        p_fe.attr("definition")
-            .attr("add_constraint")(
-                torchfea.attr("CoupleDefinition")(this->m_instance_name, this->m_set_nodes_name, this->m_rp_name),
-                this->m_name);
+        p_fe.get_definition().add_constraint(
+            torchfea::CoupleDefinition(this->m_instance_name, this->m_set_nodes_name, this->m_rp_name), this->m_name);
     }
 }

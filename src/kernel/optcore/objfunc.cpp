@@ -5,6 +5,7 @@
 #include "shapeopt/boundary_part.h"
 #include "optcore/modelparams/fea/reference_point.h"
 
+#include <sensitivity/sensitivity_analyzer.h>
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -114,45 +115,68 @@ namespace morphopt
         }
     }
 
-    void ObjectiveFunction::sensitivity_analysis(Params &p_params, const PythonVariables &p_variables)
+    at::Tensor ObjectiveFunction::design_gradient(const torchfea::AssemblyDefinition &p_definition,
+                                                  const std::vector<torchfea::StaticResult> &p_results,
+                                                  const std::string &p_part, const fs::path &p_folder, int p_step)
     {
-        auto torchfea = py::module_::import("torchfea");
+        const auto &nodes = p_definition.get_parts().at(p_part)->m_parameters.m_nodes;
+        std::map<std::string, double> values;
+        at::Tensor gradient;
+        if (m_python.empty())
+        {
+            const torchfea::StaticSensitivityAnalyzer analyzer(p_definition, p_results);
+            auto bind = [&](torchfea::AssemblyDefinition &model, const at::Tensor &design)
+            { model.set_part_parameters(p_part, torchfea::PartParameters(design)); };
+            auto objective = [&](const std::map<std::string, torchfea::StaticSensitivityState> &states)
+            {
+                std::map<std::string, at::Tensor> responses;
+                for (const auto &[name, variable] : m_displacements)
+                {
+                    const auto &state = states.at(variable.m_step);
+                    const auto &assembly = state.apply();
+                    const auto begin = assembly.get_rgc_slice(variable.m_reference_point).first;
+                    auto response = assembly.gc_to_rgc(state.m_gc).select(0, begin + variable.m_component);
+                    values[name] = response.item<double>();
+                    responses.emplace(name, std::move(response));
+                }
+                return evaluate(responses);
+            };
+            gradient = analyzer.get_sensitivity(m_steps, nodes, bind, objective);
+        }
+        else
+        {
+            gradient = PythonVariables::evaluate(*this, p_folder, p_step, p_part, values);
+        }
+        m_value = evaluate(values);
+        detail::require(std::isfinite(m_value) && gradient.sizes() == nodes.sizes() &&
+                            gradient.scalar_type() == at::kDouble && gradient.isfinite().all().item<bool>(),
+                        "Invalid objective or design gradient");
+        m_metrics = Json::object();
+        for (const auto &[op, name] : m_terms)
+        {
+            m_metrics["objective_" + std::to_string(m_metrics.size())] = (op == '-' ? -1 : 1) * values.at(name);
+        }
+        return gradient;
+    }
+
+    void ObjectiveFunction::sensitivity_analysis(Params &p_params, const fs::path &p_folder, int p_step)
+    {
         auto &boundary = dynamic_cast<BoundaryPart &>(*p_params.m_geometry.interfaces().front());
-        this->m_metrics = Json::object();
-        py::object model = this->m_fe.attr("definition");
-        auto analyzer =
-            torchfea.attr("StaticSensitivityAnalyzer")(model, py::list(this->m_fe_results.attr("values")()));
-        py::object design = model.attr("get_part")(boundary.m_name).attr("parameters").attr("nodes");
-        auto bind = py::cpp_function(
-            [&](py::object p_model, py::object p_nodes)
-            {
-                p_model.attr("get_part")(boundary.m_name).attr("parameters") = torchfea.attr("PartParameters")(p_nodes);
-            });
-        auto loss = py::cpp_function(
-            [&](const py::dict &p_states)
-            {
-                auto value = p_variables.evaluate(p_states, &this->m_metrics);
-                this->m_value = value.attr("item")().cast<double>();
-                return value;
-            });
-        auto gradient = this->m_loads.empty() ? analyzer.attr("get_sensitivity")(this->m_steps, design, bind, loss)
-                                              : analyzer.attr("get_jacobian_sensitivity")(this->m_steps, this->m_loads,
-                                                                                          design, bind, loss);
-        Array<double> nodes = gradient.attr("detach")().attr("cpu")().attr("numpy")();
+        const auto gradient = design_gradient(m_fe->get_definition(), m_fe->get_solver().get_results(), boundary.m_name,
+                                              p_folder, p_step);
         for (auto &mesh : boundary.m_meshes)
         {
-            mesh.pullback(nodes);
+            mesh.pullback(gradient);
         }
     }
 
     void ObjectiveFunction::save(const fs::path &p_folder, int p_step, const std::vector<std::string> &p_steps) const
     {
         const auto step = std::to_string(p_step);
-        this->m_fe.attr("save_model")((p_folder / ("femodel_" + step + ".tfea")).string());
+        m_fe->save_model(p_folder / ("femodel_" + step + ".tfea"));
         for (const auto &key : p_steps)
         {
-            this->m_fe_results[py::str(key)].attr("save")(
-                (p_folder / ("result_" + key + "_iter_" + step + ".tres")).string());
+            m_fe->get_solver().get_result(key).save(p_folder / ("result_" + key + "_iter_" + step + ".tres"));
         }
         detail::publish(p_folder / "load_cases.json", Json(p_steps).dump());
     }

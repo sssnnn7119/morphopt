@@ -1,7 +1,7 @@
 #include "optcore/controller.h"
 
 #include "optcore/logging.h"
-#include "optcore/python_variable.h"
+
 #include "postprocess/snapshots.h"
 
 #include <chrono>
@@ -31,7 +31,7 @@ namespace
 
 namespace morphopt
 {
-    namespace py = pybind11;
+
     namespace fs = std::filesystem;
     Controller::Controller(const Json &p_task) : Controller(p_task, index_nodes(p_task.at("root")))
     {
@@ -50,46 +50,41 @@ namespace morphopt
 
     void Controller::opt_loop(const fs::path &p_root, int p_count)
     {
-        PythonVariables::check(this->m_objfun);
-        PythonVariables variables(this->m_objfun);
         const auto log = p_root / "log";
         this->m_history.m_iteration = History::committed(p_root);
         if (this->m_history.m_iteration > 0)
         {
             this->m_updater.load(log, this->m_history.m_iteration);
         }
-        auto torch = py::module_::import("torch");
         for (int n = 0; n < p_count; ++n)
         {
-            this->m_objfun.m_fe = py::none();
-            this->m_objfun.m_fe_results = py::none();
-            torch.attr("cuda").attr("empty_cache")();
-            logger("optcore.controller")
-                .attr("info")("Garbage collector: collected %d objects.", py::module_::import("gc").attr("collect")());
-            auto record = this->step(p_root, variables);
-            this->save(log, record);
-            py::module_::import("sys").attr("stdout").attr("flush")();
+            m_objfun.m_fe.reset();
+            auto record = step(p_root);
+            save(log, record);
         }
     }
 
-    Json Controller::step(const fs::path &p_root, const PythonVariables &p_variables)
+    Json Controller::step(const fs::path &p_root)
     {
         using Clock = std::chrono::steady_clock;
-        const int index = this->m_history.m_iteration;
-        auto info = logger("optcore.controller").attr("info");
+        const int index = m_history.m_iteration;
+        auto info = [](const std::string &message) { log_message("optcore.controller", message); };
         auto t0 = Clock::now();
-        info("\n%s\nStarting optimization step %d...\n%s", std::string(50, '='), index, std::string(50, '='));
+        info(std::format("\n{}\nStarting optimization step {}...\n{}", std::string(50, '='), index,
+                         std::string(50, '=')));
         this->m_params.reinitialize(p_root / "log", index + 1);
-        info("Creating FEA model for iteration %d...", index);
-        this->m_objfun.m_fe = this->m_params.create_feamodel(p_root / "cache");
+        info(std::format("Creating FEA model for iteration {}...", index));
+        this->m_objfun.m_fe = this->m_params.create_feamodel();
         auto t1 = Clock::now();
-        info("Performing FEA for iteration %d...", index);
-        this->m_objfun.m_fe_results = this->m_solver.solve(this->m_objfun.m_fe, this->m_params.m_feamodel);
+        info(std::format("Performing FEA for iteration {}...", index));
+        this->m_solver.solve(*this->m_objfun.m_fe, this->m_params.m_feamodel);
         auto t2 = Clock::now();
-        info("Performing sensitivity analysis for iteration %d...", index);
-        this->m_objfun.sensitivity_analysis(this->m_params, p_variables);
+        info(std::format("Performing sensitivity analysis for iteration {}...", index));
+        const auto folder = p_root / "log/femodel&results";
+        m_objfun.save(folder, index + 1, m_params.m_feamodel.m_steps);
+        m_objfun.sensitivity_analysis(m_params, folder, index + 1);
         auto t3 = Clock::now();
-        info("Updating surfaces for iteration %d...", index);
+        info(std::format("Updating surfaces for iteration {}...", index));
         this->m_updater.update();
         this->m_updater.update_variables();
         auto t4 = Clock::now();
@@ -98,14 +93,14 @@ namespace morphopt
                      {"fea", Seconds(t2 - t1).count()},
                      {"sens", Seconds(t3 - t2).count()},
                      {"update", Seconds(t4 - t3).count()}};
-        info("Iteration: %d", index + 1);
-        info("Loss: %.6f", this->m_objfun.m_value);
-        info("Time Breakdown:");
-        info("  Initialization Time: %.2f seconds", Seconds(t1 - t0).count());
-        info("  FEA Time: %.2f seconds", Seconds(t2 - t1).count());
-        info("  Sensitivity Time: %.2f seconds", Seconds(t3 - t2).count());
-        info("  Update Time: %.2f seconds", Seconds(t4 - t3).count());
-        info("  Total Time: %.2f seconds", Seconds(t4 - t0).count());
+        info(std::format("Iteration: {}", index + 1));
+        info(std::format("Loss: {:.6f}", this->m_objfun.m_value));
+        info(std::format("Time Breakdown:"));
+        info(std::format("  Initialization Time: {:.2f} seconds", Seconds(t1 - t0).count()));
+        info(std::format("  FEA Time: {:.2f} seconds", Seconds(t2 - t1).count()));
+        info(std::format("  Sensitivity Time: {:.2f} seconds", Seconds(t3 - t2).count()));
+        info(std::format("  Update Time: {:.2f} seconds", Seconds(t4 - t3).count()));
+        info(std::format("  Total Time: {:.2f} seconds", Seconds(t4 - t0).count()));
         info(std::string(50, '-'));
         return {{"iteration", index + 1},
                 {"objective", this->m_objfun.m_value},
@@ -121,7 +116,7 @@ namespace morphopt
         const int step = this->m_history.m_iteration + 1;
         this->m_params.save(p_log, step);
         this->m_updater.save(p_log, step);
-        this->m_objfun.save(p_log / "femodel&results", step, this->m_params.m_feamodel.m_steps);
+
         save_snapshot(this->m_params, this->m_objfun, p_log, step);
         this->m_history.save(p_log, p_record);
     }

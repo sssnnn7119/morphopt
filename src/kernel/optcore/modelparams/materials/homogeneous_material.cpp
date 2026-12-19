@@ -1,18 +1,19 @@
 #include "optcore/modelparams/materials/homogeneous_material.h"
 
-#include <pybind11/pybind11.h>
+#include <part/elements/dimension3/c3d4.h>
+#include <part/elements/materials/neo_hookean_lnj.h>
 
 namespace morphopt
 {
-    void HomogeneousMaterial::set_materials(const pybind11::object &p_fe) const
+    void HomogeneousMaterial::set_materials(torchfea::FEAController &p_fe) const
     {
-        const auto torchfea = pybind11::module_::import("torchfea");
+        auto &definition = p_fe.get_definition();
+        auto part = std::make_shared<torchfea::PartDefinition>(*definition.get_parts().at(this->m_part_name));
         const auto &params = this->m_material_parameters;
-        auto law = torchfea.attr("NeoHookeanLnJDefinition")(
-            torchfea.attr("NeoHookeanLnJParameters")(params.m_mu, params.m_kappa));
-        auto elements =
-            p_fe.attr("definition").attr("parts")[pybind11::str(this->m_part_name)].attr("get_element")("C3D4");
-        elements.attr("set_materials")(law);
-        elements.attr("density") = this->m_density;
+        auto law = std::make_shared<torchfea::NeoHookeanLnJDefinition>(torchfea::NeoHookeanLnJParameters(
+            at::scalar_tensor(params.m_mu, at::kDouble), at::scalar_tensor(params.m_kappa, at::kDouble)));
+        auto block = std::make_shared<torchfea::C3D4Definition>(part->get_elements().at("C3D4")->m_elems, law);
+        part->set_element(std::move(block), "C3D4");
+        definition.set_part(std::move(part), this->m_part_name);
     }
 }

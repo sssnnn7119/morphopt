@@ -1,81 +1,143 @@
 #include "optcore/python_variable.h"
+#include "objective_script.h"
+#include "shapeopt/surfaces/npz.h"
 
-namespace py = pybind11;
+#include <cerrno>
+#include <cstdlib>
+#include <fstream>
+#include <fcntl.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace morphopt
 {
+    namespace fs = std::filesystem;
+    namespace
+    {
+        /// Keep request and response files private to one synchronous child.
+        struct Exchange
+        {
+            fs::path m_folder;
+
+            /// Create a distinct directory so failed jobs cannot return stale gradients.
+            Exchange()
+            {
+                auto name = (fs::temp_directory_path() / "morphopt-XXXXXX").string();
+                detail::require(mkdtemp(name.data()) != nullptr, "Cannot create Python exchange directory");
+                m_folder = name;
+            }
+
+            /// Remove only the files belonging to this evaluation.
+            ~Exchange()
+            {
+                std::error_code error;
+                fs::remove_all(m_folder, error);
+            }
+
+            /// Execute the embedded helper using the selected Python executable.
+            /// @param[in] p_objective Custom functions to validate or evaluate.
+            /// @param[in] p_request Optional model and result paths.
+            void run(const ObjectiveFunction &p_objective, Json p_request = Json::object()) const
+            {
+                for (const auto &[name, variable] : p_objective.m_python)
+                {
+                    p_request["python"][name] = {
+                        {"source", variable.m_source}, {"function", variable.m_function}, {"steps", variable.m_steps}};
+                }
+                const auto input = m_folder / "request.json", diagnostic = m_folder / "error.log";
+                std::ofstream stream(input);
+                stream << p_request.dump();
+                stream.close();
+                detail::require(bool(stream), "Cannot write Python objective request");
+                const char *python = std::getenv("MORPHOPT_PYTHON");
+                if (!python || !*python)
+                {
+                    python = "python3";
+                }
+                const auto parent = getpid();
+                const auto child = fork();
+                detail::require(child >= 0, "Cannot create Python worker");
+                if (child == 0)
+                {
+                    if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != parent)
+                    {
+                        _exit(126);
+                    }
+                    int fd = open(diagnostic.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+                    if (fd < 0 || dup2(fd, STDERR_FILENO) < 0)
+                    {
+                        _exit(126);
+                    }
+                    if (fd != STDERR_FILENO)
+                    {
+                        close(fd);
+                    }
+                    execlp(python, python, "-B", "-c", objective_script, m_folder.c_str(), nullptr);
+                    _exit(127);
+                }
+                int status = 0;
+                while (waitpid(child, &status, 0) < 0)
+                {
+                    if (errno != EINTR)
+                    {
+                        throw std::runtime_error("Cannot wait for Python worker");
+                    }
+                }
+                if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+                {
+                    return;
+                }
+                if (WIFEXITED(status) && WEXITSTATUS(status) == 127)
+                {
+                    throw std::runtime_error(
+                        "Python variable requires an interpreter. Set MORPHOPT_PYTHON to its executable path.");
+                }
+                if (WIFSIGNALED(status))
+                {
+                    throw std::runtime_error("Python objective terminated by signal " +
+                                             std::to_string(WTERMSIG(status)));
+                }
+                std::ifstream errors(diagnostic);
+                std::string message((std::istreambuf_iterator<char>(errors)), {});
+                throw std::runtime_error("Python objective failed: " + message);
+            }
+        };
+    }
+
     void PythonVariables::check(const ObjectiveFunction &p_objective)
     {
-        const auto ast = py::module_::import("ast");
-        for (const auto &[name, spec] : p_objective.m_python)
+        if (!p_objective.m_python.empty())
         {
-            const auto tree = ast.attr("parse")(spec.m_source, name + ".py");
-            bool found = false;
-            for (const auto &node : tree.attr("body"))
-            {
-                if (py::isinstance(node, ast.attr("FunctionDef")) &&
-                    node.attr("name").cast<std::string>() == spec.m_function)
-                {
-                    found = true;
-                }
-            }
-            detail::require(found, "Missing Python function: " + spec.m_function);
-            py::module_::import("builtins").attr("compile")(tree, name + ".py", "exec");
+            Exchange{}.run(p_objective);
         }
     }
 
-    PythonVariables::PythonVariables(const ObjectiveFunction &p_objective) : m_objective(p_objective)
+    at::Tensor PythonVariables::evaluate(const ObjectiveFunction &p_objective, const fs::path &p_folder, int p_step,
+                                         const std::string &p_part, std::map<std::string, double> &p_values)
     {
-        const auto builtins = py::module_::import("builtins");
-        for (const auto &[name, spec] : p_objective.m_python)
+        Exchange files;
+        const auto number = std::to_string(p_step);
+        Json request = {{"model", (p_folder / ("femodel_" + number + ".tfea")).string()},
+                        {"part", p_part},
+                        {"steps", p_objective.m_steps},
+                        {"loads", p_objective.m_loads},
+                        {"displacements", Json::object()}};
+        for (const auto &step : p_objective.m_steps)
         {
-            py::dict scope;
-            scope["__name__"] = name;
-            const auto code = builtins.attr("compile")(spec.m_source, name + ".py", "exec");
-            builtins.attr("exec")(code, scope);
-            this->m_functions.emplace(name, scope[py::str(spec.m_function)]);
+            request["results"].push_back((p_folder / ("result_" + step + "_iter_" + number + ".tres")).string());
         }
-    }
-
-    py::object PythonVariables::evaluate(const py::dict &p_states, Json *p_metrics) const
-    {
-        std::map<std::string, py::object> values;
-        const py::object tensor = py::module_::import("torch").attr("Tensor");
-        for (const auto &[name, spec] : this->m_objective.m_python)
+        for (const auto &[op, name] : p_objective.m_terms)
         {
-            py::dict selected;
-            for (const auto &step : spec.m_steps)
-            {
-                const auto key = py::str(step);
-                selected[key] = p_states[key];
-            }
-            auto value = this->m_functions.at(name)(selected);
-            detail::require(py::isinstance(value, tensor) && value.attr("ndim").cast<int>() == 0 &&
-                                value.attr("isfinite")().attr("item")().cast<bool>() &&
-                                value.attr("requires_grad").cast<bool>(),
-                            "Expected a finite differentiable scalar: " + name);
-            values.emplace(name, std::move(value));
+            request["terms"].push_back({op == '-' ? -1 : 1, name});
         }
-        for (const auto &[name, spec] : this->m_objective.m_displacements)
+        for (const auto &[name, variable] : p_objective.m_displacements)
         {
-            const auto state = p_states[py::str(spec.m_step)];
-            const auto assembly = state.attr("apply")();
-            const auto slice = assembly.attr("get_rgc_slice")(spec.m_reference_point);
-            const auto start = slice[py::int_(0)].cast<int>();
-            const auto rgc = assembly.attr("gc_to_rgc")(state.attr("gc"));
-            values.emplace(name, rgc.attr("select")(0, start + spec.m_component));
+            request["displacements"][name] = {variable.m_step, variable.m_reference_point, variable.m_component};
         }
-        if (p_metrics)
-        {
-            std::size_t index = 0;
-            for (const auto &[op, name] : m_objective.m_terms)
-            {
-                double value = values.at(name).attr("item")().cast<double>();
-                (*p_metrics)["objective_" + std::to_string(index++)] = op == '-' ? -value : value;
-            }
-        }
-        auto result = this->m_objective.evaluate(values);
-        detail::require(result.attr("isfinite")().attr("item")().cast<bool>(), "Non-finite objective");
-        return result;
+        files.run(p_objective, std::move(request));
+        std::ifstream values(files.m_folder / "values.json");
+        Json::parse(values).get_to(p_values);
+        return load_npz(files.m_folder / "gradient.npz").at("gradient");
     }
 }

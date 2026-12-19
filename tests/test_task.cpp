@@ -79,6 +79,7 @@ int main(int, char **p_argv)
     const auto &strategy = dynamic_cast<const morphopt::AdaptiveShapeUpdate &>(*update.m_update_strategy);
     if (task.m_updater.m_device != "cuda:0" || update.m_constraints_funcs.size() != 3 ||
         update.m_obj_funcs.size() != 1 || strategy.m_max_solves != 3 || task.m_objfun.m_steps.size() != 2 ||
+        !task.m_objfun.m_python.empty() || task.m_objfun.m_displacements.size() != 2 ||
         !task.m_objfun.m_loads.empty() ||
         task.m_objfun.evaluate<double>({{"positive_ry", 1.0}, {"negative_ry", -0.5}}) != -1.5)
     {

@@ -205,13 +205,10 @@
           "objective_function": {
             "variables": {
               "positive_ry": {
-                "type": "python",
-                "function": "positive_ry",
-                "steps": [
-                  "load_case_1"
-                ],
-                "loads": [],
-                "source": "def positive_ry(states):\n    \"\"\"Read the actuator tip rotation at positive pressure.\n\n    Args:\n        states (dict): TorchFEA sensitivity states indexed by load case.\n\n    Returns:\n        torch.Tensor: Differentiable rotation about Y in radians.\n    \"\"\"\n    state = states[\"load_case_1\"]\n    assembly = state.apply()\n    begin, _ = assembly.get_rgc_slice(\"RP_1\")\n    ry_offset = 4  # [ux, uy, uz, rx, ry, rz]\n    return assembly.gc_to_rgc(state.gc)[begin + ry_offset]\n"
+                "type": "displacement",
+                "step": "load_case_1",
+                "reference_point": "RP_1",
+                "component": "ry"
               },
               "negative_ry": {
                 "type": "displacement",

@@ -1,6 +1,6 @@
 #include "optcore/modelparams/fea/reference_point.h"
 
-#include <pybind11/stl.h>
+#include <assembly/reference_point.h>
 
 namespace morphopt
 {
@@ -9,12 +9,10 @@ namespace morphopt
     {
     }
 
-    void ReferencePoint::modify_fea(const pybind11::object &p_fe) const
+    void ReferencePoint::modify_fea(torchfea::FEAController &p_fe) const
     {
-        const auto torchfea = pybind11::module_::import("torchfea");
-        p_fe.attr("definition")
-            .attr("add_reference_point")(torchfea.attr("ReferencePointDefinition")(
-                                             torchfea.attr("ReferencePointParameters")(this->m_rp_location)),
-                                         this->m_name);
+        p_fe.get_definition().add_reference_point(torchfea::ReferencePointDefinition(torchfea::ReferencePointParameters(
+                                                      at::tensor(this->m_rp_location, at::kDouble))),
+                                                  this->m_name);
     }
 }

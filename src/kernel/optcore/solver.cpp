@@ -1,7 +1,5 @@
 #include "optcore/solver.h"
 
-#include <pybind11/stl.h>
-
 #include <set>
 
 namespace morphopt
@@ -41,31 +39,30 @@ namespace morphopt
         }
     }
 
-    pybind11::dict Solver::solve(pybind11::object &p_fe, const FEAParams &p_fea) const
+    void Solver::solve(torchfea::FEAController &p_fe, const FEAParams &p_fea) const
     {
-        namespace py = pybind11;
-        py::dict results;
-        const auto torchfea = py::module_::import("torchfea");
-        py::object options = p_fe.attr("solver").attr("options");
-        options.attr("worker_devices") = py::cast(this->m_process_devices);
-        p_fe.attr("set_solver")(torchfea.attr("StaticImplicitSolver")(options));
+        torchfea::StaticOptions options;
+        options.m_tolerance = 1e-4;
+        options.m_worker_devices.clear();
+        for (const auto &device : this->m_process_devices)
+        {
+            options.m_worker_devices.emplace_back(device);
+        }
+        p_fe.set_solver(std::make_unique<torchfea::StaticImplicitSolver>(options));
+        auto &solver = p_fe.get_solver();
         for (const auto &group : this->m_task_step_list)
         {
-            py::object parent = py::none();
+            std::optional<std::string> parent;
             for (const auto &step : group)
             {
-                p_fe.attr("solver").attr("add_step")(p_fea.work_condition(step), parent);
-                parent = py::str(step);
+                solver.add_step(p_fea.work_condition(step), parent);
+                parent = step;
             }
         }
-        p_fe.attr("solver").attr("set_initial_guess")(py::dict());
-        for (auto result : p_fe.attr("solve")())
+        p_fe.solve();
+        for (const auto &step : p_fea.m_steps)
         {
-            auto name = result.attr("name").cast<std::string>();
-            detail::require(result.attr("converged").cast<bool>(), "FEA did not converge: " + name);
-            results[py::str(name)] = result;
+            detail::require(solver.get_result(step).m_converged, "FEA did not converge: " + step);
         }
-        detail::require(py::len(results) == p_fea.m_steps.size(), "Incomplete FEA results");
-        return results;
     }
 }

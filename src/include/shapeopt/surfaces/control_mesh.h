@@ -1,84 +1,67 @@
 #pragma once
 
 #include "shapeopt/surfaces/cpgeo_surface.h"
-
-#include <pybind11/numpy.h>
-#include <pybind11/stl.h>
-
+#include <ATen/core/Tensor.h>
+#include <cpgeo.h>
 #include <filesystem>
+#include <memory>
+#include <vector>
 
 namespace morphopt
 {
-    namespace py = pybind11;
     namespace fs = std::filesystem;
     using Point = std::array<double, 3>;
-    using Face = std::array<int, 3>;
+    using Face = std::array<int32_t, 3>;
+    using Basis = std::unique_ptr<const cpgeo_basis_value, decltype(&cpgeo_basis_value_destroy)>;
+    using Snapshot = std::unique_ptr<const cpgeo_snapshot, decltype(&cpgeo_snapshot_destroy)>;
 
-    /// Contiguous array at a native CPGEO or TorchFEA binding boundary.
-    template <class T> using Array = py::array_t<T, py::array::c_style | py::array::forcecast>;
+    /// Check an operation on a native control surface.
+    /// @param[in] p_status CPGEO return code.
+    /// @param[in] p_operation Name used in diagnostics.
+    void check_cpgeo(cpgeo_status p_status, const char *p_operation);
 
-    /// Copy coordinates or connectivity into owned row-major storage.
-    ///
-    /// @tparam T Scalar type.
-    /// @tparam N Columns per row.
-    /// @param[in] p_rows Fixed length rows.
-    /// @return Independent NumPy matrix.
-    template <class T, std::size_t N> Array<T> matrix(const std::vector<std::array<T, N>> &p_rows)
-    {
-        Array<T> result({p_rows.size(), N});
-
-        for (std::size_t i = 0; i < p_rows.size(); ++i)
-        {
-            std::copy_n(p_rows[i].data(), N, result.mutable_data() + i * N);
-        }
-        return result;
-    }
-
-    /// CPGEO state and its current finite element boundary correspondence.
+    /// Native surface, frozen pre-update state and volume correspondence.
     struct ControlMesh
     {
-        py::object m_model;            ///< Native CPGEO handle.
-        py::object m_snapshot;         ///< Frozen controls before the update.
-        py::object m_evaluated;        ///< Solved surface positions at the control knots.
-        py::object m_disks;            ///< Optional cap definitions.
-        Array<double> m_reference;     ///< Unit sphere sampling sites.
-        Array<double> m_uv;            ///< Matched surface parameters in volume node order.
-        Array<double> m_nodes;         ///< Evaluated boundary positions.
-        Array<int> m_faces;            ///< Triangle connectivity.
-        Array<long> m_volume_ids;      ///< Sample to volume node permutation.
-        std::vector<Point> m_gradient; ///< Physical objective derivative per control.
-        bool m_rebuilt = false;        ///< Whether knot placement changed this iteration.
+        std::unique_ptr<cpgeo_surface, decltype(&cpgeo_surface_destroy)> m_model{nullptr, cpgeo_surface_destroy};
+        Snapshot m_snapshot{nullptr, cpgeo_snapshot_destroy};
+        std::vector<Point> m_evaluated;             ///< Positions at the current reference knots.
+        std::vector<std::array<double, 4>> m_disks; ///< Fixed cap centers and radii.
+        std::vector<Point> m_reference;             ///< Sample sites on the unit sphere.
+        std::vector<Point> m_nodes;                 ///< Corresponding physical points.
+        std::vector<Face> m_faces;                  ///< Connectivity in sampling order.
+        std::vector<int64_t> m_volume_ids;          ///< Boundary sample to volume node.
+        std::vector<Point> m_gradient;              ///< Derivative per control.
+        bool m_rebuilt = false;
 
-        /// Initialize or restore the surface and generate its meshing samples.
-        ///
-        /// @param[in] p_surface Cylinder definition.
-        /// @param[in] p_checkpoint Last accepted geometry, empty for a new run.
+        /// Build or restore a control mesh.
+        /// @param[in] p_surface Surface parameters.
+        /// @param[in] p_checkpoint NPZ file or an empty path for a new surface.
         ControlMesh(const CPGEOSurface &p_surface, const fs::path &p_checkpoint);
 
-        /// Recheck support areas and sample the current control mesh.
-        ///
-        /// @param[in] p_surface Cylinder definition.
-        /// @param[in] p_first True only for a newly constructed surface.
+        /// Check area balance and resample the surface.
+        /// @param[in] p_surface Current parameters.
+        /// @param[in] p_first Whether the initial control mesh still needs reconstruction.
         void reinitialize(const CPGEOSurface &p_surface, bool p_first = false);
 
-        /// Persist the native surface and optional fixed cap disks.
-        ///
-        /// @param[in] p_path Checkpoint filename.
+        /// Evaluate the physical surface at unit reference points.
+        /// @param[in] p_points Packed xyz positions.
+        /// @param[in] p_count Number of reference points.
+        /// @return Corresponding physical points.
+        std::vector<Point> evaluate(const double *p_points, std::size_t p_count) const;
+
+        /// Obtain sparse stencils in reference order.
+        /// @param[in] p_points Unit reference points.
+        /// @param[in] p_order Maximum derivative order.
+        /// @return Owned sparse basis table.
+        Basis basis(const std::vector<Point> &p_points, cpgeo_basis_order p_order) const;
+
+        /// Apply the transpose of the sample map to the physical derivative.
+        /// @param[in] p_nodes CPU derivative by volume node.
+        void pullback(const at::Tensor &p_nodes);
+
+        /// Persist the accepted control mesh and fixed caps.
+        /// @param[in] p_path Destination archive.
         void save(const fs::path &p_path) const;
-
-        /// Refine the UV parameters against the STL node coordinates in batches.
-        ///
-        /// @param[in] p_points Coordinates ordered by boundary node index.
-        void match_coordinates(const Array<double> &p_points);
-
-        /// Restore full precision at the sorted STL boundary nodes.
-        ///
-        /// @param[in,out] p_nodes Volume node array owned by the part.
-        void bind_samples(const py::object &p_nodes);
-
-        /// Apply the transpose of the sampling basis to volume node sensitivities.
-        ///
-        /// @param[in] p_nodes Gradient of shape (volume nodes, 3).
-        void pullback(const Array<double> &p_nodes);
     };
 }

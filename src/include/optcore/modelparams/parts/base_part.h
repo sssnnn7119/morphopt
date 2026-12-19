@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include <pybind11/pytypes.h>
+#include <controller.h>
 
 #include <filesystem>
 
@@ -37,14 +37,12 @@ namespace morphopt
         /// Build the part and register its placements in the assembly.
         ///
         /// @param[in,out] p_assembly TorchFEA geometry definition.
-        /// @param[in] p_cache Working directory for the current model.
-        void add_to_assembly(const pybind11::object &p_assembly, const std::filesystem::path &p_cache);
+        void add_to_assembly(torchfea::AssemblyDefinition &p_assembly);
 
         /// Mesh this component for the current design.
         ///
-        /// @param[in] p_cache Part-specific geometry directory.
         /// @return TorchFEA part definition.
-        virtual pybind11::object build_part(const std::filesystem::path &p_cache) = 0;
+        virtual torchfea::PartDefinition build_part() = 0;
 
         /// Initialize, restore or refresh geometry for the next solve.
         ///

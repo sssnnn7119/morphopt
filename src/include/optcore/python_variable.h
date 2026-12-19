@@ -1,34 +1,23 @@
 #pragma once
-
-#include <pybind11/pybind11.h>
-
 #include "optcore/objfunc.h"
 
 namespace morphopt
 {
-    /// Python hooks owned by one task, valid only while its interpreter is alive.
-    class PythonVariables
+    /// Optional external evaluator for tasks with Python variables.
+    struct PythonVariables
     {
-    public:
-        /// Check the syntax and entry points without running module statements.
-        ///
-        /// @param[in] p_objective Objective containing the inline definitions.
+        /// Parse callbacks without evaluating their module bodies.
+        /// @param[in] p_objective Validated task objective.
         static void check(const ObjectiveFunction &p_objective);
 
-        /// Load trusted variable functions once in an active Python interpreter.
-        ///
-        /// @param[in] p_objective Objective that outlives the callbacks.
-        explicit PythonVariables(const ObjectiveFunction &p_objective);
-
-        /// Evaluate scalar variables against live TorchFEA states in the adjoint callback.
-        ///
-        /// @param[in] p_states Borrowed per-step states for this evaluation.
-        /// @param[out] p_metrics Optional scalar observations for the history row.
-        /// @return Differentiable scalar tensor from the common C++ expression.
-        pybind11::object evaluate(const pybind11::dict &p_states, Json *p_metrics = nullptr) const;
-
-    private:
-        const ObjectiveFunction &m_objective;
-        std::map<std::string, pybind11::object> m_functions;
+        /// Compute one mixed objective and its adjoint using saved equilibria.
+        /// @param[in] p_objective Validated task objective.
+        /// @param[in] p_folder Model and solution archive.
+        /// @param[in] p_step Archived step index.
+        /// @param[in] p_part Name of the design part.
+        /// @param[out] p_values Unweighted scalar responses.
+        /// @return CPU derivative by volume node.
+        static at::Tensor evaluate(const ObjectiveFunction &p_objective, const std::filesystem::path &p_folder,
+                                   int p_step, const std::string &p_part, std::map<std::string, double> &p_values);
     };
 }

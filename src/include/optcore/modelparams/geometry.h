@@ -22,9 +22,8 @@ namespace morphopt
 
         /// Generate parts and instances for the current design.
         ///
-        /// @param[in] p_cache Working directory for geometry export.
         /// @return Editable TorchFEA assembly definition.
-        pybind11::object generate(const std::filesystem::path &p_cache);
+        torchfea::AssemblyDefinition generate();
 
     private:
         std::map<std::string, std::string> m_instance_parts; ///< Instance name to owning part name.

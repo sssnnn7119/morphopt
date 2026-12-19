@@ -3,7 +3,7 @@
 #include <torch/csrc/autograd/autograd.h>
 #include <torch/csrc/autograd/custom_function.h>
 
-#include <numeric>
+#include <cstring>
 
 namespace morphopt
 {
@@ -72,20 +72,17 @@ namespace morphopt
         };
     }
 
-    GroupedBasis::GroupedBasis(const py::object &p_basis, bool p_second, const at::Device &p_device)
+    GroupedBasis::GroupedBasis(const cpgeo_basis_value &p_basis, bool p_second, const at::Device &p_device)
     {
-        auto offsets = p_basis.attr("query_point_offsets").cast<Array<long>>();
-        auto columns = p_basis.attr("control_indices").cast<Array<long>>();
-        auto first = p_basis.attr("first").cast<Array<double>>();
-        auto second = p_basis.attr(p_second ? "second" : "value").cast<Array<double>>();
-        const long n = offsets.size() - 1;
-        Array<long> counts(n);
+        const auto *offsets = p_basis.m_query_point_offsets;
+        const long n = p_basis.m_query_count;
+        std::vector<long> counts(n);
         std::map<long, long> histogram;
         for (long i = 0; i < n; ++i)
         {
-            long width = offsets.at(i + 1) - offsets.at(i);
+            long width = offsets[i + 1] - offsets[i];
             detail::require(width > 0, "Empty CPGEO basis stencil");
-            counts.mutable_at(i) = width;
+            counts[i] = width;
             ++histogram[width];
         }
         // Minimize padded entries over at most three contiguous width ranges.
@@ -116,7 +113,7 @@ namespace morphopt
             }
             groups = {groups[left], groups[right], groups.back()};
         }
-        auto order = tensor(counts, p_device).argsort();
+        auto order = at::tensor(counts, at::kLong).to(p_device).argsort();
         this->m_order = order.argsort();
         auto rows = order.cpu();
         long begin = 0;
@@ -124,36 +121,37 @@ namespace morphopt
         for (auto [width, stop] : groups)
         {
             const long count = stop - begin;
-            Array<int> ids({width, count});
-            Array<double> weights({terms, width, count});
-            std::fill_n(weights.mutable_data(), weights.size(), 0.);
+            auto ids = at::empty({width, count}, at::kInt);
+            auto weights = at::zeros({terms, width, count}, at::kDouble);
+            auto id = ids.accessor<int, 2>();
+            auto w = weights.accessor<double, 3>();
             for (long j = 0; j < count; ++j)
             {
                 long row = rows.data_ptr<long>()[begin + j];
                 for (long k = 0; k < width; ++k)
                 {
-                    long entry = offsets.at(row) + (k < counts.at(row) ? k : 0);
-                    ids.mutable_at(k, j) = columns.at(entry);
-                    if (k >= counts.at(row))
+                    auto entry = offsets[row] + (k < counts[row] ? k : 0);
+                    id[k][j] = p_basis.m_control_indices[entry];
+                    if (k >= counts[row])
                     {
                         continue;
                     }
-                    long offset = p_second ? 0 : 1;
-                    weights.mutable_at(offset, k, j) = first.at(entry, 0);
-                    weights.mutable_at(offset + 1, k, j) = first.at(entry, 1);
+                    const int offset = p_second ? 0 : 1;
+                    w[offset][k][j] = p_basis.m_first[2 * entry];
+                    w[offset + 1][k][j] = p_basis.m_first[2 * entry + 1];
                     if (p_second)
                     {
-                        weights.mutable_at(2, k, j) = second.at(entry, 0, 0);
-                        weights.mutable_at(3, k, j) = second.at(entry, 0, 1);
-                        weights.mutable_at(4, k, j) = second.at(entry, 1, 1);
+                        w[2][k][j] = p_basis.m_second[4 * entry];
+                        w[3][k][j] = p_basis.m_second[4 * entry + 1];
+                        w[4][k][j] = p_basis.m_second[4 * entry + 3];
                     }
                     else
                     {
-                        weights.mutable_at(0, k, j) = second.at(entry);
+                        w[0][k][j] = p_basis.m_value[entry];
                     }
                 }
             }
-            this->m_groups.emplace_back(tensor(ids, p_device), tensor(weights, p_device));
+            this->m_groups.emplace_back(ids.to(p_device), weights.to(p_device));
             begin = stop;
         }
     }
@@ -177,107 +175,54 @@ namespace morphopt
         return result.transpose(0, 1);
     }
 
-    void ControlMesh::bind_samples(const py::object &p_nodes)
-    {
-        auto np = py::module_::import("numpy");
-        auto order = np.attr("argsort")(m_volume_ids);
-        m_volume_ids = m_volume_ids[order].cast<Array<long>>();
-        // The result view uses the same topology as the STL but volume-sorted points.
-        m_faces = np.attr("argsort")(order)[m_faces].cast<Array<int>>();
-        m_uv = m_uv[order].cast<Array<double>>();
-        match_coordinates(p_nodes[m_volume_ids].cast<Array<double>>());
-        m_reference = m_model.attr("uv_to_reference")(m_uv).cast<Array<double>>();
-        auto basis = m_model.attr("basis_uv")(m_uv, 1);
-        auto device = at::Device("cpu");
-        GroupedBasis mapping(basis, false, device);
-        auto positions =
-            mapping(tensor(m_snapshot.attr("control_points").cast<Array<double>>(), device)).select(1, 2).contiguous();
-        m_nodes = Array<double>({positions.size(0), 3L}, positions.data_ptr<double>());
-        p_nodes.attr("__setitem__")(m_volume_ids, m_nodes);
-    }
-
-    void ControlMesh::pullback(const Array<double> &p_nodes)
-    {
-        auto basis = m_model.attr("basis_uv")(m_uv, 1);
-        const auto device = at::Device("cpu");
-        GroupedBasis mapping(basis, false, device);
-        auto controls = tensor(m_snapshot.attr("control_points").cast<Array<double>>(), device).requires_grad_(true);
-        auto field = tensor(p_nodes[m_volume_ids].cast<Array<double>>(), device);
-        py::gil_scoped_release release;
-        auto positions = mapping(controls).select(1, 2);
-        auto gradient = torch::autograd::grad({positions}, {controls}, {field}).front().contiguous();
-        m_gradient.resize(controls.size(0));
-        for (long i = 0; i < controls.size(0); ++i)
-        {
-            std::copy_n(gradient.data_ptr<double>() + 3 * i, 3, m_gradient[i].data());
-        }
-    }
-
     Tensor ShapeSamples::project(const Tensor &p_points) const
     {
-        auto values = p_points.index({m_primary}) * m_mask + m_translation;
-        return at::zeros_like(p_points).index_copy(0, m_images, values);
+        return p_points.index_select(0, m_primary) * m_mask + m_translation;
     }
 
     ShapeSamples::ShapeSamples(const ControlMesh &p_mesh, const at::Device &p_device, bool p_active, bool p_fairness)
     {
-        const auto &state = p_mesh.m_snapshot;
-        auto controls = state.attr("control_points").cast<Array<double>>();
-        this->m_origin = tensor(controls, p_device);
-        this->m_gradient = tensor(matrix(p_mesh.m_gradient), p_device);
-        Array<long> primary(controls.shape(0));
-        std::iota(primary.mutable_data(), primary.mutable_data() + primary.size(), 0L);
-        Array<double> mask({controls.shape(0), 3L});
-        std::fill_n(mask.mutable_data(), mask.size(), p_active ? 1. : 0.);
-        Array<double> translation({controls.shape(0), 3L});
-        std::fill_n(translation.mutable_data(), translation.size(), 0.);
-        auto correspondence = state.attr("correspondence").cast<Array<long>>();
-        auto transforms = state.attr("transforms").cast<Array<double>>();
-        for (long i = 0; i < correspondence.shape(0); ++i)
+        const auto &state = *p_mesh.m_snapshot;
+        const auto &mesh = state.m_control_mesh;
+        const auto &map = state.m_symmetry;
+        const auto n = long(mesh.m_vertex_count);
+        detail::require(long(p_mesh.m_gradient.size()) == n, "Missing control sensitivities");
+        m_origin = at::from_blob(const_cast<double *>(mesh.m_vertices), {n, 3}, at::kDouble).clone().to(p_device);
+        m_gradient =
+            at::from_blob(const_cast<Point *>(p_mesh.m_gradient.data()), {n, 3}, at::kDouble).clone().to(p_device);
+        auto primary = at::arange(n, at::kLong);
+        auto mask = at::full({n, 3}, p_active ? 1. : 0., at::kDouble);
+        auto translation = at::zeros({n, 3}, at::kDouble);
+        for (size_t i = 0; i < map.m_relation_count; ++i)
         {
-            const long image = correspondence.at(i, 1), action = correspondence.at(i, 2);
-            primary.mutable_at(image) = correspondence.at(i, 0);
+            const auto *relation = map.m_relations + 3 * i;
+            const auto *matrix = map.m_transforms + 16 * relation[2];
+            primary.data_ptr<long>()[relation[1]] = relation[0];
             for (int axis = 0; axis < 3; ++axis)
             {
-                translation.mutable_at(image, axis) = transforms.at(action, axis, 3);
-                mask.mutable_at(image, axis) = p_active ? transforms.at(action, axis, axis) : 0.;
+                translation.data_ptr<double>()[3 * relation[1] + axis] = matrix[4 * axis + 3];
+                mask.data_ptr<double>()[3 * relation[1] + axis] = p_active ? matrix[5 * axis] : 0.;
             }
         }
-        for (auto j : state.attr("fixed_control_indices").cast<std::vector<long>>())
+        const auto &group = *state.m_options.m_constraints;
+        for (size_t i = 0; i < group.m_fixed_count; ++i)
         {
-            for (int axis = 0; axis < 3; ++axis)
-            {
-                mask.mutable_at(j, axis) = 0;
-            }
+            std::fill_n(mask.data_ptr<double>() + 3 * group.m_fixed_control_indices[i], 3, 0.);
         }
-        this->m_translation = at::where(tensor(mask, p_device) == 0, m_origin, tensor(translation, p_device));
-        this->m_primary = tensor(primary, p_device);
-        m_images = correspondence.size() ? tensor(correspondence, p_device).select(1, 1)
-                                         : at::arange(controls.shape(0), m_primary.options());
-        m_primary = m_primary.index({m_images});
-        this->m_mask = tensor(mask, p_device);
-
-        m_mask = m_mask.index({m_images});
-        m_translation = m_translation.index({m_images});
+        m_primary = primary.to(p_device);
+        m_mask = mask.to(p_device);
+        m_translation = at::where(m_mask == 0, m_origin, translation.to(p_device));
         auto raw = m_gradient.detach().requires_grad_(true);
-        {
-            py::gil_scoped_release release;
-            auto projected = project(raw);
-            m_gradient = torch::autograd::grad({projected}, {raw}, {m_gradient}).front();
-        }
-        auto refs = state.attr("reference_nodes").cast<Array<double>>();
-        auto triangles = state.attr("triangles").cast<Array<int>>();
-        std::vector<Point> points(refs.shape(0));
-        for (long i = 0; i < refs.shape(0); ++i)
-        {
-            std::copy_n(refs.data(i, 0), 3, points[i].data());
-        }
+        m_gradient = torch::autograd::grad({project(raw)}, {raw}, {m_gradient}).front();
+        std::vector<Point> points(n);
+        std::memcpy(points.data(), state.m_reference_nodes, n * sizeof(Point));
+        const auto *triangles = mesh.m_triangles;
         std::map<std::pair<int, int>, int> midpoints;
-        for (long i = 0; i < triangles.shape(0); ++i)
+        for (long i = 0; i < long(mesh.m_triangle_count); ++i)
         {
             for (int j = 0; j < 3; ++j)
             {
-                midpoints.emplace(std::minmax(triangles.at(i, j), triangles.at(i, (j + 1) % 3)), 0);
+                midpoints.emplace(std::minmax(triangles[3 * i + j], triangles[3 * i + (j + 1) % 3]), 0);
             }
         }
         for (auto &[edge, id] : midpoints)
@@ -295,11 +240,11 @@ namespace morphopt
             }
             points.push_back(point);
         }
-        const long count = triangles.shape(0);
+        const long count = long(mesh.m_triangle_count);
         std::vector<std::array<long, 3>> faces(count * 4);
         for (long i = 0; i < count; ++i)
         {
-            const int a = triangles.at(i, 0), b = triangles.at(i, 1), c = triangles.at(i, 2);
+            const int a = triangles[3 * i + 0], b = triangles[3 * i + 1], c = triangles[3 * i + 2];
             const int ab = midpoints.at(std::minmax(a, b)), bc = midpoints.at(std::minmax(b, c)),
                       ca = midpoints.at(std::minmax(c, a));
             faces[i] = {a, ca, ab};
@@ -307,10 +252,8 @@ namespace morphopt
             faces[2 * count + i] = {c, bc, ca};
             faces[3 * count + i] = {ab, ca, bc};
         }
-        auto parameters = p_mesh.m_model.attr("reference_to_uv")(matrix(points));
-        auto sites = p_mesh.m_model.attr("uv_to_reference")(parameters);
-        this->m_basis.emplace(p_mesh.m_model.attr("basis_uv")(parameters, 2), false, p_device);
-        auto indices = tensor(matrix(faces), p_device);
+        m_basis.emplace(*p_mesh.basis(points, CPGEO_BASIS_FIRST), false, p_device);
+        auto indices = at::from_blob(faces.data(), {long(faces.size()), 3}, at::kLong).to(p_device);
         auto positions = (*this->m_basis)(this->m_origin).select(1, 2);
         auto corners = positions.index_select(0, indices.flatten()).view({-1, 3, 3});
         auto a = corners.select(1, 0);
@@ -325,25 +268,36 @@ namespace morphopt
             return;
         }
 
-        auto np = py::module_::import("numpy");
-        auto vertices = sites[matrix(faces)];
-        auto rule = np.attr("array")(std::vector<Point>{{4., 1., 1.}, {1., 4., 1.}, {1., 1., 4.}}) / py::float_(6.);
-        auto q = np.attr("einsum")("qv,tvi->tqi", rule, vertices);
-        auto lengths = np.attr("linalg").attr("norm")(q, py::arg("axis") = 2);
-        auto samples = (q.attr("reshape")(-1, 3) / lengths.attr("reshape")(-1, 1));
-        auto uv = p_mesh.m_model.attr("reference_to_uv")(samples);
-        this->m_derivatives.emplace(p_mesh.m_model.attr("basis_uv")(uv, 2), true, p_device);
-        auto sphere = p_mesh.m_model.attr("uv_to_reference")(uv, 1).cast<py::tuple>()[1].cast<Array<double>>();
-        auto tangents = sphere.attr("transpose")(2, 0, 1);
-        auto area = np.attr("linalg").attr("norm")(np.attr("cross")(tangents[py::int_(0)], tangents[py::int_(1)]),
-                                                   py::arg("axis") = 1);
-        auto corners_np = vertices.attr("transpose")(1, 0, 2);
-        auto first = corners_np[py::int_(0)];
-        auto normal = np.attr("cross")(corners_np[py::int_(1)] - first, corners_np[py::int_(2)] - first);
-        auto det = np.attr("abs")(np.attr("einsum")("ij,ij->i", first, normal));
-        auto reference = det.attr("reshape")(-1, 1) / (py::float_(6.) * lengths.attr("__pow__")(3));
-        auto derivatives = (*this->m_derivatives)(this->m_origin);
-        this->m_quadrature = at::cross(derivatives.select(1, 0), derivatives.select(1, 1), 1).norm(2, 1) *
-                             tensor((reference.attr("reshape")(-1) / area).cast<Array<double>>(), p_device);
+        std::vector<Point> sites;
+        std::vector<double> quadrature;
+        sites.reserve(faces.size() * 3);
+        quadrature.reserve(faces.size() * 3);
+        for (const auto &face : faces)
+        {
+            const auto &a = points[face[0]], &b = points[face[1]], &d = points[face[2]];
+            const double det = std::abs(a[0] * (b[1] * d[2] - b[2] * d[1]) + a[1] * (b[2] * d[0] - b[0] * d[2]) +
+                                        a[2] * (b[0] * d[1] - b[1] * d[0]));
+            for (auto id : face)
+            {
+                Point q;
+                for (int k = 0; k < 3; ++k)
+                {
+                    q[k] = (a[k] + b[k] + d[k] + 3 * points[id][k]) / 6;
+                }
+                const auto length = std::hypot(q[0], q[1], q[2]);
+                for (auto &v : q)
+                {
+                    v /= length;
+                }
+                sites.push_back(q);
+                // The chart u=2x/(1-z), v=2y/(1-z) has area factor (1-z)^2 / 4.
+                double factor = 0.5 * (1 - q[2]);
+                quadrature.push_back(det / (6 * length * length * length * factor * factor));
+            }
+        }
+        m_derivatives.emplace(*p_mesh.basis(sites, CPGEO_BASIS_SECOND), true, p_device);
+        auto derivatives = (*m_derivatives)(m_origin);
+        m_quadrature = at::cross(derivatives.select(1, 0), derivatives.select(1, 1), 1).norm(2, 1) *
+                       at::tensor(quadrature, at::kDouble).to(p_device);
     }
 }

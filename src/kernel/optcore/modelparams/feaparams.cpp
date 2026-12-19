@@ -6,8 +6,6 @@
 #include "optcore/modelparams/fea/pressure.h"
 #include "optcore/modelparams/fea/reference_point.h"
 
-#include <pybind11/pybind11.h>
-
 namespace morphopt
 {
     FEAParams::FEAParams(const Json &p_loads, const Json &p_steps, const GeometryParams &p_geometry)
@@ -85,39 +83,27 @@ namespace morphopt
         this->m_steps.push_back(p_name);
     }
 
-    pybind11::object FEAParams::create_fea(const pybind11::object &p_assembly) const
+    std::unique_ptr<torchfea::FEAController> FEAParams::create_fea(torchfea::AssemblyDefinition p_assembly) const
     {
-        namespace py = pybind11;
-        const auto torchfea = py::module_::import("torchfea");
-        auto options = torchfea.attr("StaticOptions")(py::arg("tolerance") = 1e-4);
-        auto fe = torchfea.attr("FEAController")(p_assembly, options);
-        // Resolve reference points before couplings even if the task declares them later.
-        for (bool references : {true, false})
+        auto fe = std::make_unique<torchfea::FEAController>(std::move(p_assembly));
+        for (const auto &component : this->interfaces())
         {
-            for (const auto &component : this->interfaces())
-            {
-                if ((dynamic_cast<const ReferencePoint *>(component.get()) != nullptr) == references)
-                {
-                    component->modify_fea(fe);
-                }
-            }
+            component->modify_fea(*fe);
         }
         return fe;
     }
 
-    pybind11::object FEAParams::work_condition(const std::string &p_step) const
+    torchfea::WorkCondition FEAParams::work_condition(const std::string &p_step) const
     {
-        namespace py = pybind11;
-        py::dict loads;
+        torchfea::WorkCondition result{p_step, {}};
         const auto &values = this->m_fea_steps_params.at(p_step);
         for (const auto &component : this->interfaces())
         {
-            auto parameters = component->load_parameters(values.at(component->m_name));
-            if (!parameters.is_none())
+            if (auto parameters = component->load_parameters(values.at(component->m_name)))
             {
-                loads[py::str(component->m_name)] = parameters;
+                result.m_load_parameters.emplace(component->m_name, std::move(parameters));
             }
         }
-        return py::module_::import("torchfea").attr("WorkCondition")(p_step, loads);
+        return result;
     }
 }

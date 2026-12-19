@@ -20,6 +20,6 @@ namespace morphopt
         /// Register the ReferencePoint definition under its task name.
         ///
         /// @param[in,out] p_fe Controller receiving the definition.
-        void modify_fea(const pybind11::object &p_fe) const override;
+        void modify_fea(torchfea::FEAController &p_fe) const override;
     };
 }

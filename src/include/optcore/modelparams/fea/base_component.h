@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <vector>
 
-#include <pybind11/pytypes.h>
+#include <controller.h>
 
 namespace morphopt
 {
@@ -18,13 +18,17 @@ namespace morphopt
         /// Register this component on an editable TorchFEA controller.
         ///
         /// @param[in,out] p_fe Controller receiving the definition.
-        virtual void modify_fea(const pybind11::object &p_fe) const = 0;
+        virtual void modify_fea(torchfea::FEAController &p_fe) const = 0;
 
         /// Build load parameters for a single step.
         ///
         /// @param[in] p_values Component amplitudes for the current step.
-        /// @return TorchFEA parameters or None for a component without a load.
-        virtual pybind11::object load_parameters(const std::vector<double> &) const { return pybind11::none(); }
+        /// @return TorchFEA parameters or nullptr for a component without a load.
+        virtual std::shared_ptr<const torchfea::LoadParameters> load_parameters(
+            [[maybe_unused]] const std::vector<double> &p_values) const
+        {
+            return {};
+        }
 
     protected:
         /// Initialize one zero amplitude per independent load parameter.

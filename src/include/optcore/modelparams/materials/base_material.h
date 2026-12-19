@@ -5,7 +5,7 @@
 
 #include <string>
 
-#include <pybind11/pytypes.h>
+#include <controller.h>
 
 namespace morphopt
 {
@@ -18,10 +18,10 @@ namespace morphopt
         MaterialModels::NeoHookeanLnJParams m_material_parameters; ///< Constitutive parameters.
         double m_density;                                          ///< Mass per unit volume.
 
-        /// Assign material and density before controller initialization.
+        /// Assign the constitutive model before controller initialization.
         ///
         /// @param[in,out] p_fe TorchFEA controller with registered parts.
-        virtual void set_materials(const pybind11::object &p_fe) const = 0;
+        virtual void set_materials(torchfea::FEAController &p_fe) const = 0;
 
     protected:
         /// Read and validate the material model and target.

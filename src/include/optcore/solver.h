@@ -2,7 +2,7 @@
 
 #include "optcore/modelparams/params.h"
 
-#include <pybind11/pytypes.h>
+#include <controller.h>
 
 #include <string>
 #include <vector>
@@ -25,7 +25,6 @@ namespace morphopt
         ///
         /// @param[in,out] p_fe Initialized model for this design.
         /// @param[in] p_fea Registered load cases.
-        /// @return Converged results keyed by step.
-        pybind11::dict solve(pybind11::object &p_fe, const FEAParams &p_fea) const;
+        void solve(torchfea::FEAController &p_fe, const FEAParams &p_fea) const;
     };
 }

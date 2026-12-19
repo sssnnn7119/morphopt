@@ -1,0 +1,41 @@
+#include "optcore/logging.h"
+
+#include <chrono>
+#include <fstream>
+#include <iostream>
+
+namespace morphopt
+{
+    namespace
+    {
+        std::ofstream output;
+    }
+
+    void open_log(const std::filesystem::path &p_path)
+    {
+        output.exceptions(std::ios::badbit | std::ios::failbit);
+        output.open(p_path, std::ios::app);
+    }
+
+    void log_message(std::string_view p_component, std::string_view p_message, std::string_view p_level)
+    {
+        const auto now = std::chrono::system_clock::now();
+        const auto t = std::chrono::system_clock::to_time_t(now);
+        std::tm local{};
+        localtime_r(&t, &local);
+        char time[24];
+        std::strftime(time, sizeof(time), "%F %T", &local);
+        if (output.is_open())
+        {
+            output << std::format(
+                          "{},{:03} | {:7} | morphopt.{} | {}\n", time,
+                          std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000,
+                          p_level, p_component, p_message)
+                   << std::flush;
+        }
+        if (p_level != "DEBUG")
+        {
+            std::clog << std::format("{} | {:7} | {}\n", time, p_level, p_message) << std::flush;
+        }
+    }
+}

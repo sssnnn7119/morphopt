@@ -25,7 +25,7 @@ namespace morphopt
         require(assigned.size() == p_geometry.interfaces().size(), "Missing material assignment");
     }
 
-    void MaterialsParams::set_materials(const pybind11::object &p_fe) const
+    void MaterialsParams::set_materials(torchfea::FEAController &p_fe) const
     {
         for (const auto &material : this->interfaces())
         {

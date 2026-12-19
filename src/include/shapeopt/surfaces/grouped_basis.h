@@ -8,20 +8,6 @@ namespace morphopt
 {
     using at::Tensor;
 
-    /// Copy a dense binding array onto the optimizer device.
-    ///
-    /// @tparam T Element type.
-    /// @param[in] p_array Contiguous source.
-    /// @param[in] p_device Target device.
-    /// @return Tensor owning independent storage.
-    template <class T> Tensor tensor(const Array<T> &p_array, const at::Device &p_device)
-    {
-        std::vector<int64_t> shape(p_array.shape(), p_array.shape() + p_array.ndim());
-        return at::from_blob(const_cast<T *>(p_array.data()), shape,
-                             at::TensorOptions().dtype(c10::CppTypeToScalarType<T>::value))
-            .to(p_device, c10::CppTypeToScalarType<T>::value, false, true);
-    }
-
     /// Fixed sparse stencils grouped by support size for differentiable batched products.
     class GroupedBasis
     {
@@ -31,7 +17,7 @@ namespace morphopt
         /// @param[in] p_basis CPGEO basis table.
         /// @param[in] p_second Select the five curvature derivatives.
         /// @param[in] p_device Evaluation device.
-        GroupedBasis(const py::object &p_basis, bool p_second, const at::Device &p_device);
+        GroupedBasis(const cpgeo_basis_value &p_basis, bool p_second, const at::Device &p_device);
 
         /// Gather controls once per group and restore query order.
         ///
@@ -50,7 +36,7 @@ namespace morphopt
     /// Frozen surface integration and symmetry data for one subproblem.
     struct ShapeSamples
     {
-        Tensor m_origin, m_gradient, m_primary, m_images, m_mask, m_translation, m_area, m_quadrature;
+        Tensor m_origin, m_gradient, m_primary, m_mask, m_translation, m_area, m_quadrature;
         std::optional<GroupedBasis> m_basis, m_derivatives;
 
         /// Apply the primary-to-image correspondence and fixed cap coordinates.

@@ -2,6 +2,7 @@
 
 import csv
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -31,13 +32,9 @@ def verify(root: Path, count: int) -> None:
     scripts = root / "scripts"
     assert {path.name for path in scripts.iterdir()} == {
         "MAIN_SCRIPT_FOR_RESTART.morph",
-        "MAIN_SCRIPT_FOR_RESTART.py",
         "morphopt",
     }
-    assert {path.name for path in (scripts / "morphopt").iterdir()} == {
-        "morphopt",
-        "libmorphopt.so",
-    }
+    assert {path.name for path in (scripts / "morphopt").iterdir()} == {"morphopt"}
     text = (log / "morphopt.log").read_text()
     assert (
         " | DEBUG   | morphopt.shapeopt.objectivefuncs.distancesurface | Distance Objective Function:"
@@ -159,7 +156,7 @@ def verify(root: Path, count: int) -> None:
 
 
 def run(binary: str, source: Path, folder: Path) -> None:
-    """Run two small CPU solves with a transient worker failure after step one.
+    """Run a native solve without Python or exercise mixed objective recovery.
 
     Args:
         binary (str): Built executable.
@@ -180,12 +177,6 @@ def run(binary: str, source: Path, folder: Path) -> None:
     variable = nodes["objective"]["params"]["objective_function"]["variables"][
         "positive_ry"
     ]
-    marker = folder / "fail_once"
-    variable["source"] = (
-        f"from pathlib import Path\nmarker=Path({str(marker)!r})\n"
-        "if marker.exists():\n    marker.unlink()\n    raise RuntimeError('test transient failure')\n"
-        + variable["source"]
-    )
     path = folder / "cpu.morph"
     path.write_text(json.dumps(task))
     command = [
@@ -198,6 +189,19 @@ def run(binary: str, source: Path, folder: Path) -> None:
         "cpu",
         "--output",
     ]
+    if variable["type"] == "displacement":
+        env = dict(os.environ, PATH="/missing", MORPHOPT_PYTHON="/missing/python")
+        subprocess.run([*command, str(folder)], env=env, check=True)
+        root = next(folder.glob(task["label"] + "_T*"))
+        verify(root, 1)
+        return
+    marker = folder / "fail_once"
+    variable["source"] = (
+        f"from pathlib import Path\nmarker=Path({str(marker)!r})\n"
+        "if marker.exists():\n    marker.unlink()\n    raise RuntimeError('test transient failure')\n"
+        + variable["source"]
+    )
+    path.write_text(json.dumps(task))
     marker.touch()
     failure = subprocess.run(
         [*command, str(folder / "initial_failure")],
@@ -208,14 +212,14 @@ def run(binary: str, source: Path, folder: Path) -> None:
     assert failure.returncode != 0 and "before the first checkpoint" in failure.stderr
     assert "Restarting" not in failure.stderr
     subprocess.run([*command, str(folder)], check=True)
-    root = next(folder.glob("03_bending_actuator_T*"))
+    root = next(folder.glob(task["label"] + "_T*"))
     checkpoint = (root / "log/history_record.csv").read_bytes()
     marker.touch()
     subprocess.run(
         [
-            sys.executable,
-            "-B",
-            str(root / "scripts/MAIN_SCRIPT_FOR_RESTART.py"),
+            str(root / "scripts/morphopt/morphopt"),
+            "resume",
+            str(root),
             "--iterations",
             "1",
         ],

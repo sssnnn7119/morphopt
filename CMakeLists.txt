@@ -1,15 +1,39 @@
 cmake_minimum_required(VERSION 3.20)
 project(MorphOpt LANGUAGES CXX)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Also accept the single-header distribution used by a sibling TorchFEA checkout.
-find_path(MORPHOPT_JSON_INCLUDE_DIR nlohmann/json.hpp
-          HINTS "${CMAKE_CURRENT_SOURCE_DIR}/../torchfea/thirdparty" REQUIRED)
-find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Embed)
-find_package(pybind11 CONFIG REQUIRED)
+set(TORCHFEA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../torchfea" CACHE PATH "TorchFEA source directory")
+set(TORCHFEA_BUILD "${TORCHFEA_ROOT}/build/native" CACHE PATH "Built TorchFEA kernel, CAD and sensitivity modules")
+set(CPGEO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../cpgeo" CACHE PATH "CPGEO SDK or source directory")
+set(MORPHOPT_PREFIX "$ENV{CONDA_PREFIX}" CACHE PATH "Optional native runtime prefix")
+file(GLOB torch_hints "${MORPHOPT_PREFIX}/lib/python*/site-packages/torch")
+find_path(LIBTORCH_ROOT include/ATen/ATen.h HINTS ENV LIBTORCH_ROOT "${MORPHOPT_PREFIX}" ${torch_hints} REQUIRED)
+find_path(CPGEO_INCLUDE cpgeo.h HINTS "${CPGEO_ROOT}/include" REQUIRED)
+find_library(CPGEO_LIBRARY cpgeo HINTS "${CPGEO_ROOT}/lib" "${CPGEO_ROOT}/build/lib" REQUIRED)
+find_path(MORPHOPT_JSON_INCLUDE_DIR nlohmann/json.hpp HINTS "${TORCHFEA_ROOT}/thirdparty" REQUIRED)
+find_library(MORPHOPT_ZIP zip REQUIRED)
+find_library(MORPHOPT_QHULL qhull_r REQUIRED)
+# Locate native shared libraries directly, without VTK's optional wrapper packages.
+find_path(VTK_INCLUDE vtkPolyData.h PATH_SUFFIXES vtk vtk-9.6 vtk-9.5 vtk-9.4 REQUIRED)
+get_filename_component(vtk_suffix "${VTK_INCLUDE}" NAME)
+string(REPLACE "vtk" "" vtk_suffix "${vtk_suffix}")
+foreach(module RenderingOpenGL2 RenderingCore IOImage IOXML FiltersCore CommonExecutionModel CommonDataModel CommonCore sys)
+    find_library(vtk_${module} NAMES vtk${module}${vtk_suffix} vtk${module} REQUIRED)
+    list(APPEND VTK_LIBRARIES "${vtk_${module}}")
+endforeach()
+find_library(MORPHOPT_GMSH NAMES libgmsh.so.4.15 HINTS "${MORPHOPT_PREFIX}/lib")
+find_library(MORPHOPT_MKL NAMES libmkl_rt.so.3 libmkl_rt.so.2 mkl_rt HINTS "${MORPHOPT_PREFIX}/lib")
+find_package(Threads REQUIRED)
 
-set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+# Bundle the optional helper as text. Only custom variables launch an interpreter.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/python/objective.py)
+file(READ src/python/objective.py objective_script)
+configure_file(src/cli/objective_script.h.in generated/objective_script.h @ONLY)
+
 add_library(morphopt_kernel STATIC
     src/kernel/opt_runner.cpp
+    src/kernel/optcore/logging.cpp
+    src/kernel/shapeopt/surfaces/npz.cpp
     src/kernel/optcore/controller.cpp
     src/kernel/shapeopt/surfaces/control_mesh.cpp
     src/kernel/shapeopt/surfaces/grouped_basis.cpp
@@ -41,38 +65,43 @@ add_library(morphopt_kernel STATIC
     src/kernel/shapeopt/surfaces/cpgeo_constraints.cpp
     src/kernel/shapeopt/surfaces/cpgeo_surface.cpp
     src/kernel/shapeopt/update_boundary_part.cpp)
-set_target_properties(morphopt_kernel PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_compile_features(morphopt_kernel PUBLIC cxx_std_20)
-target_link_libraries(morphopt_kernel PUBLIC pybind11::embed)
-target_include_directories(morphopt_kernel PUBLIC src/include)
-target_include_directories(morphopt_kernel SYSTEM PUBLIC "${MORPHOPT_JSON_INCLUDE_DIR}")
-target_precompile_headers(morphopt_kernel PRIVATE <nlohmann/json.hpp>)
 
-# Load the same ATen and autograd libraries as the embedded TorchFEA interpreter.
-execute_process(COMMAND "${Python_EXECUTABLE}" -B -c
-    "import torch, pathlib; print(pathlib.Path(torch.__file__).parent); print(int(torch._C._GLIBCXX_USE_CXX11_ABI))"
-    OUTPUT_VARIABLE torch_info OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-string(REPLACE "\n" ";" torch_info "${torch_info}")
-list(GET torch_info 0 torch_root)
-list(GET torch_info 1 torch_abi)
-target_compile_definitions(morphopt_kernel PUBLIC _GLIBCXX_USE_CXX11_ABI=${torch_abi})
-target_include_directories(morphopt_kernel SYSTEM PUBLIC "${torch_root}/include" "${torch_root}/include/torch/csrc/api/include")
-foreach(lib torch_cpu c10)
-    find_library(morphopt_${lib} ${lib} PATHS "${torch_root}/lib" NO_DEFAULT_PATH REQUIRED)
-    target_link_libraries(morphopt_kernel PRIVATE "${morphopt_${lib}}")
+target_compile_features(morphopt_kernel PUBLIC cxx_std_20)
+target_include_directories(morphopt_kernel PUBLIC src/include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_include_directories(morphopt_kernel SYSTEM PUBLIC "${MORPHOPT_JSON_INCLUDE_DIR}" "${CPGEO_INCLUDE}"
+    "${TORCHFEA_ROOT}/src/include" "${TORCHFEA_ROOT}/modules" "${LIBTORCH_ROOT}/include"
+    "${LIBTORCH_ROOT}/include/torch/csrc/api/include")
+target_include_directories(morphopt_kernel SYSTEM PRIVATE "${VTK_INCLUDE}")
+target_precompile_headers(morphopt_kernel PRIVATE <controller.h> <nlohmann/json.hpp>)
+foreach(runtime GMSH MKL)
+    if(MORPHOPT_${runtime})
+        target_compile_definitions(morphopt_kernel PRIVATE MORPHOPT_${runtime}="${MORPHOPT_${runtime}}")
+    endif()
+endforeach()
+target_link_libraries(morphopt_kernel PUBLIC "${CPGEO_LIBRARY}"
+    "${TORCHFEA_BUILD}/modules/cad/libtorchfea_cad.a"
+    "${TORCHFEA_BUILD}/modules/sensitivity/libtorchfea_sensitivity.a"
+    # Keep all element and material registrations needed by the archive reader.
+    -Wl,--whole-archive "${TORCHFEA_BUILD}/libtorchfea_kernel.a" -Wl,--no-whole-archive
+    "${MORPHOPT_ZIP}" "${MORPHOPT_QHULL}" ${VTK_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
+foreach(lib torch_cpu c10 torch_cuda)
+    find_library(morphopt_${lib} ${lib} PATHS "${LIBTORCH_ROOT}/lib" NO_DEFAULT_PATH)
+    if(morphopt_${lib})
+        if(lib STREQUAL torch_cuda)
+            # CUDA backends register at load time, even without a direct symbol reference.
+            target_link_libraries(morphopt_kernel PUBLIC -Wl,--push-state,--no-as-needed "${morphopt_${lib}}" -Wl,--pop-state)
+        else()
+            target_link_libraries(morphopt_kernel PUBLIC "${morphopt_${lib}}")
+        endif()
+    elseif(NOT lib STREQUAL torch_cuda)
+        message(FATAL_ERROR "Missing LibTorch library: ${lib}")
+    endif()
 endforeach()
 
-# Keep ATen out of the global symbol scope used by TorchFEA's native linear solver.
-add_library(morphopt_runtime SHARED src/cli/main.cpp)
-target_link_libraries(morphopt_runtime PRIVATE morphopt_kernel)
-set_target_properties(morphopt_runtime PROPERTIES OUTPUT_NAME morphopt)
-add_executable(morphopt src/cli/launcher.cpp)
-target_compile_features(morphopt PRIVATE cxx_std_20)
-target_link_libraries(morphopt PRIVATE Python::Python ${CMAKE_DL_LIBS})
-add_dependencies(morphopt morphopt_runtime)
-set_target_properties(morphopt morphopt_runtime PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
-install(TARGETS morphopt morphopt_runtime RUNTIME DESTINATION bin LIBRARY DESTINATION bin)
-
+add_executable(morphopt src/cli/main.cpp)
+target_link_libraries(morphopt PRIVATE morphopt_kernel)
+set_target_properties(morphopt PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+install(TARGETS morphopt RUNTIME DESTINATION bin)
 include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)

@@ -4,7 +4,7 @@
 #include "optcore/modelparams/geometry.h"
 #include "optcore/modelparams/materialsparams.h"
 
-#include <pybind11/pytypes.h>
+#include <controller.h>
 
 #include <filesystem>
 
@@ -33,9 +33,8 @@ namespace morphopt
 
         /// Assemble the meshed geometry, materials and FEA components.
         ///
-        /// @param[in] p_cache Task cache directory.
         /// @return Initialized TorchFEA controller for the current design.
-        pybind11::object create_feamodel(const std::filesystem::path &p_cache);
+        std::unique_ptr<torchfea::FEAController> create_feamodel();
 
         /// Persist the updated geometry after a completed outer step.
         ///

@@ -1,17 +1,15 @@
 #include "opt_runner.h"
 #include "optcore/python_variable.h"
 
-#include <pybind11/embed.h>
-
 #include <iostream>
 #include <string_view>
 
-/// Validate a single MorphOpt task and print the assembled configuration.
+/// Validate a task, start an optimization or resume a saved run.
 ///
 /// @param[in] p_argc Argument count.
 /// @param[in] p_argv Executable, command and task path.
 /// @return Zero for a valid task, one on input errors and two on invalid usage.
-extern "C" __attribute__((visibility("default"))) int morphopt_main(int p_argc, char **p_argv)
+int main(int p_argc, char **p_argv)
 {
     if (p_argc < 3 || (std::string_view(p_argv[1]) == "check" && p_argc != 3))
     {
@@ -26,18 +24,7 @@ extern "C" __attribute__((visibility("default"))) int morphopt_main(int p_argc, 
             return morphopt::optimize(p_argc, p_argv);
         }
         const auto task = morphopt::load_task(p_argv[2]);
-        if (!task.m_objfun.m_python.empty())
-        {
-            pybind11::scoped_interpreter interpreter{};
-            try
-            {
-                morphopt::PythonVariables::check(task.m_objfun);
-            }
-            catch (const pybind11::error_already_set &error)
-            {
-                throw std::runtime_error(error.what());
-            }
-        }
+        morphopt::PythonVariables::check(task.m_objfun);
         std::cout << "Task: " << task.m_label << "\nDevice: " << task.m_device << '\n';
         for (const auto &part : task.m_params.m_geometry.interfaces())
         {

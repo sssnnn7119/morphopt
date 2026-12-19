@@ -1,15 +1,17 @@
 #pragma once
-
-#include <pybind11/pybind11.h>
+#include <filesystem>
+#include <format>
+#include <string_view>
 
 namespace morphopt
 {
-    /// Access a child of the worker's logger while holding the Python GIL.
-    ///
-    /// @param[in] p_name Module path under morphopt.
-    /// @return Python logger sharing the worker's console and file handlers.
-    inline pybind11::object logger(const std::string &p_name)
-    {
-        return pybind11::module_::import("logging").attr("getLogger")("morphopt." + p_name);
-    }
+    /// Open the log for this worker in append mode.
+    /// @param[in] p_path Log file in the run folder.
+    void open_log(const std::filesystem::path &p_path);
+
+    /// Emit a diagnostic with a stable component name.
+    /// @param[in] p_component Component emitting this message.
+    /// @param[in] p_message Formatted text.
+    /// @param[in] p_level Log severity.
+    void log_message(std::string_view p_component, std::string_view p_message, std::string_view p_level = "INFO");
 }

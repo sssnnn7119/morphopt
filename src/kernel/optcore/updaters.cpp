@@ -33,33 +33,21 @@ namespace morphopt
         /// @param[in] p_step One-based inner iteration.
         void log_status(const BaseUpdater &p_updater, const std::vector<Tensor> &p_terms, int p_step)
         {
-            py::gil_scoped_acquire lock;
-            py::list headers, row, rows;
-            headers.append("Iteration");
-            headers.append("Total");
-            headers.append(p_updater.m_objective_name);
-            row.append(std::to_string(p_step) + "/" + std::to_string(p_updater.m_max_step_iter));
             double total = p_terms.front().item<double>();
-            std::vector<double> values{total};
-            for (std::size_t i = 0; i < p_updater.m_constraint_weights.size(); ++i)
+            std::string columns = "| Iteration | Total | " + p_updater.m_objective_name + " |";
+            std::string values = std::format(" {:.8e} |", total);
+            for (size_t i = 0; i < p_updater.m_constraint_weights.size(); ++i)
             {
-                auto &term = p_updater.m_constraint_weights[i];
-                headers.append(term.m_name);
-                values.push_back(term.m_value * p_terms[i + 1].item<double>());
-                total += values.back();
+                const auto &term = p_updater.m_constraint_weights[i];
+                double value = term.m_value * p_terms[i + 1].item<double>();
+                total += value;
+                columns += " " + term.m_name + " |";
+                values += std::format(" {:.8e} |", value);
             }
-            py::object format = py::str("{:.6e}").attr("format");
-            row.append(format(total));
-            for (auto value : values)
-            {
-                row.append(format(value));
-            }
-            rows.append(row);
-            auto table = py::module_::import("tabulate")
-                             .attr("tabulate")(rows, py::arg("headers") = headers, py::arg("tablefmt") = "grid");
-            py::print(py::str("\033[F\033[K").attr("__mul__")(4), py::arg("end") = "\r");
-            py::print(table, py::arg("end") = "\r");
-            logger("optcore.updaters").attr("debug")("\n%s", table);
+            log_message(
+                "optcore.updaters",
+                std::format("\n{}\n| {}/{} | {:.8e} |{}", columns, p_step, p_updater.m_max_step_iter, total, values),
+                "DEBUG");
         }
 
         /// Positive-curvature pairs retained by one L-BFGS solve.
@@ -258,12 +246,8 @@ namespace morphopt
     {
         Optimizer::LBFGS optimizer{{*this, p_scale}, {}};
         ++this->m_solve_count;
-        {
-            py::gil_scoped_acquire lock;
-            logger("optcore.updaters")
-                .attr("info")("Updating %s: subproblem solve %d, at most %d steps.", this->m_interface_name,
-                              this->m_solve_count, this->m_max_step_iter);
-        }
+        log_message("optcore.updaters", std::format("Updating {}: subproblem solve {}, at most {} steps.",
+                                                    m_interface_name, m_solve_count, m_max_step_iter));
         auto current = optimizer.evaluate(p_origin, std::numeric_limits<double>::infinity());
         detail::require(current.has_value(), "Invalid shape gradient or merit");
         int small = 0;
@@ -274,8 +258,7 @@ namespace morphopt
             small = displacement < 1e-10 ? small + 1 : 0;
             if (small > 10)
             {
-                py::gil_scoped_acquire lock;
-                logger("optcore.updaters").attr("info")("Stopping after %d consecutive small steps.", small);
+                log_message("optcore.updaters", std::format("Stopping after {} consecutive small steps.", small));
                 break;
             }
             if (steps % 10 == 0)

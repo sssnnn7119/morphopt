@@ -3,7 +3,6 @@
 #include "shapeopt/update_boundary_part.h"
 #include "shapeopt/objectivefuncs/boundarys.h"
 
-#include <pybind11/embed.h>
 #include <torch/csrc/autograd/autograd.h>
 
 #include <cmath>
@@ -41,11 +40,8 @@ namespace
 /// @return Zero when the analytic and finite difference derivatives agree.
 int main(int, char **p_argv)
 {
-    namespace py = pybind11;
-    py::scoped_interpreter interpreter;
     try
     {
-        py::module_::import("torch");
         auto task = morphopt::load_task(p_argv[1]);
         auto &part = dynamic_cast<morphopt::BoundaryPart &>(task.m_params.m_geometry.interface("actuator"));
         auto &update = dynamic_cast<morphopt::UpdaterBoundaryPart &>(*task.m_updater.m_geometry.at("actuator"));
@@ -58,24 +54,20 @@ int main(int, char **p_argv)
             auto spec = dynamic_cast<const morphopt::CPGEOSurface &>(*surface);
             spec.m_seed_size = 2;
             auto &mesh = meshes.emplace_back(spec, std::filesystem::path{});
-            long rows = mesh.m_nodes.shape(0);
-            mesh.m_volume_ids = morphopt::Array<long>(rows);
-            std::iota(mesh.m_volume_ids.mutable_data(), mesh.m_volume_ids.mutable_data() + rows, 0L);
-            morphopt::Array<double> field({rows, 3L});
-            for (long j = 0; j < field.size(); ++j)
-            {
-                field.mutable_data()[j] = std::cos(0.15 * j);
-            }
+            const auto rows = static_cast<int64_t>(mesh.m_nodes.size());
+            mesh.m_volume_ids.resize(rows);
+            std::iota(mesh.m_volume_ids.begin(), mesh.m_volume_ids.end(), 0L);
+            auto field = at::cos(0.15 * at::arange(rows * 3, at::kDouble)).reshape({rows, 3});
             mesh.pullback(field);
             count += mesh.m_gradient.size();
-            auto basis = mesh.m_model.attr("basis_reference")(mesh.m_reference, 1);
-            morphopt::GroupedBasis map(basis, false, at::Device("cpu"));
-            auto controls = morphopt::tensor(mesh.m_snapshot.attr("control_points").cast<morphopt::Array<double>>(),
-                                             at::Device("cpu"));
-            auto gradient = morphopt::tensor(morphopt::matrix(mesh.m_gradient), at::Device("cpu"));
+            morphopt::GroupedBasis map(*mesh.basis(mesh.m_reference, CPGEO_BASIS_FIRST), false, at::Device("cpu"));
+            const auto &net = mesh.m_snapshot->m_control_mesh;
+            auto controls = at::from_blob(const_cast<double *>(net.m_vertices),
+                                          {static_cast<int64_t>(net.m_vertex_count), 3}, at::kDouble);
+            auto gradient = at::from_blob(mesh.m_gradient.data(), controls.sizes(), at::kDouble);
             auto samples = map(controls).select(1, 2);
-            auto value = (morphopt::tensor(field, at::Device("cpu")) * samples).sum();
-            if (!at::allclose(samples, morphopt::tensor(mesh.m_nodes, at::Device("cpu")), 1e-10, 1e-10) ||
+            auto value = (field * samples).sum();
+            if (!at::allclose(samples, at::from_blob(mesh.m_nodes.data(), {rows, 3}, at::kDouble), 1e-10, 1e-10) ||
                 !at::allclose(value, (controls * gradient).sum(), 1e-10, 1e-10))
             {
                 throw std::runtime_error("CPGEO evaluation or transpose mismatch");
@@ -84,11 +76,9 @@ int main(int, char **p_argv)
         for (const auto &mesh : meshes)
         {
             morphopt::ShapeSamples block(mesh, at::Device("cpu"), true, true);
-            py::gil_scoped_release release;
             check_transpose(block);
         }
         update.reinitialize("cpu");
-        py::gil_scoped_release release;
         update.m_tolerance = 0.05;
         auto grid = at::arange(count * 3, at::kDouble).view({count, 3});
         auto direction = at::sin(grid * 0.25);

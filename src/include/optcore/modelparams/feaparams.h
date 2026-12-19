@@ -32,12 +32,12 @@ namespace morphopt
         ///
         /// @param[in] p_assembly Geometry and instances for the current design.
         /// @return Controller ready for material assignment.
-        pybind11::object create_fea(const pybind11::object &p_assembly) const;
+        std::unique_ptr<torchfea::FEAController> create_fea(torchfea::AssemblyDefinition p_assembly) const;
 
         /// Resolve load parameters for one named step.
         ///
         /// @param[in] p_step Registered load case.
         /// @return TorchFEA work condition for this case.
-        pybind11::object work_condition(const std::string &p_step) const;
+        torchfea::WorkCondition work_condition(const std::string &p_step) const;
     };
 }

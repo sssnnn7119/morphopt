@@ -7,7 +7,6 @@
 
 namespace morphopt
 {
-    class PythonVariables;
 
     /// Own the components initialized from one .morph task.
     struct Controller
@@ -27,7 +26,7 @@ namespace morphopt
         /// @param[in] p_task Parsed task document.
         explicit Controller(const Json &p_task);
 
-        /// Run consecutive outer steps in the active worker interpreter.
+        /// Run consecutive outer steps in the current worker.
         ///
         /// @param[in] p_root Timestamped result directory.
         /// @param[in] p_count Number of additional steps.
@@ -43,9 +42,8 @@ namespace morphopt
         /// Build, solve, differentiate and update the current design.
         ///
         /// @param[in] p_root Timestamped result directory.
-        /// @param[in] p_variables Compiled custom objective variables.
         /// @return History row ready for commit.
-        Json step(const std::filesystem::path &p_root, const PythonVariables &p_variables);
+        Json step(const std::filesystem::path &p_root);
 
         /// Write all component checkpoints before publishing the history row.
         ///

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace morphopt
 {
@@ -44,26 +45,52 @@ namespace morphopt
         }
         auto points = at::cat(positions).cpu().contiguous();
         auto data = points.data_ptr<double>();
-        auto tree = py::module_::import("scipy.spatial").attr("KDTree")(Array<double>({points.size(0), 3L}, data));
-        Array<long> pairs = tree.attr("query_pairs")(radius, py::arg("output_type") = "ndarray").cast<Array<long>>();
         std::vector<long> left, right;
         std::vector<double> gaps;
-        for (long k = 0; k < pairs.shape(0); ++k)
+        // Each pair within the cutoff lies in the current cell or one of its 26 neighbors.
+        std::map<std::array<long, 3>, std::vector<long>> cells;
+        for (long b = 0; radius > 0 && b < points.size(0); ++b)
         {
-            long a = pairs.at(k, 0), b = pairs.at(k, 1);
-            double required = this->m_min_distance[owner[a]][owner[b]];
-            double length = std::hypot(data[3 * a] - data[3 * b], data[3 * a + 1] - data[3 * b + 1],
-                                       data[3 * a + 2] - data[3 * b + 2]);
-            if (owner[a] == owner[b] && length <= 0.3 * radius)
+            std::array<long, 3> key;
+            for (int k = 0; k < 3; ++k)
             {
-                continue;
+                key[k] = long(std::floor(data[3 * b + k] / radius));
             }
-            left.push_back(a);
-            right.push_back(b);
-            gaps.push_back(required);
+            for (long x = key[0] - 1; x <= key[0] + 1; ++x)
+            {
+                for (long y = key[1] - 1; y <= key[1] + 1; ++y)
+                {
+                    for (long z = key[2] - 1; z <= key[2] + 1; ++z)
+                    {
+                        auto found = cells.find({x, y, z});
+                        if (found == cells.end())
+                        {
+                            continue;
+                        }
+                        for (long a : found->second)
+                        {
+                            double d2 = 0;
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                double d = data[3 * a + k] - data[3 * b + k];
+                                d2 += d * d;
+                            }
+                            if (d2 > radius * radius || (owner[a] == owner[b] && d2 <= 0.09 * radius * radius))
+                            {
+                                continue;
+                            }
+                            left.push_back(a);
+                            right.push_back(b);
+                            gaps.push_back(m_min_distance[owner[a]][owner[b]]);
+                        }
+                    }
+                }
+            }
+            cells[key].push_back(b);
         }
-        logger("shapeopt.objectivefuncs.distancesurface")
-            .attr("debug")("Distance Objective Function: %d point pairs within threshold %s", left.size(), radius);
+        log_message("shapeopt.objectivefuncs.distancesurface",
+                    std::format("Distance Objective Function: {} point pairs within threshold {}", left.size(), radius),
+                    "DEBUG");
         this->m_first = at::tensor(left, at::kLong).to(device);
         this->m_second = at::tensor(right, at::kLong).to(device);
         this->m_required = at::tensor(gaps, at::kDouble).to(device);

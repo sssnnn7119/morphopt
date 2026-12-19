@@ -2,9 +2,9 @@
 
 #include "optcore/history.h"
 #include "optcore/logging.h"
+#include "optcore/python_variable.h"
 
-#include <pybind11/embed.h>
-#include <pybind11/stl.h>
+#include <logging.h>
 
 #include <charconv>
 #include <chrono>
@@ -22,7 +22,6 @@
 namespace morphopt
 {
     namespace fs = std::filesystem;
-    namespace py = pybind11;
 
     namespace
     {
@@ -88,19 +87,7 @@ namespace morphopt
                 fs::create_directories(root / dir);
             }
             fs::copy_file(p_binary, root / "scripts/morphopt/morphopt");
-            fs::copy_file(p_binary.parent_path() / "libmorphopt.so", root / "scripts/morphopt/libmorphopt.so");
             std::ofstream(root / definition) << p_document.dump(2) << '\n';
-            std::ofstream(root / "scripts/MAIN_SCRIPT_FOR_RESTART.py")
-                << R"PY("""Resume the archived C++ task using the installed Python dependencies."""
-import os
-from pathlib import Path
-import sys
-
-if __name__ == "__main__":
-    scripts = Path(__file__).resolve().parent
-    program = scripts / "morphopt" / "morphopt"
-    os.execv(program, [str(program), "resume", str(scripts.parent), *sys.argv[1:]])
-)PY";
             std::ofstream windows(root / "Open MorphOpt.cmd", std::ios::binary);
             for (char c : std::string_view(R"CMD(@echo off
 setlocal DisableDelayedExpansion
@@ -140,7 +127,7 @@ Exec=sh -c "if command -v morphopt-ui >/dev/null; then exec morphopt-ui --result
             return root;
         }
 
-        /// Execute consecutive updates inside a fresh embedded interpreter.
+        /// Execute consecutive updates in a fresh native worker.
         ///
         /// @param[in] p_root Result directory.
         /// @param[in] p_count Number of additional updates.
@@ -148,10 +135,7 @@ Exec=sh -c "if command -v morphopt-ui >/dev/null; then exec morphopt-ui --result
         void worker(const fs::path &p_root, int p_count, const std::string &p_device)
         {
             const auto log = p_root / "log";
-            setenv("MKL_THREADING_LAYER", "GNU", 1);
-            setenv("OMP_NUM_THREADS", "4", 0);
-            setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
-            py::scoped_interpreter interpreter(false, 0, nullptr, false);
+            open_log(log / "morphopt.log");
             try
             {
                 auto task = load_task(p_root / definition);
@@ -161,38 +145,13 @@ Exec=sh -c "if command -v morphopt-ui >/dev/null; then exec morphopt-ui --result
                     task.m_device = task.m_updater.m_device = p_device;
                     task.m_solver.m_process_devices = {p_device};
                 }
-                auto logging = py::module_::import("logging");
-                auto root = logging.attr("getLogger")("morphopt");
-                root.attr("setLevel")(10);
-                root.attr("handlers").attr("clear")();
-                root.attr("propagate") = false;
-                auto console = logging.attr("StreamHandler")();
-                console.attr("setLevel")(20);
-                console.attr("setFormatter")(logging.attr("Formatter")("%(asctime)s | %(levelname)-7s | %(message)s",
-                                                                       py::arg("datefmt") = "%Y-%m-%d %H:%M:%S"));
-                root.attr("addHandler")(console);
-                auto file = logging.attr("FileHandler")((log / "morphopt.log").string(), py::arg("encoding") = "utf-8");
-                file.attr("setLevel")(10);
-                file.attr("setFormatter")(
-                    logging.attr("Formatter")("%(asctime)s | %(levelname)-7s | %(name)s | %(message)s"));
-                root.attr("addHandler")(file);
-                auto torchfea = py::module_::import("torchfea");
-                auto torch = py::module_::import("torch");
-                torch.attr("set_default_dtype")(torch.attr("float64"));
-                for (const auto &device : task.m_solver.m_process_devices)
-                {
-                    torch.attr("empty")(0, py::arg("device") = device);
-                }
-                torch.attr("empty")(0, py::arg("device") = task.m_updater.m_device);
-                torchfea.attr("enable_logging")(py::arg("log_file") = (log / "torchfea.log").string(),
-                                                py::arg("file_log_level") = 10);
+                torchfea::enable_logging(torchfea::LogLevel::info, log / "torchfea.log", torchfea::LogLevel::debug);
                 task.opt_loop(p_root, p_count);
             }
             catch (const std::exception &error)
             {
-                logger("opt_runner")
-                    .attr("error")("Optimization worker failed; result folder: %s\n%s", p_root.string(), error.what());
-                throw std::runtime_error(error.what());
+                log_message("opt_runner", error.what(), "ERROR");
+                throw;
             }
         }
     }
@@ -262,6 +221,7 @@ Exec=sh -c "if command -v morphopt-ui >/dev/null; then exec morphopt-ui --result
         }
         const Controller task(document);
         validate_task(task);
+        PythonVariables::check(task.m_objfun);
         if (fresh)
         {
             root = create_run(task, document, binary);
@@ -269,13 +229,22 @@ Exec=sh -c "if command -v morphopt-ui >/dev/null; then exec morphopt-ui --result
         std::cout << "Result: " << root.string() << std::endl;
         int lock = open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         require(lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0, "Cannot lock output directory");
+        // Pass runtime choices to the new process before any numerical library initializes.
+        setenv("MKL_THREADING_LAYER", "GNU", 0);
+        setenv("OMP_NUM_THREADS", "4", 0);
+#ifdef MORPHOPT_MKL
+        setenv("PYPARDISO_MKL_RT", MORPHOPT_MKL, 0);
+#endif
+#ifdef MORPHOPT_GMSH
+        setenv("TORCHFEA_GMSH_LIBRARY", MORPHOPT_GMSH, 0);
+#endif
         const auto supervisor = getpid();
         const int initial = History::committed(root);
         int current = initial, retries = 0;
         while (!count || current - initial < count)
         {
             const int interval = static_cast<int>(task.m_restart_per_iteration);
-            // The Python loop yields at iteration two and one iteration before each period.
+            // Recycle the worker at iteration two and one iteration before each period.
             int budget = interval - (current + 1) % interval;
             if (current < 2)
             {

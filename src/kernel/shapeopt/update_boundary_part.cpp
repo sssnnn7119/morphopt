@@ -7,6 +7,7 @@
 #include "shapeopt/strategies.h"
 #include "shapeopt/surfaces/grouped_basis.h"
 
+#include "shapeopt/surfaces/npz.h"
 #include <algorithm>
 #include <numbers>
 #include <set>
@@ -151,7 +152,7 @@ namespace morphopt
 
     Tensor UpdaterBoundaryPart::update()
     {
-        py::gil_scoped_release release;
+
         std::vector<Tensor> gradients;
         for (const auto &block : this->m_blocks)
         {
@@ -168,8 +169,9 @@ namespace morphopt
         {
             auto points = accepted[i].cpu().contiguous();
             detail::require(points.isfinite().all().item<bool>(), "Nonfinite updated controls");
-            this->m_part.m_meshes[i].m_model.attr("set_control_points")(
-                Array<double>({points.size(0), 3L}, points.data_ptr<double>()));
+            check_cpgeo(cpgeo_surface_set_control_points(this->m_part.m_meshes[i].m_model.get(),
+                                                         points.data_ptr<double>(), points.size(0), false),
+                        "update controls");
         }
         this->m_blocks.clear();
         for (const auto &constraint : this->m_constraints_funcs)
@@ -185,12 +187,12 @@ namespace morphopt
     {
         const auto step = std::to_string(p_step);
         fs::create_directories(p_folder);
-        auto np = py::module_::import("numpy");
-        py::list lengths;
-        for (const auto &mesh : this->m_part.m_meshes)
+        Arrays limits;
+        for (const auto &mesh : m_part.m_meshes)
         {
-            lengths.append(np.attr("full")(py::len(mesh.m_snapshot.attr("control_points")), this->m_max_step_length));
+            limits["arr_" + std::to_string(limits.size())] =
+                at::full({long(mesh.m_snapshot->m_control_mesh.m_vertex_count)}, m_max_step_length, at::kDouble);
         }
-        np.attr("savez")((p_folder / ("step_length_" + step + ".npz")).string(), *lengths);
+        save_npz(p_folder / ("step_length_" + step + ".npz"), limits);
     }
 }

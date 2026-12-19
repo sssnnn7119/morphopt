@@ -16,9 +16,9 @@ namespace morphopt
             detail::require(this->m_elementname.empty(), "Only whole-part materials are supported");
         }
 
-        /// Assign material and density before controller initialization.
+        /// Assign the constitutive model before controller initialization.
         ///
         /// @param[in,out] p_fe TorchFEA controller with registered parts.
-        void set_materials(const pybind11::object &p_fe) const override;
+        void set_materials(torchfea::FEAController &p_fe) const override;
     };
 }

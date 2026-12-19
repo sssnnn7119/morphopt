@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <utility>
 
-#include <pybind11/stl.h>
-
 namespace morphopt
 {
     Part::Part(const Json &p_part, const std::string &p_geometry_kind)
@@ -38,14 +36,14 @@ namespace morphopt
         this->m_instances.push_back(std::move(p_instance));
     }
 
-    void Part::add_to_assembly(const pybind11::object &p_assembly, const std::filesystem::path &p_cache)
+    void Part::add_to_assembly(torchfea::AssemblyDefinition &p_assembly)
     {
-        const auto torchfea = pybind11::module_::import("torchfea");
-        p_assembly.attr("add_part")(this->build_part(p_cache / this->m_name), this->m_name);
+        p_assembly.add_part(this->build_part(), this->m_name);
         for (const auto &instance : this->instances())
         {
-            auto pose = torchfea.attr("InstanceParameters")(instance.m_translation, instance.m_rotation);
-            p_assembly.attr("add_instance")(torchfea.attr("InstanceDefinition")(this->m_name, pose), instance.m_name);
+            torchfea::InstanceParameters pose(at::tensor(instance.m_translation, at::kDouble),
+                                              at::tensor(instance.m_rotation, at::kDouble));
+            p_assembly.add_instance(torchfea::InstanceDefinition(this->m_name, std::move(pose)), instance.m_name);
         }
     }
 }

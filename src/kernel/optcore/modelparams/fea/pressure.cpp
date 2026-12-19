@@ -1,6 +1,6 @@
 #include "optcore/modelparams/fea/pressure.h"
 
-#include <pybind11/stl.h>
+#include <assembly/loads/pressure.h>
 
 namespace morphopt
 {
@@ -12,16 +12,14 @@ namespace morphopt
         detail::require(part.m_surface_sets.contains(this->m_surface_name), "Unknown surface for " + this->m_name);
     }
 
-    void Pressure::modify_fea(const pybind11::object &p_fe) const
+    void Pressure::modify_fea(torchfea::FEAController &p_fe) const
     {
-        const auto torchfea = pybind11::module_::import("torchfea");
-        p_fe.attr("definition")
-            .attr("add_load")(torchfea.attr("PressureDefinition")(this->m_instance_name, this->m_surface_name),
-                              this->m_name);
+        p_fe.get_definition().add_load(torchfea::PressureDefinition(this->m_instance_name, this->m_surface_name),
+                                       this->m_name);
     }
 
-    pybind11::object Pressure::load_parameters(const std::vector<double> &p_values) const
+    std::shared_ptr<const torchfea::LoadParameters> Pressure::load_parameters(const std::vector<double> &p_values) const
     {
-        return pybind11::module_::import("torchfea").attr("PressureParameters")(p_values.at(0));
+        return std::make_shared<torchfea::PressureParameters>(at::scalar_tensor(p_values.at(0), at::kDouble));
     }
 }

@@ -4,7 +4,7 @@
 #include "shapeopt/surfaces/base_surface.h"
 #include "shapeopt/surfaces/control_mesh.h"
 
-#include <pybind11/pytypes.h>
+#include <controller.h>
 
 #include <filesystem>
 #include <memory>
@@ -28,9 +28,8 @@ namespace morphopt
 
         /// Generate a tetrahedral part and bind its CPGEO boundary nodes.
         ///
-        /// @param[in] p_cache Directory for the STL inputs.
         /// @return TorchFEA part with named boundary and end sets.
-        pybind11::object build_part(const std::filesystem::path &p_cache) override;
+        torchfea::PartDefinition build_part() override;
 
         /// Initialize, restore or refresh geometry for the next solve.
         ///

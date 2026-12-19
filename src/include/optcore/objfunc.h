@@ -2,7 +2,7 @@
 
 #include "optcore/modelparams/params.h"
 
-#include <pybind11/pytypes.h>
+#include <controller.h>
 
 #include <filesystem>
 #include <map>
@@ -12,7 +12,6 @@
 
 namespace morphopt
 {
-    class PythonVariables;
 
     /// Input contract for an inline, differentiable scalar callback.
     struct PythonVariable
@@ -43,10 +42,9 @@ namespace morphopt
 
         std::vector<std::pair<char, std::string>> m_terms; ///< Signed contributions in expression order.
 
-        pybind11::object m_fe;         ///< Live controller, empty outside the worker.
-        pybind11::object m_fe_results; ///< Converged results by step.
-        double m_value = 0;            ///< Current objective value.
-        Json m_metrics;                ///< Named scalar responses for the history row.
+        std::unique_ptr<torchfea::FEAController> m_fe; ///< Live controller, empty outside the worker.
+        double m_value = 0;                            ///< Current objective value.
+        Json m_metrics;                                ///< Named scalar responses for the history row.
 
         /// Check the expression and collect the selected TorchFEA dependencies.
         ///
@@ -54,11 +52,23 @@ namespace morphopt
         /// @param[in] p_params Registered model and load cases.
         ObjectiveFunction(const Json &p_definition, const Params &p_params);
 
+        /// Compute the nodal derivative on an existing equilibrium and record the scalar responses.
+        /// @param[in] p_definition Solved finite element model.
+        /// @param[in] p_results Converged load cases.
+        /// @param[in] p_part Design part name.
+        /// @param[in] p_folder Archive shared with the optional Python process.
+        /// @param[in] p_step One-based archive index.
+        /// @return CPU gradient with one xyz row per design node.
+        at::Tensor design_gradient(const torchfea::AssemblyDefinition &p_definition,
+                                   const std::vector<torchfea::StaticResult> &p_results, const std::string &p_part,
+                                   const std::filesystem::path &p_folder, int p_step);
+
         /// Differentiate the objective and project nodal sensitivities onto each control mesh.
         ///
         /// @param[in,out] p_params Model whose control gradients are updated.
-        /// @param[in] p_variables Compiled user response functions.
-        void sensitivity_analysis(Params &p_params, const PythonVariables &p_variables);
+        /// @param[in] p_folder Saved finite element model and equilibria.
+        /// @param[in] p_step Current step in the archive.
+        void sensitivity_analysis(Params &p_params, const std::filesystem::path &p_folder, int p_step);
 
         /// Archive the solved model and its load cases.
         ///

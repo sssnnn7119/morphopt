@@ -1,6 +1,6 @@
 #include "optcore/modelparams/fea/contact.h"
 
-#include <pybind11/stl.h>
+#include <assembly/loads/contact_self.h>
 
 namespace morphopt
 {
@@ -12,16 +12,14 @@ namespace morphopt
         detail::require(part.m_surface_sets.contains(this->m_surface_name), "Unknown surface for " + this->m_name);
     }
 
-    void SelfContact::modify_fea(const pybind11::object &p_fe) const
+    void SelfContact::modify_fea(torchfea::FEAController &p_fe) const
     {
-        const auto torchfea = pybind11::module_::import("torchfea");
-        p_fe.attr("definition")
-            .attr("add_load")(torchfea.attr("ContactSelfDefinition")(this->m_instance_name, this->m_surface_name),
-                              this->m_name);
+        p_fe.get_definition().add_load(torchfea::ContactSelfDefinition(this->m_instance_name, this->m_surface_name),
+                                       this->m_name);
     }
 
-    pybind11::object SelfContact::load_parameters(const std::vector<double> &) const
+    std::shared_ptr<const torchfea::LoadParameters> SelfContact::load_parameters(const std::vector<double> &) const
     {
-        return pybind11::module_::import("torchfea").attr("ContactSelfParameters")(1e-5, 40., -0.8, -0.85, 1.5, 0.9);
+        return std::make_shared<torchfea::ContactSelfParameters>();
     }
 }

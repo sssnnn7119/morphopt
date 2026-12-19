@@ -1,6 +1,6 @@
 #include "optcore/modelparams/fea/boundary_condition.h"
 
-#include <pybind11/stl.h>
+#include <assembly/boundarys/boundary_condition.h>
 
 namespace morphopt
 {
@@ -19,12 +19,10 @@ namespace morphopt
         }
     }
 
-    void BoundaryCondition::modify_fea(const pybind11::object &p_fe) const
+    void BoundaryCondition::modify_fea(torchfea::FEAController &p_fe) const
     {
-        const auto torchfea = pybind11::module_::import("torchfea");
-        p_fe.attr("definition")
-            .attr("add_boundary")(torchfea.attr("BoundaryConditionDefinition")(
-                                      this->m_instance_name, this->m_set_nodes_name, this->m_index_dof),
-                                  this->m_name);
+        p_fe.get_definition().add_boundary(
+            torchfea::BoundaryConditionDefinition(this->m_instance_name, this->m_set_nodes_name, this->m_index_dof),
+            this->m_name);
     }
 }

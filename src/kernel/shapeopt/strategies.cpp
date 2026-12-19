@@ -19,13 +19,13 @@ namespace morphopt
         ///
         /// @param[in] p_problem Measured trial.
         /// @return Name-to-peak dictionary for the strategy log.
-        py::dict peaks(const UpdaterBoundaryPart &p_problem)
+        Json peaks(const UpdaterBoundaryPart &p_problem)
         {
-            py::dict result;
+            Json result = Json::object();
             for (const auto &constraint : p_problem.m_constraints_funcs)
             {
                 auto &term = constraint->m_barrier;
-                result[py::str(term.m_name)] = term.m_peak;
+                result[term.m_name] = term.m_peak;
             }
             return result;
         }
@@ -87,17 +87,16 @@ namespace morphopt
             }
         }
         {
-            py::gil_scoped_acquire lock;
-            py::dict weights, penalties;
+            Json weights = Json::object(), penalties = Json::object();
             for (std::size_t i = 0; i < problem.m_constraints_funcs.size(); ++i)
             {
                 auto &term = problem.m_constraints_funcs[i]->m_barrier;
-                weights[py::str(term.m_name)] = problem.m_constraint_weights[i].m_value;
-                penalties[py::str(term.m_name)] = initial[i + 1].item<double>();
+                weights[term.m_name] = problem.m_constraint_weights[i].m_value;
+                penalties[term.m_name] = initial[i + 1].item<double>();
             }
-            logger("shapeopt.strategies")
-                .attr("info")("Shape update: tolerance=%.6g base_weights=%s peak_z=%s base_penalties=%s", tol, weights,
-                              peaks(problem), penalties);
+            log_message("shapeopt.strategies",
+                        std::format("Shape update: tolerance={:.6g} base_weights={} peak_z={} base_penalties={}", tol,
+                                    weights.dump(), peaks(problem).dump(), penalties.dump()));
         }
         double baseline = problem.merit(initial).item<double>();
         for (int stage = 1; stage <= this->m_max_solves; ++stage)
@@ -115,24 +114,10 @@ namespace morphopt
             double current = problem.merit(trial).item<double>();
             detail::require(std::isfinite(current), "Invalid subproblem solution");
             {
-                py::gil_scoped_acquire lock;
-                py::object info = logger("shapeopt.strategies").attr("info");
                 double change = trial.front().item<double>() - initial.front().item<double>();
-                if (repair)
-                {
-                    py::dict origin;
-                    for (const auto &[name, peak] : this->m_peaks)
-                    {
-                        origin[py::str(name)] = peak;
-                    }
-                    info("Shape reconstruction solve 1/%d: physical_change=%.6g peak_z=%s -> %s", this->m_max_solves,
-                         change, origin, peaks(problem));
-                }
-                else
-                {
-                    info("Shape solve %d/%d: physical_change=%.6g peak_z=%s", stage, this->m_max_solves, change,
-                         peaks(problem));
-                }
+                log_message("shapeopt.strategies", std::format("Shape {}solve {}/{}: physical_change={:.8g} peak_z={}",
+                                                               repair ? "reconstruction " : "", stage, m_max_solves,
+                                                               change, peaks(problem).dump()));
             }
             if (problem.m_constraints_funcs.empty() || stage == this->m_max_solves)
             {
@@ -182,17 +167,16 @@ namespace morphopt
                     }
                     term.m_extra = std::min(weight, this->m_weight_change_limit * std::max(1., previous[i]));
                 }
-                py::gil_scoped_acquire lock;
-                py::dict surcharges;
+                Json surcharges;
                 for (auto &constraint : problem.m_constraints_funcs)
                 {
                     auto &term = constraint->m_barrier;
                     if (term.m_extra > 0)
                     {
-                        surcharges[py::str(term.m_name)] = term.m_extra;
+                        surcharges[term.m_name] = term.m_extra;
                     }
                 }
-                logger("shapeopt.strategies").attr("info")("Shape retry: local excess coefficients=%s", surcharges);
+                log_message("shapeopt.strategies", "Shape retry: local excess coefficients=" + surcharges.dump());
             }
         }
         return x;
@@ -243,7 +227,7 @@ namespace morphopt
                             {"design_gradient_norm", this->m_design_gradient_norm},
                             {"penalties", std::move(penalties)}};
         std::filesystem::create_directories(p_folder);
-        detail::publish(p_folder / ("adaptive_weights_" + std::to_string(p_step) + ".json"), detail::encode(state));
+        detail::publish(p_folder / ("adaptive_weights_" + std::to_string(p_step) + ".json"), state.dump());
     }
 
     void AdaptiveShapeUpdate::constraint_weights(UpdaterBoundaryPart &p_updater, const Tensor &p_physical)

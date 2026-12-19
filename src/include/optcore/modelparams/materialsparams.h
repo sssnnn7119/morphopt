@@ -17,9 +17,9 @@ namespace morphopt
         /// @param[in] p_geometry Geometry containing the target parts.
         MaterialsParams(const Json &p_materials, const GeometryParams &p_geometry);
 
-        /// Assign material and density before controller initialization.
+        /// Assign the constitutive model before controller initialization.
         ///
         /// @param[in,out] p_fe TorchFEA controller with registered parts.
-        void set_materials(const pybind11::object &p_fe) const;
+        void set_materials(torchfea::FEAController &p_fe) const;
     };
 }
