@@ -1,0 +1,137 @@
+#include "cli/command.h"
+
+#include "optcore/python_variable.h"
+#include "optcore/task_parser.h"
+
+#include <charconv>
+#include <iostream>
+#include <string_view>
+#include <vector>
+
+namespace
+{
+    /// Read a one-based step or a positive iteration budget.
+    ///
+    /// @param[in] p_text CLI argument.
+    /// @return Positive integer.
+    int number(std::string_view p_text)
+    {
+        int value = 0;
+        auto end = p_text.data() + p_text.size();
+        auto result = std::from_chars(p_text.data(), end, value);
+        morphopt::detail::require(result.ec == std::errc() && result.ptr == end && value > 0,
+                                  "Expected a positive step or iteration count");
+        return value;
+    }
+}
+
+int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
+{
+    const bool compiled = p_define_task != nullptr;
+    using morphopt::detail::require;
+    namespace fs = std::filesystem;
+    const std::string_view command = p_argc > 1 ? p_argv[1] : "";
+    const bool check = command == "check";
+    const bool resume = command == "resume";
+    const bool need_path = resume || !compiled;
+    const int first_option = need_path ? 3 : 2;
+    if ((!check && !resume && command != "run") || p_argc < first_option || (check && p_argc != first_option))
+    {
+        const auto input = compiled ? "" : " TASK.morph";
+        std::cerr << "Usage: " << p_argv[0] << " check" << input << " | run" << input
+                  << " [--output DIR] | resume RUN [--start-step N] [--keep-original]\n"
+                  << "  run/resume: --device DEVICE [--solver-devices D1,D2,...] [--iterations N]\n";
+        return 2;
+    }
+    try
+    {
+        std::string device, output;
+        std::vector<std::string> workers;
+        int count = 0, start_step = 0;
+        bool keep_original = false;
+        for (int i = first_option; i < p_argc; ++i)
+        {
+            const std::string_view option = p_argv[i];
+            if (resume && option == "--keep-original")
+            {
+                keep_original = true;
+                continue;
+            }
+            require(++i < p_argc, "Missing option value");
+            const std::string value = p_argv[i];
+            require(!value.empty(), "Empty option value");
+            if (option == "--iterations")
+            {
+                count = number(value);
+            }
+            else if (option == "--device")
+            {
+                device = value;
+            }
+            else if (option == "--solver-devices")
+            {
+                std::size_t begin = 0;
+                while (true)
+                {
+                    const auto end = value.find(',', begin);
+                    const auto worker = value.substr(begin, end - begin);
+                    require(!worker.empty(), "Empty solver device");
+                    workers.push_back(worker);
+                    if (end == std::string::npos)
+                    {
+                        break;
+                    }
+                    begin = end + 1;
+                }
+            }
+            else if (resume && option == "--start-step")
+            {
+                start_step = number(value);
+            }
+            else if (!resume && option == "--output")
+            {
+                output = value;
+            }
+            else
+            {
+                throw std::invalid_argument("Unsupported option: " + std::string(option));
+            }
+        }
+        require(check || !device.empty(), "Specify --device for run or resume");
+
+        auto task = compiled ? p_define_task() : (resume ? Controller::load(p_argv[2]) : TaskParser(p_argv[2]).parse());
+        if (compiled && resume)
+        {
+            task.m_run_dir = fs::canonical(p_argv[2]);
+        }
+        if (!check)
+        {
+            if (!output.empty())
+            {
+                task.m_result_folder = output;
+            }
+            task.m_solver.set_devices(std::move(workers));
+            task.optimize(device, count, start_step, keep_original);
+            return 0;
+        }
+        PythonVariables::check(task.m_objfun);
+        std::cout << "Task: " << task.m_label << '\n';
+        for (const auto &part : task.m_params.m_geometry.interfaces())
+        {
+            std::cout << "Part: " << part->m_name << " (" << part->m_surface_sets.size() << " surfaces)\n";
+        }
+        std::cout << "Groups: " << Json(task.m_solver.m_task_step_list).dump()
+                  << "\nObjective: " << task.m_objfun.m_expression
+                  << "\nConfiguration checked. No user code or optimization was run.\n";
+        return 0;
+    }
+    catch (const std::exception &error)
+    {
+        if (need_path)
+        {
+            std::cerr << p_argv[2] << ": ";
+        }
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

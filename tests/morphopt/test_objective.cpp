@@ -1,8 +1,104 @@
-#include "opt_runner.h"
+#include "optcore/modelparams/fea/boundary_condition.h"
+#include "optcore/modelparams/fea/point_load.h"
+#include "optcore/modelparams/fea/reference_point.h"
+#include "optcore/modelparams/fea/spring.h"
 #include "optcore/task_parser.h"
+
+#include <part/elements/dimension3/c3d4.h>
+#include <part/elements/materials/yeoh.h>
+#include <topology/fskew_penalty.h>
+#include <topology/weighted_material.h>
 
 #include <iostream>
 #include <iomanip>
+
+namespace
+{
+    /// Verify the task-column convention and derivative through a spring Jacobian.
+    ///
+    /// @param[in] p_folder Private archive shared with the test callback process.
+    void check_spring_jacobian(const std::filesystem::path &p_folder)
+    {
+        using namespace morphopt;
+        FEAParams fea;
+        fea.add_component(std::make_unique<ReferencePoint>("tip", std::array{0., 0., 0.}, true));
+        fea.add_component(
+            std::make_unique<ReferencePointBoundaryCondition>("guide", "tip", std::vector<int64_t>{1, 2, 3, 4, 5}));
+        fea.add_component(std::make_unique<SpringToGround>("anchor", "tip"));
+        fea.add_component(std::make_unique<ConcentratedForce>("force", "tip"));
+        fea.add_step("pull", {{"anchor", {2., 1., 1., 0., 0.}}, {"force", {.2, 0., 0.}}});
+        auto model = fea.create_fea({});
+        model->get_solver().add_step(fea.work_condition("pull"));
+        const auto results = model->solve();
+        model->save_model(p_folder / "femodel_3.tfea");
+        results.front().save(p_folder / "result_pull_iter_3.tres");
+        // Here ux = Px - x0 - L0 + F/k, so d(ux)/dL0 = -1 and d(ux)/dPx = +1.
+        PythonVariable callback{"response",
+                                "def response(states):\n"
+                                "    s = states['pull']\n"
+                                "    j = s.jacobian['anchor'][0]\n"
+                                "    return s.gc[0] * (j[1] + 2*j[2])\n",
+                                {"pull"},
+                                {{"anchor", 1}, {"anchor", 2}}};
+        ObjectiveFunction objective({"pull"}, {{"response", callback}}, {"anchor"}, {}, {{'+', "response"}});
+        objective.validate(fea);
+        const auto &tip = fea.interface("tip");
+        DesignVariables design;
+        design.insert("feamodel/tip", tip.obtain_design_sensitivity_vars());
+        const auto bind = [&](torchfea::AssemblyDefinition &assembly, const DesignVariables &variables)
+        { tip.modify_assembly(variables["feamodel/tip"], assembly); };
+        const auto gradient = objective.design_gradient(model->get_definition(), results, design, bind, p_folder, 3);
+        if (std::abs(objective.m_value - .1) > 1e-10 ||
+            std::abs(gradient["feamodel/tip"][0].item<double>() + 1.) > 1e-10)
+        {
+            throw std::runtime_error("Ground spring sensitivity columns differ from the task order");
+        }
+    }
+
+    /// Compare both adjoints on a wrapped law with an independent element energy.
+    ///
+    /// @param[in] p_folder Directory containing the one-element pressure fixture.
+    /// @param[in,out] p_native Native displacement expression.
+    /// @param[in,out] p_mixed Equivalent expression containing a Python variable.
+    void check_weighted_law(const std::filesystem::path &p_folder, morphopt::ObjectiveFunction &p_native,
+                            morphopt::ObjectiveFunction &p_mixed)
+    {
+        auto model = torchfea::FEAController::load_model(p_folder / "femodel_1.tfea", {at::kCPU});
+        morphopt::DesignVariables design;
+        design.insert("materials/compound", at::tensor({.35, .1, .02, 4.8, .8, .05}, at::kDouble));
+        const auto bind = [](torchfea::AssemblyDefinition &assembly, const morphopt::DesignVariables &variables)
+        {
+            using namespace torchfea;
+            using namespace torchfea::topology;
+            const auto &x = variables["materials/compound"];
+            auto part = std::make_shared<PartDefinition>(*assembly.get_parts().at("actuator"));
+            // Quadratic interpolation gives a nonzero Hessian to the skew penalty.
+            part->m_order = 2;
+            auto block = std::make_shared<C3D4Definition>(part->get_elements().at("C3D4")->m_elems);
+            block->add_material(WeightedMaterialDefinition(YeohDefinition(YeohParameters(x[0], x[1], x[2], x[3])),
+                                                           WeightedMaterialParameters(x[4])),
+                                "matrix");
+            block->add_energy(FSkewPenaltyDefinition(FSkewPenaltyParameters(x[5])), "void");
+            part->set_element(std::move(block), "C3D4");
+            assembly.set_part(std::move(part), "actuator");
+        };
+        auto &definition = model->get_definition();
+        bind(definition, design);
+        const auto results = model->solve();
+        model->save_model(p_folder / "femodel_2.tfea");
+        for (const auto &result : results)
+        {
+            result.save(p_folder / ("result_" + result.m_work_condition.m_name + "_iter_2.tres"));
+        }
+        const auto native = p_native.design_gradient(definition, results, design, bind, p_folder, 2);
+        const auto mixed = p_mixed.design_gradient(definition, results, design, bind, p_folder, 2);
+        const auto &expected = native["materials/compound"];
+        if (!expected.ne(0).all().item<bool>() || !at::allclose(expected, mixed["materials/compound"], 1e-7, 1e-13))
+        {
+            throw std::runtime_error("Python adjoint lost a weighted material or element energy derivative");
+        }
+    }
+}
 
 /// Compare native and mixed objectives on the same two equilibria.
 /// @param[in] p_argc Four for a saved run or ten for the coupled tetrahedron fixture.
@@ -16,8 +112,8 @@ int main(int p_argc, char **p_argv)
         {
             throw std::invalid_argument("Expected two tasks, an archive and optionally six reference values");
         }
-        auto native = morphopt::load_task(p_argv[1]);
-        auto mixed = morphopt::load_task(p_argv[2]);
+        auto native = morphopt::TaskParser(p_argv[1]).parse();
+        auto mixed = morphopt::TaskParser(p_argv[2]).parse();
         const std::filesystem::path folder = p_argv[3];
         auto model = torchfea::FEAController::load_model(folder / "femodel_1.tfea", {at::kCPU});
         std::vector<torchfea::StaticResult> results;
@@ -118,7 +214,7 @@ int main(int p_argc, char **p_argv)
             throw std::runtime_error("Objective mismatch");
         }
         // Reuse both responses in a different order and double their signed contributions.
-        auto repeated = morphopt::load_task(folder / "repeated.morph");
+        auto repeated = morphopt::TaskParser(folder / "repeated.morph").parse();
         const auto twice = repeated.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
         const auto &metrics = repeated.m_objfun.m_metrics;
         const auto &base = native.m_objfun.m_metrics;
@@ -149,6 +245,7 @@ int main(int p_argc, char **p_argv)
                 throw std::runtime_error("Coupled design sensitivity mismatch");
             }
         }
+        check_weighted_law(folder, native.m_objfun, mixed.m_objfun);
         // Direct dependence on the original coordinates must add to the equilibrium terms.
         auto &variable = mixed.m_objfun.m_python.at("positive_ry");
         variable.m_function = "direct";
@@ -210,6 +307,7 @@ int main(int p_argc, char **p_argv)
         {
             throw std::runtime_error("Load Jacobian sensitivity mismatch");
         }
+        check_spring_jacobian(folder);
         return 0;
     }
     catch (const std::exception &error)

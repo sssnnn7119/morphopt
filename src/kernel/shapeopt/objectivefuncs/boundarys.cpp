@@ -4,24 +4,46 @@
 
 namespace morphopt
 {
+    Tensor MinRadius::operator()(const GeometryValues &p_values, double p_tolerance, bool p_probe, bool p_measure)
+    {
+        auto cost = at::zeros({}, p_values.m_positions.front().options());
+        const double width = 0.05 * (1 + p_tolerance);
+        for (std::size_t i = 0; i < p_values.m_positions.size(); ++i)
+        {
+            const auto &block = p_values.m_blocks[i];
+            if (!block.m_active)
+            {
+                continue;
+            }
+            const auto radial = p_values.m_positions[i].narrow(1, 0, 2).norm(2, 1);
+            auto [active, value] = m_barrier.penalty((m_radius - radial) / width, p_probe, p_measure);
+            cost = cost + (block.m_area.index_select(0, active) * value).sum();
+        }
+        return cost;
+    }
+
     Tensor Cylinder::operator()(const GeometryValues &p_values, double p_tolerance, bool p_probe, bool p_measure)
     {
-        auto cost = at::zeros({}, p_values.m_controls.front().options());
+        auto cost = at::zeros({}, p_values.m_positions.front().options());
+        const double width = 0.05 * (1 + p_tolerance);
         auto integrate = [&](const Tensor &z, const Tensor &weight)
         {
-            auto [active, value] = this->m_barrier.penalty(z, p_probe, p_measure);
-            return (weight.index({active}) * value).sum();
+            auto [active, value] = m_barrier.penalty(z / width, p_probe, p_measure);
+            return (weight.index_select(0, active) * value).sum();
         };
-        for (std::size_t i = 0; i < p_values.m_controls.size(); ++i)
+        for (std::size_t i = 0; i < p_values.m_positions.size(); ++i)
         {
+            const auto &block = p_values.m_blocks[i];
+            if (!block.m_active)
+            {
+                continue;
+            }
             const auto &r = p_values.m_positions[i];
-            auto radial = (r.select(1, 0).square() + r.select(1, 1).square()).sqrt() - this->m_radius;
-            auto z = r.select(1, 2);
-            double width = 0.05 * (1 + p_tolerance);
-            const auto &weights = p_values.m_blocks[i].m_area;
-            cost = cost + integrate(radial / width, weights);
-            cost = cost + integrate((this->m_bottom - z) / width, weights);
-            cost = cost + integrate((z - this->m_height) / width, weights);
+            const auto radial = r.narrow(1, 0, 2).norm(2, 1);
+            const auto z = r.select(1, 2);
+            cost = cost + integrate(radial - m_radius, block.m_area);
+            cost = cost + integrate(m_bottom - z, block.m_area);
+            cost = cost + integrate(z - m_height, block.m_area);
         }
         return cost;
     }

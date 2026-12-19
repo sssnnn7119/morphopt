@@ -1,44 +1,11 @@
-#include "opt_runner.h"
-#include "optcore/python_variable.h"
+#include "cli/command.h"
 
-#include <iostream>
-#include <string_view>
-
-/// Validate a task, start an optimization or resume a saved run.
+/// Run a file-based optimization command.
 ///
 /// @param[in] p_argc Argument count.
-/// @param[in] p_argv Executable, command and task path.
-/// @return Zero for a valid task, one on input errors and two on invalid usage.
+/// @param[in] p_argv Command, task or archive path and execution options.
+/// @return Exit status of the requested command.
 int main(int p_argc, char **p_argv)
 {
-    if (p_argc < 3 || (std::string_view(p_argv[1]) == "check" && p_argc != 3))
-    {
-        std::cerr << "Usage: morphopt check TASK.morph | run TASK.morph [--output DIR] | resume RUN [--iterations N] "
-                     "[--device DEVICE]\n";
-        return 2;
-    }
-    try
-    {
-        if (std::string_view(p_argv[1]) != "check")
-        {
-            return morphopt::optimize(p_argc, p_argv);
-        }
-        const auto task = morphopt::load_task(p_argv[2]);
-        morphopt::PythonVariables::check(task.m_objfun);
-        std::cout << "Task: " << task.m_label << "\nDevice: " << task.m_device << '\n';
-        for (const auto &part : task.m_params.m_geometry.interfaces())
-        {
-            std::cout << "Part: " << part->m_name << " (" << part->m_surface_sets.size() << " surfaces)\n";
-        }
-        std::cout << "Workers: " << morphopt::Json(task.m_solver.m_process_devices).dump()
-                  << "\nGroups: " << morphopt::Json(task.m_solver.m_task_step_list).dump()
-                  << "\nUpdater: " << task.m_updater.m_device << "\nObjective: " << task.m_objfun.m_expression
-                  << "\nConfiguration checked. No user code or optimization was run.\n";
-        return 0;
-    }
-    catch (const std::exception &error)
-    {
-        std::cerr << p_argv[2] << ": " << error.what() << '\n';
-        return 1;
-    }
+    return morphopt::run_cli(p_argc, p_argv);
 }

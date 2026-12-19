@@ -69,9 +69,6 @@ if __name__ == "__main__":
     solver["task_step_list"] = [["load_case_1"], ["load_case_1"]]
     check(task, "repeated solver step")
     solver["task_step_list"] = []
-    task["updater_device"] = "cpu"
-    check(task, "updater node")
-    del task["updater_device"]
 
     parts = nodes["geometry"]["children"]
     children = parts[0]["children"]
@@ -123,5 +120,10 @@ if __name__ == "__main__":
     material["part_name"] = "missing"
     check(task, "Invalid material assignment")
     material["part_name"] = "actuator"
+    update = nodes["updater"]["params"]["geometry"][0]
+    objectives = update["objective_functions"]
+    update["objective_functions"] = []
+    check(task, "Missing updater objective")
+    update["objective_functions"] = objectives
     children[0]["params"]["type"] = "brep"
     check(task, "Unsupported surface")

@@ -1,7 +1,15 @@
 #include "optcore/history.h"
 
+#include <algorithm>
+#include <ctime>
+#include <fcntl.h>
 #include <fstream>
+#include <iomanip>
+#include <regex>
 #include <sstream>
+#include <sys/file.h>
+#include <unistd.h>
+#include <vector>
 
 namespace morphopt
 {
@@ -25,6 +33,189 @@ namespace morphopt
         }
 
     }
+
+    History::RunLock::RunLock(const fs::path &p_root) : m_fd(::open(p_root.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC))
+    {
+        if (m_fd < 0 || flock(m_fd, LOCK_EX | LOCK_NB) != 0)
+        {
+            if (m_fd >= 0)
+            {
+                ::close(m_fd);
+            }
+            throw std::runtime_error("Cannot lock output directory: " + p_root.string());
+        }
+    }
+
+    History::RunLock::~RunLock()
+    {
+        ::close(m_fd);
+    }
+
+    namespace
+    {
+        /// Retain a committed prefix, either in place or in a separate archive.
+        ///
+        /// @param[in] p_source Locked run's log directory.
+        /// @param[in] p_target Destination log directory.
+        /// @param[in] p_last Last step to keep, zero for the initial design.
+        void retain_steps(const fs::path &p_source, const fs::path &p_target, int p_last)
+        {
+            // Only match files produced by the kernel. Leave user files and diagnostic logs alone.
+            static const std::regex artifacts[] = {
+                std::regex(R"(params/(\d+)\.jpg)"),
+                std::regex(R"(geometry/[^/]+/Surface-\d+_iter-(\d+)\.npz)"),
+                std::regex(R"(materials/[^/]+/simp_material_iter_(\d+)\.npz)"),
+                std::regex(
+                    R"((?:geometry|material)updater/[^/]+/(?:step_length_|objectives/[^/]+/surrogate_)(\d+)\.npz)"),
+                std::regex(R"(geometryupdater/[^/]+/update_strategy/adaptive_weights_(\d+)\.json)"),
+                std::regex(R"(femodel&results/femodel_(\d+)\.tfea)"),
+                std::regex(R"(femodel&results/design_gradient_(\d+)\.npz)"),
+                std::regex(R"(femodel&results/result_[^/]+_iter_(\d+)\.tres)"),
+                std::regex(R"(views/iteration_(\d+)(?:\.vtm|/(?:iteration_\1_\d+\.vt[pi]|load_cases\.json)))")};
+            const bool copy = p_source != p_target;
+            std::vector<fs::path> discard;
+            for (const auto &entry : fs::recursive_directory_iterator(p_source))
+            {
+                if (entry.is_symlink() || !entry.is_regular_file())
+                {
+                    continue;
+                }
+                const auto relative = entry.path().lexically_relative(p_source).generic_string();
+                std::smatch match;
+                if (std::ranges::none_of(artifacts, [&](const auto &pattern)
+                                         { return std::regex_match(relative, match, pattern); }))
+                {
+                    continue;
+                }
+                const int step = std::stoi(match[1].str());
+                if (copy && step <= p_last)
+                {
+                    const auto target = p_target / relative;
+                    fs::create_directories(target.parent_path());
+                    fs::copy_file(entry.path(), target);
+                }
+                else if (!copy && step > p_last)
+                {
+                    discard.push_back(entry.path());
+                }
+            }
+            std::ifstream input(p_source / "history_record.csv", std::ios::binary);
+            std::string prefix, line;
+            if (p_last > 0 || input)
+            {
+                for (int i = 0; i <= p_last; ++i)
+                {
+                    detail::require(bool(std::getline(input, line)), "Incomplete history prefix");
+                    prefix += line + '\n';
+                }
+                detail::publish(p_target / "history_record.csv", prefix);
+            }
+            for (const auto &path : discard)
+            {
+                fs::remove(path);
+                const auto parent = path.parent_path();
+                if (parent.parent_path() == p_source / "views" && fs::is_empty(parent))
+                {
+                    fs::remove(parent);
+                }
+            }
+        }
+    }
+
+    fs::path History::open(const fs::path &p_parent, const std::string &p_label, const fs::path &p_resume,
+                           int p_start_step, bool p_keep_original)
+    {
+        constexpr auto native_settings = "scripts/native_task.txt";
+        const int last = p_resume.empty() ? 0 : committed(p_resume);
+        detail::require(p_start_step >= 0 && p_start_step <= last + 1, "Invalid start step");
+        m_iteration = p_start_step ? p_start_step - 1 : last;
+        if (!p_resume.empty())
+        {
+            if (m_definition.empty())
+            {
+                std::ifstream input(p_resume / native_settings);
+                std::string label;
+                detail::require(std::getline(input, label) && label == p_label,
+                                "Expected a matching compiled task archive");
+            }
+            if (!p_keep_original)
+            {
+                if (m_iteration < last)
+                {
+                    retain_steps(p_resume / "log", p_resume / "log", m_iteration);
+                }
+                return p_resume;
+            }
+        }
+        const auto now = std::time(nullptr);
+        std::tm local{};
+        localtime_r(&now, &local);
+        std::ostringstream stamp;
+        stamp << std::put_time(&local, "%Y%m%d_%H%M%S");
+        const auto parent = p_resume.empty() ? fs::absolute(p_parent) : p_resume.parent_path();
+        const auto name = p_label + "_T" + stamp.str();
+        auto root = parent / name;
+        for (int suffix = 1; !fs::create_directories(root); ++suffix)
+        {
+            root = parent / (name + "_" + std::to_string(suffix));
+        }
+        for (auto dir : {"cache", "fea", "scripts/morphopt", "log/params", "log/materials", "log/views",
+                         "log/femodel&results", "log/geometry", "log/geometryupdater", "log/materialupdater"})
+        {
+            fs::create_directories(root / dir);
+        }
+        fs::copy_file(fs::canonical("/proc/self/exe"), root / "scripts/morphopt/morphopt");
+        if (m_definition.empty())
+        {
+            detail::publish(root / native_settings, p_label + "\n");
+        }
+        else
+        {
+            detail::publish(root / task_file, m_definition);
+        }
+        if (!p_resume.empty())
+        {
+            retain_steps(p_resume / "log", root / "log", m_iteration);
+        }
+        std::ofstream windows(root / "Open MorphOpt.cmd", std::ios::binary);
+        for (char c : std::string_view(R"CMD(@echo off
+setlocal DisableDelayedExpansion
+for %%I in (morphopt-ui.exe) do if not "%%~$PATH:I"=="" (
+    start "" "%%~$PATH:I" --result "%~dp0."
+    exit /b
+)
+chcp 65001 >nul
+if exist "%USERPROFILE%\.conda\environments.txt" (
+    for /f "usebackq delims=" %%E in ("%USERPROFILE%\.conda\environments.txt") do (
+        if exist "%%E\Scripts\morphopt-ui.exe" (
+            set "PATH=%%E;%%E\Library\bin;%%E\Scripts;%PATH%"
+            start "" "%%E\Scripts\morphopt-ui.exe" --result "%~dp0."
+            exit /b
+        )
+    )
+)
+echo MorphOpt UI was not found on PATH or in the registered Conda environments.
+pause
+exit /b 1
+)CMD"))
+        {
+            if (c == '\n')
+            {
+                windows << '\r';
+            }
+            windows << c;
+        }
+        std::ofstream(root / "Open MorphOpt.desktop") << R"DESKTOP([Desktop Entry]
+Type=Application
+Name=Open MorphOpt result
+Name[zh_CN]=打开 MorphOpt 优化结果
+Terminal=false
+Exec=sh -c "if command -v morphopt-ui >/dev/null; then exec morphopt-ui --result \\"\\$1\\"; fi; while IFS= read -r prefix || [ -n \\"\\$prefix\\" ]; do if [ -x \\"\\$prefix/bin/morphopt-ui\\" ]; then export PATH=\\"\\$prefix/bin:\\$PATH\\"; exec \\"\\$prefix/bin/morphopt-ui\\" --result \\"\\$1\\"; fi; done < \\"\\$HOME/.conda/environments.txt\\"; notify-send MorphOpt \\"MorphOpt UI was not found on PATH or in the registered Conda environments.\\"; exit 1" morphopt %k
+)DESKTOP";
+        fs::permissions(root / "Open MorphOpt.desktop", fs::perms::owner_exec, fs::perm_options::add);
+        return root;
+    }
+
     int History::committed(const fs::path &p_root)
     {
         auto path = p_root / "log/history_record.csv";

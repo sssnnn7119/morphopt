@@ -11,7 +11,7 @@ namespace morphopt
 {
     Distance::Distance(std::vector<std::vector<double>> p_distances) : m_min_distance(std::move(p_distances))
     {
-        m_barrier.m_name = "Distance_0";
+        m_barrier.m_name = "Distance";
         for (const auto &row : m_min_distance)
         {
             detail::require(row.size() == m_min_distance.size(), "Invalid min_distance column count");
@@ -22,36 +22,19 @@ namespace morphopt
         }
     }
 
-    void Distance::initialize(const std::vector<ShapeSamples> &p_blocks)
+    void Distance::for_each_pair(const at::Tensor &p_points, double p_radius,
+                                 const std::function<void(int64_t, int64_t, double)> &p_visit)
     {
-        std::vector<Tensor> positions, areas;
-        std::vector<std::size_t> owner;
-        for (std::size_t i = 0; i < p_blocks.size(); ++i)
-        {
-            const auto &block = p_blocks[i];
-            positions.push_back((*block.m_basis)(block.m_origin).select(1, 2));
-            areas.push_back(block.m_area);
-            owner.insert(owner.end(), block.m_area.size(0), i);
-        }
-        const auto device = positions.front().device();
-        this->m_areas = at::cat(areas);
-        double radius = 0;
-        for (const auto &row : this->m_min_distance)
-        {
-            radius = std::max(radius, 1.5 * *std::max_element(row.begin(), row.end()));
-        }
-        auto points = at::cat(positions).cpu().contiguous();
+        auto points = p_points.cpu().contiguous();
         auto data = points.data_ptr<double>();
-        std::vector<long> left, right;
-        std::vector<double> gaps;
         // Each pair within the cutoff lies in the current cell or one of its 26 neighbors.
         std::map<std::array<long, 3>, std::vector<long>> cells;
-        for (long b = 0; radius > 0 && b < points.size(0); ++b)
+        for (long b = 0; p_radius > 0 && b < points.size(0); ++b)
         {
             std::array<long, 3> key;
             for (int k = 0; k < 3; ++k)
             {
-                key[k] = long(std::floor(data[3 * b + k] / radius));
+                key[k] = long(std::floor(data[3 * b + k] / p_radius));
             }
             for (long x = key[0] - 1; x <= key[0] + 1; ++x)
             {
@@ -72,19 +55,49 @@ namespace morphopt
                                 double d = data[3 * a + k] - data[3 * b + k];
                                 d2 += d * d;
                             }
-                            if (d2 > radius * radius || (owner[a] == owner[b] && d2 <= 0.09 * radius * radius))
+                            if (d2 <= p_radius * p_radius)
                             {
-                                continue;
+                                p_visit(a, b, d2);
                             }
-                            left.push_back(a);
-                            right.push_back(b);
-                            gaps.push_back(m_min_distance[owner[a]][owner[b]]);
                         }
                     }
                 }
             }
             cells[key].push_back(b);
         }
+    }
+
+    void Distance::initialize(const std::vector<ShapeSamples> &p_blocks, const BoundaryPart &)
+    {
+        std::vector<Tensor> positions, areas;
+        std::vector<std::size_t> owner;
+        for (std::size_t i = 0; i < p_blocks.size(); ++i)
+        {
+            const auto &block = p_blocks[i];
+            positions.push_back(block.reference_positions());
+            areas.push_back(block.m_area);
+            owner.insert(owner.end(), block.m_area.size(0), i);
+        }
+        const auto device = positions.front().device();
+        this->m_areas = at::cat(areas);
+        double radius = 0;
+        for (const auto &row : this->m_min_distance)
+        {
+            radius = std::max(radius, 1.5 * *std::max_element(row.begin(), row.end()));
+        }
+        std::vector<int64_t> left, right;
+        std::vector<double> gaps;
+        for_each_pair(at::cat(positions), radius,
+                      [&](int64_t p_a, int64_t p_b, double p_squared)
+                      {
+                          if (owner[p_a] == owner[p_b] && p_squared <= 0.09 * radius * radius)
+                          {
+                              return;
+                          }
+                          left.push_back(p_a);
+                          right.push_back(p_b);
+                          gaps.push_back(this->m_min_distance[owner[p_a]][owner[p_b]]);
+                      });
         log_message("shapeopt.objectivefuncs.distancesurface",
                     std::format("Distance Objective Function: {} point pairs within threshold {}", left.size(), radius),
                     "DEBUG");

@@ -5,9 +5,10 @@
 
 namespace morphopt
 {
-    /// Open the log for this run in append mode.
-    /// @param[in] p_path Log file in the run folder.
-    void open_log(const std::filesystem::path &p_path);
+    /// Open MorphOpt and TorchFEA logs in the current run.
+    ///
+    /// @param[in] p_log Directory containing both log files.
+    void open_log(const std::filesystem::path &p_log);
 
     /// Emit a diagnostic with a stable component name.
     /// @param[in] p_component Component emitting this message.

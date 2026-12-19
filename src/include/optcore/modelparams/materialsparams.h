@@ -8,15 +8,27 @@ namespace morphopt
     class GeometryParams;
 
     /// Material interfaces registered on the model geometry.
-    class MaterialsParams : public BaseParams<BaseMaterial>
+    class MaterialsParams : public BaseParams<BaseMaterial, std::shared_ptr<BaseMaterial>>
     {
     public:
         /// Register a material under its component name.
         ///
         /// @param[in] p_material Owned material assignment.
-        void add_material(std::unique_ptr<BaseMaterial> p_material) { add_interface(std::move(p_material)); }
+        void add_material(std::shared_ptr<BaseMaterial> p_material) { this->add_interface(std::move(p_material)); }
 
-        /// Check that each part has one material.
+        /// Restore updated materials on entry to a resumed run.
+        ///
+        /// @param[in] p_folder Materials log root.
+        /// @param[in] p_step One-based step about to start.
+        void reinitialize(const std::filesystem::path &p_folder, int p_step);
+
+        /// Save all updated material fields.
+        ///
+        /// @param[in] p_folder Materials log root.
+        /// @param[in] p_step Completed outer step.
+        void save(const std::filesystem::path &p_folder, int p_step) const;
+
+        /// Check that assignments cover the parts without duplicating a block.
         ///
         /// @param[in] p_geometry Geometry containing the target parts.
         void validate(const GeometryParams &p_geometry) const;

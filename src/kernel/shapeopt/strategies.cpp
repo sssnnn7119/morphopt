@@ -2,10 +2,14 @@
 
 #include "optcore/history.h"
 #include "optcore/logging.h"
+#include "shapeopt/objectivefuncs/surfacefairness.h"
 #include "shapeopt/surfaces/grouped_basis.h"
 #include "shapeopt/update_boundary_part.h"
 
 #include <torch/csrc/autograd/autograd.h>
+#include <vtkPoints.h>
+#include <vtkPolyData.h>
+#include <vtkStaticPointLocator.h>
 
 #include <algorithm>
 #include <fstream>
@@ -30,6 +34,69 @@ namespace morphopt
             return result;
         }
 
+    }
+
+    void SensitivityShapeUpdate::weight_samples(std::vector<ShapeSamples> &p_blocks) const
+    {
+        std::vector<Tensor> controls, gradients;
+        for (const auto &block : p_blocks)
+        {
+            if (block.m_active)
+            {
+                controls.push_back(block.m_origin);
+                gradients.push_back(block.m_gradient);
+            }
+        }
+        // Rescale each coordinate by its span, matching NearestNDInterpolator(rescale=True).
+        const auto design = at::cat(controls).cpu();
+        const auto magnitudes = at::cat(gradients).norm(2, 1).cpu();
+        const auto low = design.amin(0);
+        const auto span = design.amax(0) - low;
+        const auto scale = at::where(span > 0, span, 1.);
+        const auto coordinates = ((design - low) / scale).contiguous();
+        vtkNew<vtkPoints> points;
+        points->SetDataTypeToDouble();
+        points->SetNumberOfPoints(design.size(0));
+        for (int64_t i = 0; i < design.size(0); ++i)
+        {
+            points->SetPoint(i, coordinates.const_data_ptr<double>() + 3 * i);
+        }
+        vtkNew<vtkPolyData> cloud;
+        cloud->SetPoints(points);
+        vtkNew<vtkStaticPointLocator> nearest;
+        nearest->SetDataSet(cloud);
+        nearest->BuildLocator();
+        for (auto &block : p_blocks)
+        {
+            const auto queries = ((block.reference_positions().cpu() - low) / scale).contiguous();
+            auto values = at::empty({queries.size(0)}, at::kDouble);
+            auto *samples = values.data_ptr<double>();
+            double minimum = std::numeric_limits<double>::infinity();
+            for (int64_t i = 0; i < queries.size(0); ++i)
+            {
+                const auto id = nearest->FindClosestPoint(queries.const_data_ptr<double>() + 3 * i);
+                samples[i] = magnitudes.const_data_ptr<double>()[id];
+                if (samples[i] > 0)
+                {
+                    minimum = std::min(minimum, samples[i]);
+                }
+            }
+            const auto factors = values.clamp_min_(std::isfinite(minimum) ? minimum : 1.).to(block.m_area.device());
+            block.m_area = block.m_area * factors;
+            if (block.m_quadrature.defined())
+            {
+                if (block.m_bsp)
+                {
+                    block.m_quadrature = block.m_area;
+                }
+                else
+                {
+                    // The three interior samples per triangle are permutations of (4, 1, 1) / 6.
+                    auto corners = factors.index_select(0, block.m_faces.flatten()).view({-1, 3});
+                    block.m_quadrature *= ((corners.sum(1, true) + 3 * corners) / 6).flatten();
+                }
+            }
+        }
     }
 
     AdaptiveShapeUpdate::AdaptiveShapeUpdate(int p_max_solves, double p_initial_tolerance, double p_final_tolerance,
@@ -78,7 +145,7 @@ namespace morphopt
             auto &term = problem.m_constraints_funcs[i]->m_barrier;
             this->m_peaks.emplace_back(term.m_name, term.m_peak);
             limits.push_back(std::max(threshold(), term.m_peak));
-            if (rebuilt && term.m_name == "Fairness_0")
+            if (rebuilt && dynamic_cast<const Fairness *>(problem.m_constraints_funcs[i].get()))
             {
                 double energy = physical.abs().sum().item<double>();
                 if (initial[i + 1].item<double>() * problem.m_constraint_weights[i].m_value > energy)

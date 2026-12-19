@@ -233,7 +233,15 @@ def run(binary: str, source: Path, folder: Path) -> None:
     root = next(folder.glob(task["label"] + "_T*"))
     checkpoint = (root / "log/history_record.csv").read_bytes()
     marker.touch()
-    resume = [str(root / "scripts/morphopt/morphopt"), "resume", str(root), "--iterations", "1"]
+    resume = [
+        str(root / "scripts/morphopt/morphopt"),
+        "resume",
+        str(root),
+        "--device",
+        "cpu",
+        "--iterations",
+        "1",
+    ]
     failure = subprocess.run(resume, capture_output=True, text=True, check=False)
     assert failure.returncode != 0 and "test transient failure" in failure.stderr
     assert (root / "log/history_record.csv").read_bytes() == checkpoint

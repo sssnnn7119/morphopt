@@ -1,7 +1,6 @@
 #include "optcore/updaters.h"
 
 #include "optcore/logging.h"
-#include "shapeopt/update_boundary_part.h"
 
 #include <ATen/ATen.h>
 #include <torch/csrc/autograd/autograd.h>
@@ -51,7 +50,7 @@ namespace morphopt
         }
 
         /// Positive-curvature pairs retained by one L-BFGS solve.
-        class QuadraticHistory
+        class LBFGSHistory
         {
         public:
             /// Discard all curvature information.
@@ -194,7 +193,7 @@ namespace morphopt
         /// One fresh limited-memory optimizer per subproblem.
         struct LBFGS : BaseOpt
         {
-            QuadraticHistory m_history; ///< Corrections under the current coefficients.
+            LBFGSHistory m_history; ///< Corrections under the current coefficients.
 
             /// Attempt one step without modifying the accepted point on rejection.
             ///
@@ -239,6 +238,14 @@ namespace morphopt
             throw std::runtime_error("Updater target expired: " + this->m_interface_name);
         }
         return target;
+    }
+
+    std::string BaseUpdater::register_constraint(const std::string &p_name)
+    {
+        const auto prefix = p_name + "_";
+        const auto index = std::ranges::count_if(m_constraint_weights,
+                                                 [&](const auto &term) { return term.m_name.starts_with(prefix); });
+        return m_constraint_weights.emplace_back(Weight{prefix + std::to_string(index)}).m_name;
     }
 
     Tensor BaseUpdater::merit(const std::vector<Tensor> &p_terms) const
@@ -292,31 +299,41 @@ namespace morphopt
                 {"update_strategy_state", this->m_update_strategy->history_data()}};
     }
 
-    Updaters::Updaters(std::string p_device) : m_device(std::move(p_device))
-    {
-        detail::require(!m_device.empty(), "Missing updater device");
-    }
-
     void Updaters::add_geometry(std::unique_ptr<BaseUpdater> p_update)
     {
-        detail::require(p_update != nullptr, "Missing geometry updater");
-        const auto name = p_update->m_interface_name;
-        detail::require(m_geometry.emplace(name, std::move(p_update)).second, "Repeated updater: " + name);
+        add_updater(std::move(p_update), BaseUpdater::Kind::Geometry);
     }
 
-    void Updaters::update(const DesignVariables &p_gradients)
+    void Updaters::add_material(std::unique_ptr<BaseUpdater> p_update)
+    {
+        add_updater(std::move(p_update), BaseUpdater::Kind::Materials);
+    }
+
+    void Updaters::add_updater(std::unique_ptr<BaseUpdater> p_update, BaseUpdater::Kind p_kind)
+    {
+        detail::require(p_update != nullptr, "Missing updater");
+        detail::require(!p_update->m_objective_name.empty(),
+                        "Missing updater objective: " + p_update->m_interface_name);
+        p_update->m_kind = p_kind;
+        const auto name = p_update->m_interface_name;
+        detail::require(m_updaters.emplace(name, std::move(p_update)).second, "Repeated updater: " + name);
+    }
+
+    void Updaters::update(const DesignVariables &p_gradients, const std::string &p_device)
     {
         this->m_var_updaters.clear();
-        for (auto &[name, updater] : this->m_geometry)
+        for (auto &[name, updater] : m_updaters)
         {
-            updater->reinitialize(this->m_device, p_gradients["geometry/" + name]);
+            updater->reinitialize(
+                p_device,
+                p_gradients[(updater->m_kind == BaseUpdater::Kind::Geometry ? "geometry/" : "materials/") + name]);
             this->m_var_updaters.emplace(name, updater->update());
         }
     }
 
     void Updaters::update_variables()
     {
-        for (auto &[name, updater] : this->m_geometry)
+        for (auto &[name, updater] : m_updaters)
         {
             updater->update_variables(this->m_var_updaters.at(name));
         }
@@ -326,18 +343,23 @@ namespace morphopt
     Json Updaters::history_data() const
     {
         Json stats = Json::object();
-        for (const auto &[name, updater] : this->m_geometry)
+        for (const auto &[name, updater] : m_updaters)
         {
             stats[name] = updater->history_data();
         }
         return stats;
     }
 
+    std::filesystem::path BaseUpdater::save_directory(const std::filesystem::path &p_log) const
+    {
+        return p_log / (m_kind == Kind::Geometry ? "geometryupdater" : "materialupdater") / m_interface_name;
+    }
+
     void Updaters::save(const std::filesystem::path &p_log, int p_step) const
     {
-        for (const auto &[name, updater] : this->m_geometry)
+        for (const auto &[name, updater] : m_updaters)
         {
-            const auto folder = p_log / "geometryupdater" / name;
+            const auto folder = updater->save_directory(p_log);
             updater->save(folder, p_step);
             updater->m_update_strategy->save(folder / "update_strategy", p_step);
         }
@@ -345,9 +367,11 @@ namespace morphopt
 
     void Updaters::load(const std::filesystem::path &p_log, int p_step)
     {
-        for (auto &[name, updater] : this->m_geometry)
+        for (auto &[name, updater] : m_updaters)
         {
-            updater->m_update_strategy->load(p_log / "geometryupdater" / name / "update_strategy", p_step);
+            const auto folder = updater->save_directory(p_log);
+            updater->load(folder, p_step);
+            updater->m_update_strategy->load(folder / "update_strategy", p_step);
         }
     }
 }

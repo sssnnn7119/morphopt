@@ -44,4 +44,42 @@ namespace morphopt
         /// @param[in] p_step Completed iteration.
         virtual void save(const std::filesystem::path &p_folder, int p_step) const = 0;
     };
+
+    /// Solve once with a constant coefficient on all penalties.
+    class FixedUpdate : public UpdateStrategy
+    {
+    public:
+        /// Set the constraint coefficient.
+        ///
+        /// @param[in] p_weight Weight shared by the registered constraints.
+        explicit FixedUpdate(double p_weight = 1) : m_weight(p_weight) {}
+
+        /// Apply the configured weight and run the inner solver.
+        ///
+        /// @param[in,out] p_updater Configured subproblem.
+        /// @param[in] p_origin Initial perturbation.
+        /// @return Accepted trial increment.
+        at::Tensor solve_update(BaseUpdater &p_updater, const at::Tensor &p_origin) override;
+
+        /// Return additional strategy observations.
+        ///
+        /// @return Empty object for a fixed policy.
+        [[nodiscard]] Json history_data() const override { return Json::object(); }
+
+        /// A fixed policy carries no state across steps.
+        ///
+        /// @param[in] p_folder Strategy directory.
+        /// @param[in] p_step Completed outer step.
+        void save(const std::filesystem::path &p_folder, int p_step) const override {}
+
+        /// No policy state needs to be restored.
+        ///
+        /// @param[in] p_folder Strategy directory.
+        /// @param[in] p_step Previously completed outer step.
+        void load(const std::filesystem::path &p_folder, int p_step) override {}
+
+    private:
+        double m_weight; ///< Constant penalty coefficient.
+    };
+
 }

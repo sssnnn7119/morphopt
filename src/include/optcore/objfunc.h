@@ -31,6 +31,12 @@ namespace morphopt
         std::string m_step;
         std::string m_reference_point;
         int m_component;
+
+        /// Read one rigid-body response on the active TorchFEA graph.
+        ///
+        /// @param[in] p_states Equilibria keyed by load case.
+        /// @return Scalar translation or rotation.
+        at::Tensor operator()(const std::map<std::string, torchfea::StaticSensitivityState> &p_states) const;
     };
 
     /// Scalar objective evaluated on differentiable design and equilibrium states.
@@ -44,6 +50,7 @@ namespace morphopt
         {
             at::Tensor m_value;                  ///< Differentiable scalar passed to the adjoint.
             std::vector<double> m_contributions; ///< Optional history values in expression order.
+            std::vector<std::pair<std::string, double>> m_measurements; ///< Observations outside the loss.
 
             /// Accept a plain tensor from a user-defined objective.
             ///

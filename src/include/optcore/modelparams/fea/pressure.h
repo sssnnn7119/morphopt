@@ -24,7 +24,8 @@ namespace morphopt
         /// Check the target set on the named instance.
         ///
         /// @param[in] p_geometry Complete assembly geometry.
-        void validate(const GeometryParams &p_geometry) const override;
+        /// @param[in] p_fea Registered FEA components and steps.
+        void validate(const GeometryParams &p_geometry, const FEAParams &p_fea) const override;
 
         /// Register the Pressure definition under its task name.
         ///

@@ -5,10 +5,12 @@
 
 #include <ATen/core/Tensor.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace morphopt
 {
@@ -16,6 +18,13 @@ namespace morphopt
     class BaseUpdater
     {
     public:
+        enum class Kind
+        {
+            Geometry,
+            Materials
+        };
+        Kind m_kind = Kind::Geometry; ///< Target collection selected on registration.
+
         /// A named coefficient in registration order.
         struct Weight
         {
@@ -81,6 +90,18 @@ namespace morphopt
         /// @return The optimizer entry for this interface.
         [[nodiscard]] Json history_data() const;
 
+        /// Resolve the checkpoint folder for this registered update.
+        ///
+        /// @param[in] p_log Run log directory.
+        /// @return Directory containing the strategy, objective and movement state.
+        [[nodiscard]] std::filesystem::path save_directory(const std::filesystem::path &p_log) const;
+
+        /// Restore any objective history used across outer iterations.
+        ///
+        /// @param[in] p_folder Updater checkpoint directory.
+        /// @param[in] p_step Last completed iteration.
+        virtual void load([[maybe_unused]] const std::filesystem::path &p_folder, [[maybe_unused]] int p_step) {}
+
         /// Persist the updater's step limits.
         ///
         /// @param[in] p_folder Directory for this updater.
@@ -90,6 +111,33 @@ namespace morphopt
     protected:
         int m_iteration_total = 0; ///< Inner steps across this outer update.
         int m_solve_count = 0;     ///< Number of fresh L-BFGS solves.
+
+        /// Assign a distinct archive name to each occurrence of an objective type.
+        ///
+        /// @tparam Objective Shape or material objective interface.
+        /// @param[in,out] p_terms Registered local objectives.
+        /// @param[in] p_term Objective owned by this updater.
+        template <typename Objective>
+        void register_objective(std::vector<std::unique_ptr<Objective>> &p_terms, std::unique_ptr<Objective> p_term)
+        {
+            detail::require(p_term && !p_term->m_name.empty(), "Missing updater objective");
+            const auto prefix = p_term->m_name + "_";
+            const auto index =
+                std::ranges::count_if(p_terms, [&](const auto &term) { return term->m_name.starts_with(prefix); });
+            p_term->m_name = prefix + std::to_string(index);
+            if (!p_terms.empty())
+            {
+                m_objective_name += " + ";
+            }
+            m_objective_name += p_term->m_name;
+            p_terms.push_back(std::move(p_term));
+        }
+
+        /// Allocate the coefficient and history key for a registered constraint.
+        ///
+        /// @param[in] p_name Constraint type without a suffix.
+        /// @return Indexed name shared by the barrier and history.
+        std::string register_constraint(const std::string &p_name);
 
         /// Bind the update definition to its registered target.
         ///
@@ -106,25 +154,25 @@ namespace morphopt
         struct Optimizer;                                 ///< Inner solver implementations.
     };
 
-    /// Registered design updates and their computation device.
+    /// Registered design updates.
     struct Updaters
     {
-        std::string m_device;                                           ///< Device used by the update phase.
-        std::map<std::string, std::unique_ptr<BaseUpdater>> m_geometry; ///< Geometry updates keyed by part.
-
-        /// Select the device for shape updates.
-        ///
-        /// @param[in] p_device Torch device name.
-        explicit Updaters(std::string p_device);
+        std::map<std::string, std::unique_ptr<BaseUpdater>> m_updaters; ///< Updates keyed by target name.
 
         /// Register one updater per target part.
         ///
         /// @param[in] p_update Owned update definition.
         void add_geometry(std::unique_ptr<BaseUpdater> p_update);
 
+        /// Register one updater per material.
+        ///
+        /// @param[in] p_update Owned update definition.
+        void add_material(std::unique_ptr<BaseUpdater> p_update);
+
         /// Compute all increments against the same unmodified design.
         /// @param[in] p_gradients Physical sensitivities in the registered component shapes.
-        void update(const DesignVariables &p_gradients);
+        /// @param[in] p_device Main device for this optimization.
+        void update(const DesignVariables &p_gradients, const std::string &p_device);
 
         /// Commit the accepted increments to the registered targets.
         void update_variables();
@@ -147,6 +195,12 @@ namespace morphopt
         void load(const std::filesystem::path &p_log, int p_step);
 
     private:
+        /// Bind a uniquely named updater to its model collection.
+        ///
+        /// @param[in] p_update Owned update definition.
+        /// @param[in] p_kind Target collection.
+        void add_updater(std::unique_ptr<BaseUpdater> p_update, BaseUpdater::Kind p_kind);
+
         std::map<std::string, at::Tensor> m_var_updaters; ///< Pending increments keyed by target.
     };
 }

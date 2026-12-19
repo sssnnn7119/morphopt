@@ -4,22 +4,25 @@
 
 namespace morphopt
 {
-    /// One constitutive model applied uniformly to a part.
+    /// One constitutive model applied uniformly to a part or a named element block.
     class HomogeneousMaterial : public BaseMaterial
     {
     public:
         bool m_sensitivity; ///< Include this component in sensitivity analysis.
 
-        /// Define a whole-part material.
+        /// Define a uniform material.
         ///
         /// @param[in] p_name Registered material name.
         /// @param[in] p_part Target part name.
         /// @param[in] p_model Elastic moduli in model stress units.
         /// @param[in] p_density Mass per unit volume.
-        /// @param[in] p_sensitivity Include elastic moduli in the design.
-        HomogeneousMaterial(std::string p_name, std::string p_part, MaterialModels::NeoHookeanLnJParams p_model,
-                            double p_density, bool p_sensitivity = false)
-            : BaseMaterial(std::move(p_name), std::move(p_part), p_model, p_density), m_sensitivity(p_sensitivity)
+        /// @param[in] p_sensitivity Include constitutive parameters in the design.
+        /// @param[in] p_elementname Optional target element block.
+        HomogeneousMaterial(std::string p_name, std::string p_part, MaterialModels::MaterialParameters p_model,
+                            double p_density, bool p_sensitivity = false, std::string p_elementname = {})
+            : BaseMaterial(std::move(p_name), std::move(p_part), std::move(p_model), p_density,
+                           std::move(p_elementname)),
+              m_sensitivity(p_sensitivity)
         {
         }
 

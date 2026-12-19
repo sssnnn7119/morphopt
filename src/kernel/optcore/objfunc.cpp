@@ -7,6 +7,14 @@
 
 namespace morphopt
 {
+    at::Tensor Displacement::operator()(const std::map<std::string, torchfea::StaticSensitivityState> &p_states) const
+    {
+        const auto &state = p_states.at(this->m_step);
+        const auto &assembly = state.apply();
+        const auto begin = assembly.get_rgc_slice(this->m_reference_point).first;
+        return assembly.gc_to_rgc(state.m_gc).select(0, begin + this->m_component);
+    }
+
     ObjectiveFunction::ObjectiveFunction(std::vector<std::string> p_steps, Function p_function,
                                          std::vector<std::string> p_loads)
         : m_expression("C++"), m_steps(std::move(p_steps)), m_loads(std::move(p_loads)),
@@ -82,6 +90,7 @@ namespace morphopt
             return views;
         };
         std::vector<double> contributions;
+        this->m_metrics = Json::object();
         at::Tensor gradient;
         if (m_python.empty())
         {
@@ -100,6 +109,10 @@ namespace morphopt
                                 "Objective must return a floating scalar");
                 this->m_value = result.m_value.item<double>();
                 contributions = std::move(result.m_contributions);
+                for (const auto &[name, value] : result.m_measurements)
+                {
+                    this->m_metrics[name] = value;
+                }
                 return result.m_value;
             };
             // This adjoint supports direct design terms even when no load Jacobians are requested.
@@ -133,7 +146,6 @@ namespace morphopt
         {
             contributions.push_back(this->m_value);
         }
-        this->m_metrics = Json::object();
         for (std::size_t i = 0; i < contributions.size(); ++i)
         {
             this->m_metrics["objective_" + std::to_string(i)] = contributions[i];

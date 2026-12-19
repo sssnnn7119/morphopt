@@ -1,7 +1,6 @@
 {
   "label": "03_bending_actuator_python",
   "result_folder": "outputs/03_bending_actuator_python",
-  "device": "cuda:0",
   "root": {
     "kind": "problem",
     "name": "03_bending_actuator",
@@ -230,10 +229,6 @@
         "kind": "solver",
         "name": "Solver",
         "params": {
-          "num_process": 1,
-          "process_devices": [
-            "cuda:0"
-          ],
           "task_step_list": [
             [
               "load_case_1"
@@ -246,7 +241,6 @@
         "kind": "updater",
         "name": "Updater",
         "params": {
-          "device": "cuda:0",
           "geometry": [
             {
               "max_step_iter": 50,

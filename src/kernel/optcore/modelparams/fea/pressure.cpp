@@ -10,7 +10,7 @@ namespace morphopt
     {
     }
 
-    void Pressure::validate(const GeometryParams &p_geometry) const
+    void Pressure::validate(const GeometryParams &p_geometry, const FEAParams &) const
     {
         const auto &part = p_geometry.part_for_instance(this->m_instance_name);
         detail::require(part.m_surface_sets.contains(this->m_surface_name), "Unknown surface for " + this->m_name);

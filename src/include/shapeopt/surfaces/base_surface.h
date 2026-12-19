@@ -10,7 +10,8 @@ namespace morphopt
     class BaseSurface : public BaseModelComponent
     {
     public:
-        bool m_is_updatable; ///< Include this surface in the design variables.
+        bool m_is_follower = false; ///< Coordinates are determined by another surface.
+        bool m_is_updatable;        ///< Include this surface in the design variables.
 
     protected:
         /// Assign the part-local surface name and update flag.

@@ -4,11 +4,13 @@
 
 #include <ATen/core/Tensor.h>
 
+#include <filesystem>
 #include <vector>
 
 namespace morphopt
 {
     struct ShapeSamples;
+    class BoundaryPart;
 
     /// Borrowed surface fields for a single trial, ordered by surface registration.
     struct GeometryValues
@@ -28,6 +30,28 @@ namespace morphopt
         /// Release a constraint through its owning updater.
         virtual ~BaseConstraints() = default;
 
+        /// Request second derivatives at the curvature quadrature points.
+        ///
+        /// @return True for constraints that consume curvature samples.
+        [[nodiscard]] virtual bool requires_curvature() const { return false; }
+
+        /// Bind the frozen reference geometry for one update.
+        ///
+        /// @param[in] p_blocks Surface stencils in declaration order.
+        /// @param[in] p_part Geometry evaluated by this updater.
+        virtual void initialize([[maybe_unused]] const std::vector<ShapeSamples> &p_blocks,
+                                [[maybe_unused]] const BoundaryPart &p_part)
+        {
+        }
+
+        /// Release derived sample buffers after accepting the step.
+        virtual void clear() {}
+
+        /// Record any reference data shared by all outer steps.
+        ///
+        /// @param[in] p_folder Checkpoint directory for this constraint.
+        virtual void save([[maybe_unused]] const std::filesystem::path &p_folder) const {}
+
         /// Evaluate the unweighted integral at a trial design.
         ///
         /// @param[in] p_values Trial fields and frozen quadrature.
@@ -43,8 +67,27 @@ namespace morphopt
     class BaseObjective
     {
     public:
+        std::string m_name; ///< Objective type with its registration index.
+
         /// Release an objective through its owning updater.
         virtual ~BaseObjective() = default;
+
+        /// Observe the current control field and its physical gradients.
+        ///
+        /// @param[in] p_blocks Frozen surfaces in registration order.
+        virtual void initialize([[maybe_unused]] const std::vector<ShapeSamples> &p_blocks) {}
+
+        /// Save persistent terms at a completed step.
+        ///
+        /// @param[in] p_folder Objective directory.
+        /// @param[in] p_step Committed step number.
+        virtual void save([[maybe_unused]] const std::filesystem::path &p_folder, [[maybe_unused]] int p_step) const {}
+
+        /// Restore a previously observed design history.
+        ///
+        /// @param[in] p_folder Objective directory.
+        /// @param[in] p_step Committed step number.
+        virtual void load([[maybe_unused]] const std::filesystem::path &p_folder, [[maybe_unused]] int p_step) {}
 
         /// Evaluate the physical change for a projected trial.
         ///

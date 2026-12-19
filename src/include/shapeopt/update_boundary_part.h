@@ -11,7 +11,6 @@
 namespace morphopt
 {
     struct ShapeSamples;
-    struct ShapeDerivative;
 
     /// First-order shape update of one boundary part.
     class UpdaterBoundaryPart : public BaseUpdater
@@ -28,9 +27,8 @@ namespace morphopt
         /// @param[in] p_iterations Iteration limit per solve.
         /// @param[in] p_length Maximum physical displacement.
         /// @param[in] p_strategy Adaptive scheduling policy.
-        /// @param[in] p_objective First-order objective.
         UpdaterBoundaryPart(const std::shared_ptr<BoundaryPart> &p_part, int p_iterations, double p_length,
-                            std::unique_ptr<UpdateStrategy> p_strategy, std::unique_ptr<ShapeDerivative> p_objective);
+                            std::unique_ptr<UpdateStrategy> p_strategy);
 
         /// Lock the boundary part supplied to the constructor.
         ///
@@ -40,15 +38,26 @@ namespace morphopt
             return std::static_pointer_cast<BoundaryPart>(this->target());
         }
 
+        /// Append a physical objective in registration order.
+        ///
+        /// @param[in] p_objective Owned model of the design change.
+        void add_objective(std::unique_ptr<BaseObjective> p_objective);
+
+        /// Restore the objective histories before the next outer iteration.
+        ///
+        /// @param[in] p_folder Updater directory.
+        /// @param[in] p_step Last committed step.
+        void load(const std::filesystem::path &p_folder, int p_step) override;
+
         /// Append one geometric penalty in evaluation order.
         ///
         /// @param[in] p_constraint Owned penalty definition.
         void add_constraint(std::unique_ptr<BaseConstraints> p_constraint);
 
-        /// Register a reflection on its target control surface.
+        /// Register a symmetry generator on its target control surface.
         ///
-        /// @param[in] p_mirror Reflection plane and target index.
-        void add_mirror(CPGEOMirrorConstraint p_mirror);
+        /// @param[in] p_constraint Rigid transformation and target index.
+        void add_symmetry(const CPGEOSymmetryConstraint &p_constraint);
 
         /// Release frozen sampling data if a solve was interrupted.
         ~UpdaterBoundaryPart() override;

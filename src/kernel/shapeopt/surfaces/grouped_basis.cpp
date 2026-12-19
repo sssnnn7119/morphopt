@@ -1,9 +1,9 @@
 #include "shapeopt/surfaces/grouped_basis.h"
 
-#include <torch/csrc/autograd/autograd.h>
 #include <torch/csrc/autograd/custom_function.h>
 
 #include <cstring>
+#include "shapeopt/surfaces/bsp_surface.h"
 
 namespace morphopt
 {
@@ -156,6 +156,11 @@ namespace morphopt
         }
     }
 
+    GroupedBasis::GroupedBasis(Tensor p_ids, Tensor p_weights)
+    {
+        m_groups.emplace_back(std::move(p_ids), std::move(p_weights));
+    }
+
     Tensor GroupedBasis::operator()(const Tensor &p_controls) const
     {
         std::vector<Tensor> products;
@@ -167,7 +172,7 @@ namespace morphopt
             products.push_back(BasisProduct::apply(p_controls, ids, weights));
         }
         std::reverse(products.begin(), products.end());
-        auto result = at::cat(products, 1).index_select(1, m_order);
+        auto result = m_order.defined() ? at::cat(products, 1).index_select(1, m_order) : products.front();
         if (result.size(0) == 3)
         {
             result = at::stack({result[1], result[2], result[0]});
@@ -175,45 +180,103 @@ namespace morphopt
         return result.transpose(0, 1);
     }
 
+    std::pair<Tensor, Tensor> ShapeSamples::geometry(const Tensor &p_controls, bool p_cavity) const
+    {
+        if (!m_basis)
+        {
+            return {m_origin, p_cavity ? m_fixed_normals : -m_fixed_normals};
+        }
+        const auto field = (*m_basis)(p_controls).unbind(1);
+        const auto n = at::cross(field[1], p_cavity ? field[0] : -field[0], 1);
+        return {field[2], n / (n.norm(2, 1, true) + 1e-8)};
+    }
+
     Tensor ShapeSamples::project(const Tensor &p_points) const
     {
-        return p_points.index_select(0, m_primary) * m_mask + m_translation;
+        if (!m_active)
+        {
+            return m_origin;
+        }
+        if (m_bsp)
+        {
+            return m_bsp->project(p_points, m_origin);
+        }
+        auto primary = p_points.index_select(0, this->m_primary);
+        return at::bmm(this->m_linear, primary.unsqueeze(2)).squeeze(2) + this->m_translation;
     }
 
     ShapeSamples::ShapeSamples(const ControlMesh &p_mesh, const Tensor &p_gradient, const at::Device &p_device,
                                bool p_active, bool p_fairness)
     {
+        m_active = p_active;
+        if (p_active)
+        {
+            m_gradient = p_gradient.to(p_device);
+        }
+        if (p_mesh.is_discrete())
+        {
+            const auto [area, normals] = p_mesh.vertex_geometry();
+            m_area = area.to(p_device);
+            m_fixed_normals = normals.to(p_device);
+            m_origin = p_mesh.control_points().to(p_device);
+            return;
+        }
+        if (p_mesh.m_bsp)
+        {
+            m_bsp = p_mesh.m_bsp;
+            m_origin = m_bsp->m_controls.to(p_device);
+            const int rows = 2 * m_bsp->m_rows, columns = 2 * m_bsp->m_columns;
+            auto [indices, weights] = m_bsp->basis(rows, columns);
+            indices = indices.to(p_device);
+            weights = weights.to(p_device);
+            m_basis.emplace(indices, weights.narrow(0, 0, 3));
+            auto fields = (*m_basis)(m_origin);
+            m_area = at::cross(fields.select(1, 0), fields.select(1, 1), 1).norm(2, 1) / ((rows - 1) * columns);
+            m_area.narrow(0, 0, columns).mul_(.5);
+            m_area.narrow(0, (rows - 1) * columns, columns).mul_(.5);
+            if (p_fairness && p_active)
+            {
+                m_derivatives.emplace(indices, weights.narrow(0, 1, 5));
+                m_quadrature = m_area;
+            }
+            return;
+        }
         const auto &state = *p_mesh.m_snapshot;
         const auto &mesh = state.m_control_mesh;
         const auto &map = state.m_symmetry;
         const auto n = long(mesh.m_vertex_count);
-        detail::require(p_gradient.sizes() == at::IntArrayRef({n, 3}), "Missing control sensitivities");
+        detail::require(!p_active || p_gradient.sizes() == at::IntArrayRef({n, 3}), "Missing control sensitivities");
         m_origin = at::from_blob(const_cast<double *>(mesh.m_vertices), {n, 3}, at::kDouble).clone().to(p_device);
-        m_gradient = p_gradient.to(p_device);
-        auto primary = at::arange(n, at::kLong);
-        auto mask = at::full({n, 3}, p_active ? 1. : 0., at::kDouble);
-        auto translation = at::zeros({n, 3}, at::kDouble);
-        for (size_t i = 0; i < map.m_relation_count; ++i)
+        if (p_active)
         {
-            const auto *relation = map.m_relations + 3 * i;
-            const auto *matrix = map.m_transforms + 16 * relation[2];
-            primary.data_ptr<long>()[relation[1]] = relation[0];
-            for (int axis = 0; axis < 3; ++axis)
+            auto primary = at::arange(n, at::kLong);
+            // The full linear map is necessary for rotations and combined mirror/rotation groups.
+            auto linear = at::eye(3, at::kDouble).repeat({n, 1, 1});
+            auto translation = at::zeros({n, 3}, at::kDouble);
+            for (size_t i = 0; i < map.m_relation_count; ++i)
             {
-                translation.data_ptr<double>()[3 * relation[1] + axis] = matrix[4 * axis + 3];
-                mask.data_ptr<double>()[3 * relation[1] + axis] = p_active ? matrix[5 * axis] : 0.;
+                const auto *relation = map.m_relations + 3 * i;
+                const auto *matrix = map.m_transforms + 16 * relation[2];
+                const auto image = relation[1];
+                primary.data_ptr<int64_t>()[image] = relation[0];
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    std::copy_n(matrix + 4 * axis, 3, linear.data_ptr<double>() + 9 * image + 3 * axis);
+                    translation.data_ptr<double>()[3 * image + axis] = matrix[4 * axis + 3];
+                }
             }
+            const auto &group = *state.m_options.m_constraints;
+            for (size_t i = 0; i < group.m_fixed_count; ++i)
+            {
+                const auto id = group.m_fixed_control_indices[i];
+                std::fill_n(linear.data_ptr<double>() + 9 * id, 9, 0.);
+                std::copy_n(mesh.m_vertices + 3 * id, 3, translation.data_ptr<double>() + 3 * id);
+            }
+            this->m_primary = primary.to(p_device);
+            this->m_linear = linear.to(p_device);
+            this->m_translation = translation.to(p_device);
         }
-        const auto &group = *state.m_options.m_constraints;
-        for (size_t i = 0; i < group.m_fixed_count; ++i)
-        {
-            std::fill_n(mask.data_ptr<double>() + 3 * group.m_fixed_control_indices[i], 3, 0.);
-        }
-        m_primary = primary.to(p_device);
-        m_mask = mask.to(p_device);
-        m_translation = at::where(m_mask == 0, m_origin, translation.to(p_device));
-        auto raw = m_gradient.detach().requires_grad_(true);
-        m_gradient = torch::autograd::grad({project(raw)}, {raw}, {m_gradient}).front();
+        // ShapeDerivative contracts the projected controls, so autograd already applies the transpose.
         std::vector<Point> points(n);
         std::memcpy(points.data(), state.m_reference_nodes, n * sizeof(Point));
         const auto *triangles = mesh.m_triangles;
@@ -253,8 +316,9 @@ namespace morphopt
             faces[3 * count + i] = {ab, ca, bc};
         }
         m_basis.emplace(*p_mesh.basis(points, CPGEO_BASIS_FIRST), false, p_device);
-        auto indices = at::from_blob(faces.data(), {long(faces.size()), 3}, at::kLong).to(p_device);
-        auto positions = (*this->m_basis)(this->m_origin).select(1, 2);
+        m_faces = at::from_blob(faces.data(), {long(faces.size()), 3}, at::kLong).to(p_device, at::kLong, false, true);
+        const auto &indices = m_faces;
+        auto positions = reference_positions();
         auto corners = positions.index_select(0, indices.flatten()).view({-1, 3, 3});
         auto a = corners.select(1, 0);
         auto weights = at::cross(corners.select(1, 1) - a, corners.select(1, 2) - a, 1).norm(2, 1) / 6;

@@ -1,5 +1,7 @@
 #include "optcore/logging.h"
 
+#include <logging.h>
+
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -11,14 +13,15 @@ namespace morphopt
         std::ofstream output;
     }
 
-    void open_log(const std::filesystem::path &p_path)
+    void open_log(const std::filesystem::path &p_log)
     {
         if (output.is_open())
         {
             output.close();
         }
         output.exceptions(std::ios::badbit | std::ios::failbit);
-        output.open(p_path, std::ios::app);
+        output.open(p_log / "morphopt.log", std::ios::app);
+        torchfea::enable_logging(torchfea::LogLevel::info, p_log / "torchfea.log", torchfea::LogLevel::debug);
     }
 
     void log_message(std::string_view p_component, std::string_view p_message, std::string_view p_level)

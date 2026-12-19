@@ -10,6 +10,16 @@
 namespace morphopt
 {
     class UpdaterBoundaryPart;
+    struct ShapeSamples;
+
+    /// Integrate local penalties against the nearest control sensitivity.
+    struct SensitivityShapeUpdate final : FixedUpdate
+    {
+        /// Freeze the local factors before constraints cache their integration weights.
+        ///
+        /// @param[in,out] p_blocks Current surfaces, controls and physical derivatives.
+        void weight_samples(std::vector<ShapeSamples> &p_blocks) const;
+    };
 
     /// Tolerance schedule and penalty limits for the shape subproblem.
     struct AdaptiveShapeUpdate : UpdateStrategy

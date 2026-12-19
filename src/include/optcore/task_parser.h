@@ -1,6 +1,7 @@
 #pragma once
 
 #include "optcore/controller.h"
+#include "optcore/modelparams/materials/models.h"
 #include <array>
 #include <optional>
 
@@ -18,31 +19,21 @@ namespace morphopt
         /// @param[in] p_path Path to the task file.
         explicit TaskParser(const std::filesystem::path &p_path);
 
-        /// Override execution settings before building and archiving the task.
-        ///
-        /// @param[in] p_device Single worker and updater device, empty to keep the declared devices.
-        /// @param[in] p_output Optional result folder override.
-        void override_execution(const std::string &p_device, const std::string &p_output);
-
         /// Build an independent, validated controller in dependency order.
         ///
         /// @param[in] p_objective Optional C++ objective replacing the task objective node.
         /// @return Task owning its model, solver, updaters and objective.
         [[nodiscard]] Controller parse(std::optional<ObjectiveFunction> p_objective = std::nullopt) const;
 
-        /// Freeze the effective document for manual resume.
-        ///
-        /// @param[in] p_path Destination task file.
-        void save(const std::filesystem::path &p_path) const;
-
         /// Decode a part including all assembly placements and surfaces.
         ///
         /// @param[in] p_part Named part node.
-        /// @return Boundary part ready for shared ownership by the geometry collection.
-        static std::shared_ptr<BoundaryPart> parse_part(const Json &p_part);
+        /// @param[in] p_updates Optional geometry updates used to align periodic control rows.
+        /// @return Part ready for shared ownership by the geometry collection.
+        static std::shared_ptr<Part> parse_part(const Json &p_part, const Json &p_updates = Json::array());
 
     private:
-        Json m_document; ///< Source document with execution overrides.
+        Json m_document; ///< Device-independent task definition.
 
         /// Decode geometry, FEA components, steps and materials.
         ///
@@ -50,17 +41,24 @@ namespace morphopt
         /// @return Registered model.
         static Params parse_params(const Json &p_nodes);
 
+        /// Construct a CAD, box or imported mesh with the declared placements.
+        ///
+        /// @param[in] p_part Named part node.
+        /// @param[in] p_instances Placements in declaration order.
+        /// @return Fixed part and its reusable reference mesh.
+        static std::shared_ptr<Part> parse_fixed_part(const Json &p_part, std::vector<Part::Instance> p_instances);
+
+        /// Decode the constitutive model for a material.
+        ///
+        /// @param[in] p_settings Material parameters.
+        /// @return Typed constitutive parameters.
+        static MaterialModels::MaterialParameters parse_material(const Json &p_settings);
+
         /// Decode one load, coupling, boundary condition or reference point.
         ///
         /// @param[in] p_node Named FEA component node.
         /// @return Owned FEA definition.
         static std::unique_ptr<BaseFEAComponent> parse_component(const Json &p_node);
-
-        /// Read worker placement and explicit step chains.
-        ///
-        /// @param[in] p_settings Solver parameters.
-        /// @return Solver for the registered model.
-        static Solver parse_solver(const Json &p_settings);
 
         /// Bind update definitions to the registered model.
         ///
@@ -83,6 +81,13 @@ namespace morphopt
         /// @param[in] p_fea Model used to resolve reference points.
         /// @return Objective with its requested dependencies.
         static ObjectiveFunction parse_objective(const Json &p_definition, const FEAParams &p_fea);
+
+        /// Translate weighted responses and workspace quadrature from UI tasks into a native callback.
+        ///
+        /// @param[in] p_settings Objective node parameters.
+        /// @param[in] p_fea Registered components and steps.
+        /// @return Scalar objective with its load dependencies.
+        static ObjectiveFunction parse_objective_terms(const Json &p_settings, const FEAParams &p_fea);
 
         /// Resolve the signed sum in declaration-independent expression order.
         ///

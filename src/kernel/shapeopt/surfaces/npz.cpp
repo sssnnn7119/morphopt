@@ -8,24 +8,20 @@
 
 namespace morphopt
 {
-    void save_npz(const std::filesystem::path &p_path, const Arrays &p_arrays)
+    void save_npz(const std::filesystem::path &p_path, const Arrays &p_arrays,
+                  const std::map<std::string, std::vector<std::string>> &p_labels)
     {
         const auto tmp = p_path.string() + ".tmp";
         std::vector<std::string> files;
-        files.reserve(p_arrays.size());
+        files.reserve(p_arrays.size() + p_labels.size());
         std::unique_ptr<zip_t, decltype(&zip_discard)> archive(
             zip_open(tmp.c_str(), ZIP_CREATE | ZIP_TRUNCATE, nullptr), zip_discard);
         detail::require(bool(archive), "Cannot create " + tmp);
-        for (const auto &[name, array] : p_arrays)
+        auto store =
+            [&](const std::string &name, const std::string &type, at::IntArrayRef shape, const void *data, size_t bytes)
         {
-            const auto a = array.cpu().contiguous();
-            const auto type = a.scalar_type();
-            detail::require(type == at::kDouble || type == at::kLong || type == at::kInt,
-                            "Unsupported checkpoint type");
-            std::string header = "{'descr': '";
-            header += type == at::kDouble ? "<f8" : type == at::kInt ? "<i4" : "<i8";
-            header += "', 'fortran_order': False, 'shape': (";
-            for (auto n : a.sizes())
+            std::string header = "{'descr': '" + type + "', 'fortran_order': False, 'shape': (";
+            for (auto n : shape)
             {
                 header += std::to_string(n) + ", ";
             }
@@ -36,9 +32,9 @@ namespace morphopt
             file.push_back(char(header.size() & 255));
             file.push_back(char(header.size() >> 8));
             file += header;
-            if (a.numel())
+            if (bytes)
             {
-                file.append(static_cast<const char *>(a.const_data_ptr()), a.nbytes());
+                file.append(static_cast<const char *>(data), bytes);
             }
             auto *source = zip_source_buffer(archive.get(), file.data(), file.size(), 0);
             detail::require(source != nullptr, "Cannot create NPZ source");
@@ -47,6 +43,36 @@ namespace morphopt
                 zip_source_free(source);
                 throw std::runtime_error("Cannot write " + name);
             }
+        };
+        for (const auto &[name, array] : p_arrays)
+        {
+            auto value = array.cpu().contiguous();
+            const auto type = value.scalar_type();
+            detail::require(type == at::kDouble || type == at::kHalf || type == at::kLong || type == at::kInt ||
+                                type == at::kBool,
+                            "Unsupported checkpoint type");
+            store(name,
+                  type == at::kDouble ? "<f8"
+                  : type == at::kHalf ? "<f2"
+                  : type == at::kBool ? "|b1"
+                  : type == at::kInt  ? "<i4"
+                                      : "<i8",
+                  value.sizes(), value.const_data_ptr(), value.nbytes());
+        }
+        for (const auto &[name, labels] : p_labels)
+        {
+            size_t width = 1;
+            for (const auto &label : labels)
+            {
+                width = std::max(width, label.size());
+            }
+            std::vector<char32_t> data(width * labels.size());
+            for (size_t i = 0; i < labels.size(); ++i)
+            {
+                std::copy(labels[i].begin(), labels[i].end(), data.begin() + width * i);
+            }
+            store(name, "<U" + std::to_string(width), {static_cast<int64_t>(labels.size())}, data.data(),
+                  data.size() * sizeof(char32_t));
         }
         detail::require(zip_close(archive.get()) == 0, "Cannot finish " + tmp);
         archive.release();
@@ -75,7 +101,14 @@ namespace morphopt
             detail::require(zip_fread(file.get(), header.data(), header.size()) == long(header.size()) &&
                                 header.find("'fortran_order': False") != std::string::npos,
                             "Expected C-order array");
+            // String metadata describes the model and is not part of the numeric state.
+            if (header.find("'<U") != std::string::npos)
+            {
+                continue;
+            }
             auto type = header.find("'<f8'") != std::string::npos   ? at::kDouble
+                        : header.find("'<f2'") != std::string::npos ? at::kHalf
+                        : header.find("'|b1'") != std::string::npos ? at::kBool
                         : header.find("'<i4'") != std::string::npos ? at::kInt
                                                                     : at::kLong;
             detail::require(type != at::kLong || header.find("'<i8'") != std::string::npos, "Unsupported NPY dtype");

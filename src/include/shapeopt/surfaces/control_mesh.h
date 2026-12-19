@@ -9,6 +9,8 @@
 
 namespace morphopt
 {
+    class BspSurface;
+    class MeshSurface;
     namespace fs = std::filesystem;
     using Point = std::array<double, 3>;
     using Face = std::array<int32_t, 3>;
@@ -32,6 +34,54 @@ namespace morphopt
         std::vector<Face> m_faces;                  ///< Connectivity in sampling order.
         std::vector<int64_t> m_volume_ids;          ///< Boundary sample to volume node.
         bool m_rebuilt = false;
+        std::shared_ptr<BspSurface> m_bsp; ///< Periodic side surface, when using a structured control net.
+        at::Tensor m_indices, m_weights;   ///< Frozen BSP samples used by the volume mesh.
+
+        /// Retain the shared vertices and faces of a fixed STL boundary.
+        ///
+        /// @param[in] p_surface Closed triangular input.
+        explicit ControlMesh(const MeshSurface &p_surface);
+
+        /// Identify a fixed triangular input without an interpolation map.
+        ///
+        /// @return Whether the mesh stores its physical vertices directly.
+        [[nodiscard]] bool is_discrete() const { return !m_bsp && !m_model; }
+
+        /// Accumulate triangle area and inward unit normal at each fixed vertex.
+        ///
+        /// @return Per-vertex integration areas and cavity normals on CPU.
+        [[nodiscard]] std::pair<at::Tensor, at::Tensor> vertex_geometry() const;
+
+        /// Sample a periodic surface, closing both ends for tetrahedralization.
+        ///
+        /// @param[in] p_surface Registered BSP control net.
+        /// @param[in] p_checkpoint Optional saved control field.
+        ControlMesh(std::shared_ptr<BspSurface> p_surface, const fs::path &p_checkpoint);
+
+        /// Refresh a structured surface at the accepted control positions.
+        void sample_bsp();
+
+        /// Count the independent control coordinates before projection.
+        ///
+        /// @return Number of xyz rows.
+        [[nodiscard]] int64_t control_count() const;
+
+        /// Bind an accepted increment to the underlying control mesh.
+        ///
+        /// @param[in] p_points CPU double control positions in registration order.
+        void set_control_points(const at::Tensor &p_points);
+
+        /// Evaluate normal directions on a cavity at the volume boundary nodes.
+        ///
+        /// @param[in] p_controls Differentiable control positions.
+        /// @return Unit normals in volume mapping order.
+        at::Tensor node_normals(const at::Tensor &p_controls) const;
+
+        /// Evaluate the structured side and the two fixed cap centers.
+        ///
+        /// @param[in] p_controls Control coordinates in axial row order.
+        /// @return Node coordinates in volume mapping order.
+        at::Tensor bsp_points(const at::Tensor &p_controls) const;
 
         /// Build or restore a control mesh.
         /// @param[in] p_surface Surface parameters.

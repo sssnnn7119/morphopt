@@ -1,9 +1,21 @@
 #include "optcore/python_variable.h"
 #include "objective_script.h"
+#include "optcore/modelparams/fea/spring.h"
 #include "optcore/objfunc.h"
 #include "shapeopt/surfaces/npz.h"
 
+#include <assembly/loads/spring_rp_point.h>
+#include <part/elements/dimension3/element_3d.h>
+#include <part/elements/materials/arruda_boyce.h>
+#include <part/elements/materials/gent.h>
+#include <part/elements/materials/linear_elastic.h>
+#include <part/elements/materials/mooney_rivlin.h>
+#include <part/elements/materials/neo_hookean.h>
 #include <part/elements/materials/neo_hookean_lnj.h>
+#include <part/elements/materials/ogden.h>
+#include <part/elements/materials/yeoh.h>
+#include <topology/fskew_penalty.h>
+#include <topology/weighted_material.h>
 #include <torch/csrc/autograd/autograd.h>
 #include <cerrno>
 #include <cstdlib>
@@ -178,6 +190,13 @@ namespace morphopt
         {
             request["results"].push_back((p_folder / ("result_" + step + "_iter_" + number + ".tres")).string());
         }
+        for (const auto &load : p_objective.m_loads)
+        {
+            if (p_model.get_loads().at(load)->get_type() == torchfea::SpringRpPointDefinition::m_type)
+            {
+                request["jacobian_columns"][load] = SpringToGround::m_jacobian_columns;
+            }
+        }
         for (const auto &[op, name] : p_objective.m_terms)
         {
             request["terms"].push_back({op == '-' ? -1 : 1, name});
@@ -210,12 +229,82 @@ namespace morphopt
             field(part->m_parameters.m_nodes, {"nodes", name});
             for (const auto &[block, element] : part->get_elements())
             {
+                using namespace torchfea;
                 for (const auto &[law, material] : element->get_materials())
                 {
-                    if (const auto *rubber = dynamic_cast<const torchfea::NeoHookeanLnJDefinition *>(material.get()))
+                    // Keep each independent multiplier and the wrapped law on the same adjoint leaf.
+                    const auto *model = material.get();
+                    int depth = 0;
+                    auto parameter = [&](const char *key, const at::Tensor &value)
+                    { field(value, {"material", name, block, law, depth, key}); };
+                    while (const auto *weighted = dynamic_cast<const topology::WeightedMaterialDefinition *>(model))
                     {
-                        field(rubber->m_parameters.m_mu, {"mu", name, block, law});
-                        field(rubber->m_parameters.m_kappa, {"kappa", name, block, law});
+                        parameter("material_ratio", weighted->m_parameters.m_material_ratio);
+                        model = weighted->m_material_def.get();
+                        ++depth;
+                    }
+                    if (const auto *p = dynamic_cast<const LinearElasticDefinition *>(model))
+                    {
+                        parameter("E", p->m_parameters.m_E);
+                        parameter("nu", p->m_parameters.m_nu);
+                    }
+                    else if (const auto *p = dynamic_cast<const NeoHookeanLnJDefinition *>(model))
+                    {
+                        parameter("mu", p->m_parameters.m_mu);
+                        parameter("kappa", p->m_parameters.m_kappa);
+                    }
+                    else if (const auto *p = dynamic_cast<const NeoHookeanDefinition *>(model))
+                    {
+                        parameter("mu", p->m_parameters.m_mu);
+                        parameter("kappa", p->m_parameters.m_kappa);
+                    }
+                    else if (const auto *p = dynamic_cast<const MooneyRivlinDefinition *>(model))
+                    {
+                        parameter("c10", p->m_parameters.m_c10);
+                        parameter("c01", p->m_parameters.m_c01);
+                        parameter("kappa", p->m_parameters.m_kappa);
+                    }
+                    else if (const auto *p = dynamic_cast<const YeohDefinition *>(model))
+                    {
+                        parameter("c1", p->m_parameters.m_c1);
+                        parameter("c2", p->m_parameters.m_c2);
+                        parameter("c3", p->m_parameters.m_c3);
+                        parameter("kappa", p->m_parameters.m_kappa);
+                    }
+                    else if (const auto *p = dynamic_cast<const GentDefinition *>(model))
+                    {
+                        parameter("mu", p->m_parameters.m_mu);
+                        parameter("Jm", p->m_parameters.m_Jm);
+                        parameter("kappa", p->m_parameters.m_kappa);
+                    }
+                    else if (const auto *p = dynamic_cast<const ArrudaBoyceDefinition *>(model))
+                    {
+                        parameter("mu", p->m_parameters.m_mu);
+                        parameter("N", p->m_parameters.m_N);
+                        parameter("kappa", p->m_parameters.m_kappa);
+                    }
+                    else if (const auto *p = dynamic_cast<const OgdenDefinition *>(model))
+                    {
+                        parameter("mu", p->m_parameters.m_mu);
+                        parameter("alpha", p->m_parameters.m_alpha);
+                        parameter("kappa", p->m_parameters.m_kappa);
+                    }
+                    else
+                    {
+                        throw std::invalid_argument("Unsupported Python adjoint material: " +
+                                                    std::string(model->get_type()));
+                    }
+                }
+                const auto *solid = dynamic_cast<const Element3DDefinition *>(element.get());
+                if (!solid)
+                {
+                    continue;
+                }
+                for (const auto &[key, energy] : solid->get_energies())
+                {
+                    if (const auto *penalty = dynamic_cast<const topology::FSkewPenaltyDefinition *>(energy.get()))
+                    {
+                        field(penalty->m_parameters.m_penalty_factor, {"energy", name, block, key, "penalty_factor"});
                     }
                 }
             }

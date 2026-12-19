@@ -10,6 +10,7 @@ namespace morphopt
         {
             part->reinitialize(p_log / "geometry" / part->m_name, p_step);
         }
+        m_materials.reinitialize(p_log / "materials", p_step);
     }
 
     std::unique_ptr<torchfea::FEAController> Params::create_feamodel()
@@ -22,8 +23,14 @@ namespace morphopt
         for (const auto &part : this->m_geometry.interfaces())
         {
             const auto &definition = *fe->get_definition().get_parts().at(part->m_name);
-            this->m_num_elements += definition.get_elements().at("C3D4")->m_elems.size() * part->instances().size();
-            this->m_num_nodes += definition.m_parameters.get_node_count() * part->instances().size();
+            for (const auto &[name, block] : definition.get_elements())
+            {
+                m_num_elements += block->m_elems.size() * part->instances().size();
+            }
+            for (const auto &instance : part->instances())
+            {
+                m_num_nodes += fe->get_assembly().get_instance(instance.m_name).get_part().get_node_count();
+            }
         }
         return fe;
     }
@@ -74,5 +81,6 @@ namespace morphopt
         {
             part->save(p_log / "geometry" / part->m_name, p_step);
         }
+        m_materials.save(p_log / "materials", p_step);
     }
 }

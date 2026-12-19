@@ -8,12 +8,11 @@
 namespace morphopt
 {
     /// Kinematic coupling of an instance node set to a reference point.
-    class Couple : public BaseFEAComponent
+    class Couple : public ReferencePointComponent
     {
     public:
         std::string m_instance_name;  ///< Assembly instance.
         std::string m_set_nodes_name; ///< Target node set.
-        std::string m_rp_name;        ///< Coupled reference point.
 
         /// Define a Couple component.
         ///
@@ -26,7 +25,8 @@ namespace morphopt
         /// Check the target set on the named instance.
         ///
         /// @param[in] p_geometry Complete assembly geometry.
-        void validate(const GeometryParams &p_geometry) const override;
+        /// @param[in] p_fea Registered FEA components and steps.
+        void validate(const GeometryParams &p_geometry, const FEAParams &p_fea) const override;
 
         /// Register the Couple definition under its task name.
         ///

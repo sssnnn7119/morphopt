@@ -17,7 +17,7 @@ find_library(MORPHOPT_QHULL qhull_r REQUIRED)
 find_path(VTK_INCLUDE vtkPolyData.h PATH_SUFFIXES vtk vtk-9.6 vtk-9.5 vtk-9.4 REQUIRED)
 get_filename_component(vtk_suffix "${VTK_INCLUDE}" NAME)
 string(REPLACE "vtk" "" vtk_suffix "${vtk_suffix}")
-foreach(module RenderingOpenGL2 RenderingCore IOImage IOXML FiltersCore CommonExecutionModel CommonDataModel CommonCore sys)
+foreach(module RenderingOpenGL2 RenderingCore IOImage IOGeometry IOXML FiltersGeometry FiltersCore CommonExecutionModel CommonDataModel CommonCore sys)
     find_library(vtk_${module} NAMES vtk${module}${vtk_suffix} vtk${module} REQUIRED)
     list(APPEND VTK_LIBRARIES "${vtk_${module}}")
 endforeach()
@@ -30,43 +30,10 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/python/object
 file(READ src/python/objective.py objective_script)
 configure_file(src/cli/objective_script.h.in generated/objective_script.h @ONLY)
 
-add_library(morphopt_kernel STATIC
-    src/kernel/opt_runner.cpp
-    src/kernel/optcore/logging.cpp
-    src/kernel/shapeopt/surfaces/npz.cpp
-    src/kernel/optcore/controller.cpp
-    src/kernel/optcore/task_parser.cpp
-    src/kernel/shapeopt/surfaces/control_mesh.cpp
-    src/kernel/shapeopt/surfaces/grouped_basis.cpp
-    src/kernel/optcore/modelparams/fea/boundary_condition.cpp
-    src/kernel/optcore/modelparams/fea/contact.cpp
-    src/kernel/optcore/modelparams/fea/couple.cpp
-    src/kernel/optcore/modelparams/fea/pressure.cpp
-    src/kernel/optcore/modelparams/fea/reference_point.cpp
-    src/kernel/optcore/modelparams/feaparams.cpp
-    src/kernel/optcore/modelparams/geometry.cpp
-    src/kernel/optcore/modelparams/materials/base_material.cpp
-    src/kernel/optcore/modelparams/materials/homogeneous_material.cpp
-    src/kernel/optcore/modelparams/materialsparams.cpp
-    src/kernel/optcore/modelparams/params.cpp
-    src/kernel/optcore/modelparams/parts/base_part.cpp
-    src/kernel/optcore/objfunc.cpp
-    src/kernel/optcore/python_variable.cpp
-    src/kernel/optcore/solver.cpp
-    src/kernel/optcore/updaters.cpp
-    src/kernel/shapeopt/boundary_part.cpp
-    src/kernel/shapeopt/barriers.cpp
-    src/kernel/optcore/history.cpp
-    src/kernel/postprocess/snapshots.cpp
-    src/kernel/shapeopt/objectivefuncs/boundarys.cpp
-    src/kernel/shapeopt/objectivefuncs/distancesurface.cpp
-    src/kernel/shapeopt/objectivefuncs/shapederivative.cpp
-    src/kernel/shapeopt/objectivefuncs/surfacefairness.cpp
-    src/kernel/shapeopt/strategies.cpp
-    src/kernel/shapeopt/surfaces/cpgeo_constraints.cpp
-    src/kernel/shapeopt/surfaces/cpgeo_surface.cpp
-    src/kernel/shapeopt/update_boundary_part.cpp)
-
+file(GLOB_RECURSE kernel_sources CONFIGURE_DEPENDS "src/kernel/*.cpp")
+add_library(morphopt_kernel STATIC ${kernel_sources}
+    "${TORCHFEA_ROOT}/modules/topology/weighted_material.cpp"
+    "${TORCHFEA_ROOT}/modules/topology/fskew_penalty.cpp")
 target_compile_features(morphopt_kernel PUBLIC cxx_std_20)
 target_include_directories(morphopt_kernel PUBLIC src/include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(morphopt_kernel SYSTEM PUBLIC "${MORPHOPT_JSON_INCLUDE_DIR}" "${CPGEO_INCLUDE}"
@@ -76,14 +43,15 @@ target_include_directories(morphopt_kernel SYSTEM PRIVATE "${VTK_INCLUDE}")
 target_precompile_headers(morphopt_kernel PRIVATE <controller.h> <nlohmann/json.hpp>)
 foreach(runtime GMSH MKL)
     if(MORPHOPT_${runtime})
-        target_compile_definitions(morphopt_kernel PRIVATE MORPHOPT_${runtime}="${MORPHOPT_${runtime}}")
+        target_compile_definitions(morphopt_kernel PUBLIC MORPHOPT_${runtime}="${MORPHOPT_${runtime}}")
     endif()
 endforeach()
 target_link_libraries(morphopt_kernel PUBLIC "${CPGEO_LIBRARY}"
     "${TORCHFEA_BUILD}/modules/cad/libtorchfea_cad.a"
     "${TORCHFEA_BUILD}/modules/sensitivity/libtorchfea_sensitivity.a"
     # Keep all element and material registrations needed by the archive reader.
-    -Wl,--whole-archive "${TORCHFEA_BUILD}/libtorchfea_kernel.a" -Wl,--no-whole-archive
+    -Wl,--whole-archive "${TORCHFEA_BUILD}/libtorchfea_kernel.a"
+        -Wl,--no-whole-archive
     "${MORPHOPT_ZIP}" "${MORPHOPT_QHULL}" ${VTK_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
 foreach(lib torch_cpu c10 torch_cuda)
     find_library(morphopt_${lib} ${lib} PATHS "${LIBTORCH_ROOT}/lib" NO_DEFAULT_PATH)
@@ -99,13 +67,16 @@ foreach(lib torch_cpu c10 torch_cuda)
     endif()
 endforeach()
 
+add_library(morphopt_cli OBJECT src/cli/command.cpp)
+target_link_libraries(morphopt_cli PUBLIC morphopt_kernel)
+
 add_executable(morphopt src/cli/main.cpp)
-target_link_libraries(morphopt PRIVATE morphopt_kernel)
+target_link_libraries(morphopt PRIVATE morphopt_cli)
 set_target_properties(morphopt PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
 install(TARGETS morphopt RUNTIME DESTINATION bin)
 include(CTest)
 add_executable(bending_cpp EXCLUDE_FROM_ALL example/03_bending_actuator.cpp)
-target_link_libraries(bending_cpp PRIVATE morphopt_kernel)
+target_link_libraries(bending_cpp PRIVATE morphopt_cli)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()

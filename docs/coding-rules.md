@@ -8,7 +8,7 @@
 
 所有模块默认沿用原 Python 工程（Git 提交 `c987070`）的目录、类层次、对象归属和调用顺序。迁移前先定位 Python 对应实现。只有 C++ 对象生命周期、外部库接口或已验证的性能需求等具体原因要求调整时，才偏离原架构，并在[迁移文档](cpp-migration.md)中记录对应关系和原因。
 
-[`.morph` 文件](../example/03_bending_actuator.morph)和 [C++ 算例](../example/03_bending_actuator.cpp)共用同一套组件接口，Python 扩展限于自定义变量。只填充基准任务需要的功能，未实现的操作不得返回伪造的成功结果。
+[`.morph` 文件](../example/03_bending_actuator.morph)和 [C++ 算例](../example/03_bending_actuator.cpp)共用同一套组件接口，Python 扩展限于自定义变量。未实现的操作应明确报错。
 
 - 任务 JSON 的字段读取和类型检查集中在 `TaskParser`。业务组件接收具体的 C++ 参数，模型引用和参数范围由两种入口共用的构造与校验逻辑检查。
 - 只允许 CPGEO 和 BSP 参与形状更新。BRep 和 NURBS 面保留静态几何用途，详见[可更新曲面](cpp-migration.md#可更新曲面)。
@@ -88,7 +88,8 @@ namespace morphopt
 | `src/include/`、`src/kernel/` | 头文件和实现沿用基线模块路径 |
 | `src/cli/` | 命令行入口与结果报告 |
 | `example/` | 可独立读取的 `.morph` 任务 |
-| `tests/` | C++ 组件测试、输入检查和 TorchFEA 数值验证 |
+| `tests/unit/` | 按 `src/kernel/` 的相对路径组织独立组件测试 |
+| `tests/morphopt/` | 命令行、跨组件求解、归档和续算测试 |
 
 - 头文件直接包含声明所需依赖。私有头用 `#pragma once`。
 - `.cpp` 首先包含对应头文件。其余按项目头、第三方头、标准库头分组，组间空行，组内按路径排序。仅实现需要的依赖放在源文件。

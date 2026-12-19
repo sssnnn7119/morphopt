@@ -8,7 +8,7 @@ namespace morphopt
 {
     using at::Tensor;
 
-    std::pair<Tensor, Tensor> Barrier::penalty(const Tensor &p_z, bool p_probe, bool p_measure)
+    std::pair<Tensor, Tensor> Barrier::penalty(const Tensor &p_z, bool p_probe, bool p_measure, int p_exponent)
     {
         if (p_measure && p_z.numel())
         {
@@ -19,14 +19,14 @@ namespace morphopt
         const double floor = p_probe ? std::sqrt(std::numeric_limits<double>::epsilon()) : 0.;
         auto indices = at::nonzero(p_z > floor).flatten();
         auto active = p_z.index({indices});
-        auto value = active.pow(3);
+        auto value = active.pow(p_exponent);
         if (p_probe)
         {
-            value = at::where(active < 1, 3 * active, value + 2);
+            value = at::where(active < 1, p_exponent * active, value + (p_exponent - 1));
         }
         if (this->m_extra > 0)
         {
-            value = value + this->m_extra * (active - this->m_start).clamp_min(0).pow(3);
+            value = value + this->m_extra * (active - this->m_start).clamp_min(0).pow(p_exponent);
         }
         return {indices, value};
     }

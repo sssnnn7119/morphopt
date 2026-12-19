@@ -1,10 +1,13 @@
 #include "shapeopt/surfaces/control_mesh.h"
 #include "shapeopt/surfaces/npz.h"
+#include "shapeopt/surfaces/mesh_surface.h"
+#include "shapeopt/surfaces/bsp_surface.h"
 #include <ATen/ATen.h>
 #include <libqhull_r/qhull_ra.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numbers>
 
 namespace morphopt
@@ -127,14 +130,15 @@ namespace morphopt
         const double seed = p_surface.m_seed_size;
         group.m_spacing = seed;
         options.m_constraints = &group;
-        std::vector<std::array<double, 16>> generators;
-        for (const auto &mirror : p_surface.m_symmetry_constraints)
-        {
-            auto axis = mirror.m_plane == "xz" ? CPGEO_AXIS_Y : mirror.m_plane == "xy" ? CPGEO_AXIS_Z : CPGEO_AXIS_X;
-            check_cpgeo(cpgeo_symmetry_mirror_axis(axis, mirror.m_offset, generators.emplace_back().data()), "mirror");
-        }
+        const auto &generators = p_surface.m_generators;
         group.m_generators = generators.empty() ? nullptr : generators.front().data();
         group.m_generator_count = generators.size();
+        auto create = [&](const std::vector<Point> &points, const std::vector<Face> &faces)
+        {
+            cpgeo_mesh mesh{points.size(), points.front().data(), faces.size(), faces.front().data()};
+            options.m_influence_count = std::min<size_t>(20, points.size() - 1);
+            check_cpgeo(cpgeo_surface_create(&mesh, &options, &model), "create control mesh");
+        };
         if (!p_checkpoint.empty())
         {
             auto arrays = load_npz(p_checkpoint);
@@ -174,6 +178,41 @@ namespace morphopt
             }
             check_cpgeo(cpgeo_surface_create_with_reference(&mesh, &options, refs.data_ptr<double>(), &model),
                         "restore");
+        }
+        else if (p_surface.m_is_sphere)
+        {
+            // Use the Python Fibonacci lattice and triangulate in the unit sphere frame.
+            const auto radius = p_surface.m_r0;
+            const auto count = std::floor(4 * std::numbers::pi * radius * radius / (seed * seed));
+            detail::require(count >= 4 && count <= std::numeric_limits<int32_t>::max(),
+                            "Invalid sphere control count for radius and seed size");
+            std::vector<Point> points(static_cast<size_t>(count));
+            for (size_t i = 0; i < points.size(); ++i)
+            {
+                const double index = i + .5;
+                const auto phi = std::acos(1 - 2 * index / count) + 1e-9;
+                const auto theta = std::numbers::pi * (1 + std::sqrt(5.)) * index;
+                points[i] = {-std::cos(theta) * std::sin(phi), std::sin(theta) * std::sin(phi), std::cos(phi)};
+            }
+            const cpgeo_mesh *value = nullptr;
+            check_cpgeo(cpgeo_triangulate_reference(points.front().data(), points.size(), &value),
+                        "triangulate sphere");
+            std::unique_ptr<const cpgeo_mesh, decltype(&cpgeo_mesh_destroy)> mesh(value, cpgeo_mesh_destroy);
+            // Reference triangles wind outward. Control meshes use the opposite winding.
+            std::vector<Face> faces(mesh->m_triangle_count);
+            for (size_t i = 0; i < faces.size(); ++i)
+            {
+                const auto *face = mesh->m_triangles + 3 * i;
+                faces[i] = {face[2], face[1], face[0]};
+            }
+            for (auto &point : points)
+            {
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    point[axis] = p_surface.m_init_location[axis] + radius * point[axis];
+                }
+            }
+            create(points, faces);
         }
         else
         {
@@ -250,9 +289,7 @@ namespace morphopt
                 group.m_fixed_count = fixed.size();
                 m_disks = std::move(disks);
             }
-            cpgeo_mesh mesh{points.size(), points.front().data(), faces.size(), faces.front().data()};
-            options.m_influence_count = std::min<size_t>(20, points.size() - 1);
-            check_cpgeo(cpgeo_surface_create(&mesh, &options, &model), "create cylinder");
+            create(points, faces);
         }
         m_model.reset(model);
         reinitialize(p_surface, p_checkpoint.empty());
@@ -298,8 +335,61 @@ namespace morphopt
         m_nodes = evaluate(mesh->m_vertices, mesh->m_vertex_count);
     }
 
+    ControlMesh::ControlMesh(const MeshSurface &p_surface) : m_nodes(p_surface.m_vertices), m_faces(p_surface.m_faces)
+    {
+    }
+
+    std::pair<at::Tensor, at::Tensor> ControlMesh::vertex_geometry() const
+    {
+        const auto nodes = control_points();
+        const auto faces =
+            at::from_blob(const_cast<Face *>(m_faces.data()), {long(m_faces.size()), 3}, at::kInt).to(at::kLong);
+        const auto corners = nodes.index_select(0, faces.flatten()).view({-1, 3, 3}).unbind(1);
+        const auto vectors = at::cross(corners[2] - corners[0], corners[1] - corners[0], 1);
+        const auto weights = vectors.norm(2, 1) / 6.;
+        auto areas = at::zeros({nodes.size(0)}, nodes.options());
+        auto normals = at::zeros_like(nodes);
+        for (const auto &ids : faces.unbind(1))
+        {
+            areas.index_add_(0, ids, weights);
+            normals.index_add_(0, ids, vectors);
+        }
+        return {areas, normals / normals.norm(2, 1, true).clamp_min(1e-15)};
+    }
+
+    int64_t ControlMesh::control_count() const
+    {
+        if (is_discrete())
+        {
+            return m_nodes.size();
+        }
+        return m_bsp ? m_bsp->m_controls.size(0) : static_cast<int64_t>(m_snapshot->m_control_mesh.m_vertex_count);
+    }
+
+    void ControlMesh::set_control_points(const at::Tensor &p_points)
+    {
+        if (m_bsp)
+        {
+            m_bsp->m_controls = p_points;
+        }
+        else
+        {
+            check_cpgeo(
+                cpgeo_surface_set_control_points(m_model.get(), p_points.data_ptr<double>(), p_points.size(0), false),
+                "update controls");
+        }
+    }
+
     at::Tensor ControlMesh::control_points() const
     {
+        if (is_discrete())
+        {
+            return at::from_blob(const_cast<Point *>(m_nodes.data()), {long(m_nodes.size()), 3}, at::kDouble).clone();
+        }
+        if (m_bsp)
+        {
+            return m_bsp->m_controls.clone();
+        }
         const auto &net = m_snapshot->m_control_mesh;
         return at::from_blob(const_cast<double *>(net.m_vertices), {static_cast<int64_t>(net.m_vertex_count), 3},
                              at::kDouble)
@@ -308,6 +398,10 @@ namespace morphopt
 
     at::Tensor ControlMesh::map_design_nodes(const at::Tensor &p_controls) const
     {
+        if (m_bsp)
+        {
+            return bsp_points(p_controls);
+        }
         // Using increments preserves the exact archived coordinates, independent of summation order.
         const auto origin = control_points();
         detail::require(p_controls.sizes() == origin.sizes(), "Unexpected control layout");
@@ -329,6 +423,25 @@ namespace morphopt
 
     void ControlMesh::save(const fs::path &p_path) const
     {
+        if (is_discrete())
+        {
+            return;
+        }
+        if (m_bsp)
+        {
+            const auto degree = m_bsp->m_degree;
+            const auto rows = m_bsp->m_rows, columns = m_bsp->m_columns;
+            const auto axial = at::arange(-degree, rows + 1, at::kDouble) / (rows - degree);
+            const auto angular = at::arange(-degree, columns + degree + 1, at::kDouble) / columns;
+            save_npz(p_path,
+                     {{"control_points", m_bsp->m_controls},
+                      {"size", at::tensor({rows, columns}, at::kLong)},
+                      {"degree", at::tensor({degree}, at::kLong)},
+                      {"knots_0", axial.clamp(0, 1)},
+                      {"knots_1", angular}},
+                     {{"basis_types", {"BasisClamped", "BasisCircular"}}});
+            return;
+        }
         auto state = snapshot(m_model.get());
         const auto &mesh = state->m_control_mesh;
         const auto &group = *state->m_options.m_constraints;

@@ -4,6 +4,7 @@
 #include "shapeopt/objectivefuncs/basefuncs.h"
 
 #include <cstddef>
+#include <functional>
 #include <vector>
 
 namespace morphopt
@@ -18,13 +19,22 @@ namespace morphopt
         /// @param[in] p_distances Square matrix in surface order.
         explicit Distance(std::vector<std::vector<double>> p_distances);
 
+        /// Enumerate close sample pairs in deterministic row order.
+        ///
+        /// @param[in] p_points Cartesian reference points.
+        /// @param[in] p_radius Search radius in model units.
+        /// @param[in] p_visit Function receiving two indices and their squared distance.
+        static void for_each_pair(const at::Tensor &p_points, double p_radius,
+                                  const std::function<void(int64_t, int64_t, double)> &p_visit);
+
         /// Bind candidate pairs, area weights and minimum gaps at the solved design.
         ///
         /// @param[in] p_blocks Frozen stencils in surface order.
-        void initialize(const std::vector<ShapeSamples> &p_blocks);
+        /// @param[in] p_part Geometry evaluated by this updater.
+        void initialize(const std::vector<ShapeSamples> &p_blocks, const BoundaryPart &p_part) override;
 
         /// Release candidate buffers before the next FEA solve.
-        void clear();
+        void clear() override;
 
         /// Evaluate the Distance penalty in surface order.
         ///

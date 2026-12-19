@@ -4,15 +4,9 @@
 
 namespace morphopt
 {
-    Solver::Solver(std::vector<std::string> p_devices, std::vector<std::vector<std::string>> p_groups)
-        : m_process_devices(std::move(p_devices)), m_task_step_list(std::move(p_groups))
+    std::vector<std::string> Solver::devices(const std::string &p_main) const
     {
-        using namespace detail;
-        require(!m_process_devices.empty(), "Missing process_devices");
-        for (const auto &device : this->m_process_devices)
-        {
-            require(!device.empty(), "Empty worker device");
-        }
+        return m_process_devices.empty() ? std::vector<std::string>{p_main} : m_process_devices;
     }
 
     void Solver::configure(const FEAParams &p_fea)
@@ -37,12 +31,12 @@ namespace morphopt
         }
     }
 
-    void Solver::solve(torchfea::FEAController &p_fe, const FEAParams &p_fea) const
+    void Solver::solve(torchfea::FEAController &p_fe, const FEAParams &p_fea, const std::string &p_main) const
     {
         torchfea::StaticOptions options;
         options.m_tolerance = 1e-4;
         options.m_worker_devices.clear();
-        for (const auto &device : this->m_process_devices)
+        for (const auto &device : devices(p_main))
         {
             options.m_worker_devices.emplace_back(device);
         }

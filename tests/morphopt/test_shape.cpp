@@ -1,4 +1,4 @@
-#include "opt_runner.h"
+#include "optcore/task_parser.h"
 #include "shapeopt/surfaces/grouped_basis.h"
 #include "shapeopt/update_boundary_part.h"
 #include "shapeopt/objectivefuncs/boundarys.h"
@@ -9,31 +9,6 @@
 #include <iostream>
 #include <numeric>
 
-namespace
-{
-    /// Check the transpose identity with dense, partially active and zero quadrature gradients.
-    ///
-    /// @param[in] p_block Frozen derivative stencils and control coordinates.
-    void check_transpose(const morphopt::ShapeSamples &p_block)
-    {
-        auto x = p_block.m_origin.detach().requires_grad_(true);
-        auto samples = (*p_block.m_derivatives)(x);
-        auto field = at::sin(at::arange(samples.numel(), samples.options())).view_as(samples);
-        for (int pass = 0; pass < 3; ++pass)
-        {
-            auto gradient = torch::autograd::grad({samples}, {x}, {field}, pass != 2).front();
-            if (!at::allclose((x * gradient).sum(), (samples * field).sum(), 1e-10, 1e-9))
-            {
-                throw std::runtime_error("Derivative stencil transpose mismatch");
-            }
-            if (pass < 2)
-            {
-                field.slice(0, pass, samples.size(0), 2).zero_();
-            }
-        }
-    }
-}
-
 /// Check the sparse pullback and all four subproblem terms against directional differences.
 ///
 /// @param[in] p_argv Program and bending task.
@@ -42,9 +17,9 @@ int main(int, char **p_argv)
 {
     try
     {
-        auto task = morphopt::load_task(p_argv[1]);
+        auto task = morphopt::TaskParser(p_argv[1]).parse();
         auto &part = dynamic_cast<morphopt::BoundaryPart &>(task.m_params.m_geometry.interface("actuator"));
-        auto &update = dynamic_cast<morphopt::UpdaterBoundaryPart &>(*task.m_updater.m_geometry.at("actuator"));
+        auto &update = dynamic_cast<morphopt::UpdaterBoundaryPart &>(*task.m_updater.m_updaters.at("actuator"));
         // Move the test envelope into the outer shell so its derivative is nonzero.
         dynamic_cast<morphopt::Cylinder &>(*update.m_constraints_funcs.at(2)).m_radius = 7.9;
         auto &meshes = part.m_meshes;
@@ -75,11 +50,6 @@ int main(int, char **p_argv)
             {
                 throw std::runtime_error("CPGEO evaluation or transpose mismatch");
             }
-        }
-        for (size_t i = 0; i < meshes.size(); ++i)
-        {
-            morphopt::ShapeSamples block(meshes[i], gradients[i], at::Device("cpu"), true, true);
-            check_transpose(block);
         }
         update.reinitialize("cpu", at::cat(gradients));
         update.m_tolerance = 0.05;

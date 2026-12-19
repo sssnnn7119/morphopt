@@ -3,6 +3,7 @@
 #include "optcore/modelparams/parts/base_part.h"
 #include "shapeopt/surfaces/cpgeo_surface.h"
 #include "shapeopt/surfaces/control_mesh.h"
+#include "shapeopt/surfaces/base_constraints.h"
 
 #include <controller.h>
 
@@ -19,7 +20,14 @@ namespace morphopt
         std::vector<ControlMesh> m_meshes;                             ///< Live meshes in surface registration order.
         double m_fea_seed_size;                                        ///< Target element size in model units.
         int m_mesh_order;                                              ///< Polynomial order of the volume elements.
-        std::vector<std::unique_ptr<BaseSurface>> m_surfaceinterfaces; ///< Surface indices follow declaration order.
+        std::vector<std::shared_ptr<BaseSurface>> m_surfaceinterfaces; ///< Surface indices follow declaration order.
+
+        std::vector<SurfaceRelationConstraint> m_relations; ///< Rigid surface copies, in dependency order.
+
+        /// Bind one follower to a source with the same parameterization.
+        ///
+        /// @param[in] p_relation Rigid transformation in part coordinates.
+        void add_relation(SurfaceRelationConstraint p_relation);
 
         /// Create a boundary part before adding its surfaces.
         ///
@@ -31,10 +39,10 @@ namespace morphopt
         BoundaryPart(std::string p_name, std::string p_exterior, double p_seed, int p_order,
                      std::vector<Instance> p_instances = {});
 
-        /// Register a cylinder and its named mesh regions in declaration order.
+        /// Register a boundary and its named mesh regions in declaration order.
         ///
-        /// @param[in] p_surface Owned cylinder.
-        void add_surface(std::unique_ptr<CPGEOSurface> p_surface);
+        /// @param[in] p_surface Owned boundary definition.
+        virtual void add_surface(std::unique_ptr<BaseSurface> p_surface);
 
         /// Generate a tetrahedral part and bind its CPGEO boundary nodes.
         ///

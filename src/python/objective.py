@@ -36,7 +36,7 @@ def model_field(definition, path):
 
     Args:
         definition (torchfea.AssemblyDefinition): Current definition.
-        path (list[str]): Field type and owning components.
+        path (list): Field type, owning components and optional material depth.
 
     Returns:
         tuple: Parameter object and the name of its tensor attribute.
@@ -46,10 +46,17 @@ def model_field(definition, path):
         return definition.get_part(name).parameters, "nodes"
     if field == "reference_point":
         return definition.get_reference_point(name).parameters, "node"
-    if field in {"mu", "kappa"}:
-        element, material = target
+    if field == "material":
+        element, name_in_block, depth, key = target
         block = definition.get_part(name).get_element(element)
-        return block.get_material(material).parameters, field
+        material = block.get_material(name_in_block)
+        for _ in range(depth):
+            material = material.material
+        return material.parameters, key
+    if field == "energy":
+        element, energy, key = target
+        block = definition.get_part(name).get_element(element)
+        return block.get_energy(energy).parameters, key
     raise ValueError(f"Unknown model field {field}")
 
 
@@ -124,6 +131,10 @@ def evaluate(request, codes, directory):
         Returns:
             torch.Tensor: Scalar objective before differentiation.
         """
+        # Expose columns in the same order as the task's load amplitudes.
+        for load, columns in request.get("jacobian_columns", {}).items():
+            for state in states.values():
+                state.jacobian[load] = state.jacobian[load][:, columns]
         terms = {}
         for name, spec in request["python"].items():
             fn = functions[name]
