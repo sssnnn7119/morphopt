@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(MorphOpt LANGUAGES CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+option(MORPHOPT_PYTHON_PACKAGE "Enable the Python launcher and its packaging tests" ON)
+set(MORPHOPT_PYTHON_OUTPUT_DIRECTORY "" CACHE PATH "Executable staging directory supplied by setuptools")
 
 set(TORCHFEA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../torchfea" CACHE PATH "TorchFEA source directory")
 set(TORCHFEA_BUILD "${TORCHFEA_ROOT}/build/native" CACHE PATH "Built TorchFEA kernel, CAD and sensitivity modules")
@@ -9,7 +11,7 @@ set(MORPHOPT_PREFIX "$ENV{CONDA_PREFIX}" CACHE PATH "Optional native runtime pre
 file(GLOB torch_hints "${MORPHOPT_PREFIX}/lib/python*/site-packages/torch")
 find_path(LIBTORCH_ROOT include/ATen/ATen.h HINTS ENV LIBTORCH_ROOT "${MORPHOPT_PREFIX}" ${torch_hints} REQUIRED)
 find_path(CPGEO_INCLUDE cpgeo.h HINTS "${CPGEO_ROOT}/include" REQUIRED)
-find_library(CPGEO_LIBRARY cpgeo HINTS "${CPGEO_ROOT}/lib" "${CPGEO_ROOT}/build/lib" REQUIRED)
+find_library(CPGEO_LIBRARY cpgeo HINTS "${CPGEO_ROOT}/lib" "${CPGEO_ROOT}/build/lib" "${CPGEO_ROOT}/python/cpgeo/lib" REQUIRED)
 find_path(MORPHOPT_JSON_INCLUDE_DIR nlohmann/json.hpp HINTS "${TORCHFEA_ROOT}/thirdparty" REQUIRED)
 find_library(MORPHOPT_ZIP zip REQUIRED)
 find_library(MORPHOPT_QHULL qhull_r REQUIRED)
@@ -41,11 +43,6 @@ target_include_directories(morphopt_kernel SYSTEM PUBLIC "${MORPHOPT_JSON_INCLUD
     "${LIBTORCH_ROOT}/include/torch/csrc/api/include")
 target_include_directories(morphopt_kernel SYSTEM PRIVATE "${VTK_INCLUDE}")
 target_precompile_headers(morphopt_kernel PRIVATE <controller.h> <nlohmann/json.hpp>)
-foreach(runtime GMSH MKL)
-    if(MORPHOPT_${runtime})
-        target_compile_definitions(morphopt_kernel PUBLIC MORPHOPT_${runtime}="${MORPHOPT_${runtime}}")
-    endif()
-endforeach()
 target_link_libraries(morphopt_kernel PUBLIC "${CPGEO_LIBRARY}"
     "${TORCHFEA_BUILD}/modules/cad/libtorchfea_cad.a"
     "${TORCHFEA_BUILD}/modules/sensitivity/libtorchfea_sensitivity.a"
@@ -72,7 +69,20 @@ target_link_libraries(morphopt_cli PUBLIC morphopt_kernel)
 
 add_executable(morphopt src/cli/main.cpp)
 target_link_libraries(morphopt PRIVATE morphopt_cli)
-set_target_properties(morphopt PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+if(MORPHOPT_PYTHON_PACKAGE AND MORPHOPT_PYTHON_OUTPUT_DIRECTORY)
+    # The launcher supplies editable package paths and optional MKL/Gmsh locations.
+    set_target_properties(morphopt PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${MORPHOPT_PYTHON_OUTPUT_DIRECTORY}"
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "$ORIGIN/../../torch/lib;$ORIGIN/../../cpgeo/lib")
+else()
+    foreach(runtime GMSH MKL)
+        if(MORPHOPT_${runtime})
+            target_compile_definitions(morphopt_kernel PUBLIC MORPHOPT_${runtime}="${MORPHOPT_${runtime}}")
+        endif()
+    endforeach()
+    set_target_properties(morphopt PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+endif()
 install(TARGETS morphopt RUNTIME DESTINATION bin)
 include(CTest)
 add_executable(bending_cpp EXCLUDE_FROM_ALL example/03_bending_actuator.cpp)

@@ -1,0 +1,6 @@
+include CMakeLists.txt README.md README.zh-CN.md
+recursive-include src *.cpp *.h *.in *.py
+recursive-include python *.py py.typed
+recursive-include example *.morph *.cpp *.py
+recursive-include tests CMakeLists.txt *.cpp *.py
+global-exclude __pycache__ *.py[cod]

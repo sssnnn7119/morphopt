@@ -1,2 +1,8 @@
 add_subdirectory(unit)
 add_subdirectory(morphopt)
+
+if(MORPHOPT_PYTHON_PACKAGE AND MORPHOPT_TEST_PYTHON)
+    add_test(NAME python/cli COMMAND "${MORPHOPT_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/python/test_cli.py")
+    set_tests_properties(python/cli PROPERTIES LABELS python TIMEOUT 180 ENVIRONMENT
+        "PYTHONPATH=${PROJECT_SOURCE_DIR}/python;MORPHOPT_EXECUTABLE=$<TARGET_FILE:morphopt>;OMP_NUM_THREADS=3;MKL_NUM_THREADS=3;PYTHONDONTWRITEBYTECODE=1")
+endif()

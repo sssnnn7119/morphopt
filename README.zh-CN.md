@@ -6,7 +6,7 @@
 
 MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线性静力工况，并通过伴随法计算设计灵敏度。以[气动弯曲驱动器](example/03_bending_actuator.morph)为例，MorphOpt 调整外壁和内腔的曲面控制点，增大正压与负压两种工况下的末端转角差。
 
-[快速上手](#快速上手) · [从源码构建](#从源码构建) · [弯曲驱动器优化](#弯曲驱动器优化) · [示例](#示例) · [续算与回退](#续算与回退) · [文档](#文档) · [论文引用](#论文引用)
+[快速上手](#快速上手) · [Python 启动器](#python-启动器) · [从源码构建](#从源码构建) · [弯曲驱动器优化](#弯曲驱动器优化) · [示例](#示例) · [续算与回退](#续算与回退) · [文档](#文档) · [论文引用](#论文引用)
 
 ## 主要功能
 
@@ -19,6 +19,34 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 | 自定义目标函数 | 将内置响应与 Python 变量组合，或直接用 C++ 编写可微目标函数 | [Python 变量](example/03_bending_actuator_python.morph) · [C++ 算例](example/03_bending_actuator.cpp) |
 
 ## 快速上手
+
+### Python 启动器
+
+Python 包调用与独立命令行工具相同的 C++ 可执行文件。在 Linux 下使用 Python 3.12 及以上版本，选择与可执行文件的 CPU 或 CUDA 配置匹配的 PyTorch 2.9.1。pip 会安装 [pyproject.toml](pyproject.toml) 中声明的依赖。系统还需提供兼容的 VTK、libzip 和可重入版 Qhull 动态库。
+
+如果 `dist/` 中已有兼容的 wheel，在仓库根目录安装后即可运行算例。也可以[从源码安装](#从源码安装-python-启动器)。
+
+```sh
+python -m pip install ./dist/morphopt-*.whl
+morphopt check example/03_bending_actuator.morph
+morphopt run example/03_bending_actuator.morph --device cpu --iterations 1
+```
+
+下文的 `check`、`run` 和 `resume` 命令都可以把 `./build/morphopt` 换成 `morphopt` 或 `python -m morphopt`。在 Python 中续算时，将返回的结果目录直接传给 `resume` 即可。
+
+```python
+import morphopt
+
+task = "example/03_bending_actuator.morph"
+morphopt.check(task)
+run_dir = morphopt.run(task, device="cpu", iterations=1, output="outputs")
+branch = morphopt.resume(
+    run_dir, device="cpu", solver_devices=["cpu", "cpu"],
+    start_step=2, iterations=1, keep_original=True,
+)
+```
+
+`check` 返回 `None`。`run` 和 `resume` 等待程序结束后返回 `pathlib.Path`。省略 `iterations` 时持续运行，直到手动停止或发生错误。程序以非零状态码退出时，Python 会抛出 `subprocess.CalledProcessError`。
 
 ### 在 CPU 上完成一步优化
 
@@ -117,7 +145,7 @@ controller.optimize("cuda:0", 100);
 
 ### 添加 Python 变量
 
-在 Python 环境中安装 PyTorch、TorchFEA 和 NumPy。TorchFEA 的 `develop` 分支提供的 Python 包使用 Python 3.12 及以上版本、PyTorch 2.9.1 和 NumPy 2 及以上版本。MorphOpt 默认从 `PATH` 查找 `python3`，也可以用 `MORPHOPT_PYTHON` 指定解释器。
+在 Python 环境中安装 PyTorch、TorchFEA 和 NumPy。TorchFEA 的 `develop` 分支提供的 Python 包使用 Python 3.12 及以上版本、PyTorch 2.9.1 和 NumPy 2 及以上版本。Python 启动器默认用当前解释器执行回调，独立可执行文件默认从 `PATH` 查找 `python3`。两种方式都可以用 `MORPHOPT_PYTHON` 指定解释器。
 
 ```sh
 export MORPHOPT_PYTHON="$(command -v python3)"
@@ -203,6 +231,24 @@ cmake --build build --target morphopt -j 4
 - **复用 PyTorch 自带的 LibTorch**　使用新的构建目录，保持 `LIBTORCH_ROOT` 未设置。配置 TorchFEA 时，将 `-DCMAKE_PREFIX_PATH="$LIBTORCH_ROOT"` 换成 `-DPython3_EXECUTABLE="$(command -v python3)"`。配置 MorphOpt 时，将 `-DLIBTORCH_ROOT="$LIBTORCH_ROOT"` 换成 `-DMORPHOPT_PREFIX="$(python3 -c 'import sys; print(sys.prefix)')"`。
 - **自定义依赖路径**　按需设置 CMake 变量 `TORCHFEA_ROOT`、`TORCHFEA_BUILD`、`CPGEO_ROOT` 和 `CPGEO_LIBRARY`。请保留 TorchFEA 源码，MorphOpt 会从中编译拓扑模块。
 - **运行时动态库**　可通过 `TORCHFEA_GMSH_LIBRARY` 和 `PYPARDISO_MKL_RT` 指定动态库的完整路径。未找到 MKL PARDISO 时，TorchFEA 可使用 Eigen SparseLU。
+
+### 从源码安装 Python 启动器
+
+在当前环境安装 PyTorch 2.9.1 和 setuptools 70.1 及以上版本。按上文准备原生依赖，包括 CPGEO 头文件和库、TorchFEA 源码以及使用当前 PyTorch 编译的 TorchFEA 静态库。在 MorphOpt 仓库根目录运行以下命令。需要可编辑安装时，在 `.` 前加 `-e`。
+
+```sh
+python -m pip install --no-build-isolation .
+```
+
+若要在 `dist/` 中生成 wheel，运行 `python -m pip wheel --no-build-isolation --no-deps --wheel-dir dist .`。wheel 包含启动器和可执行文件。目标 Linux 环境需要兼容的系统库，且 PyTorch 的 CPU 或 CUDA 版本应与构建环境一致。
+
+已有可执行文件时，可以改用以下命令。安装时会复制该文件并保留其动态库搜索路径，其中可能包含本机特有的路径。
+
+```sh
+MORPHOPT_EXECUTABLE="$PWD/build/morphopt" python -m pip install --no-build-isolation -e .
+```
+
+运行时也可以将 `MORPHOPT_EXECUTABLE` 设为原生可执行文件的绝对路径，指定启动器使用该文件。
 
 ## 测试
 

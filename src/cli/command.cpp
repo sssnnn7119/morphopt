@@ -33,15 +33,17 @@ int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
     const std::string_view command = p_argc > 1 ? p_argv[1] : "";
     const bool check = command == "check";
     const bool resume = command == "resume";
+    const bool help = command == "--help" || command == "-h";
     const bool need_path = resume || !compiled;
     const int first_option = need_path ? 3 : 2;
     if ((!check && !resume && command != "run") || p_argc < first_option || (check && p_argc != first_option))
     {
         const auto input = compiled ? "" : " TASK.morph";
-        std::cerr << "Usage: " << p_argv[0] << " check" << input << " | run" << input
-                  << " [--output DIR] | resume RUN [--start-step N] [--keep-original]\n"
-                  << "  run/resume: --device DEVICE [--solver-devices D1,D2,...] [--iterations N]\n";
-        return 2;
+        auto &out = help ? std::cout : std::cerr;
+        out << "Usage: " << p_argv[0] << " check" << input << " | run" << input
+            << " [--output DIR] | resume RUN [--start-step N] [--keep-original]\n"
+            << "  run/resume: --device DEVICE [--solver-devices D1,D2,...] [--iterations N]\n";
+        return help ? 0 : 2;
     }
     try
     {
