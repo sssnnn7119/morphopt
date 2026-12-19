@@ -1,7 +1,5 @@
 #include "optcore/modelparams/parts/cad_part.h"
 
-#include <cad/gmsh.h>
-
 #include <set>
 #include <string_view>
 
@@ -17,9 +15,6 @@ namespace morphopt
         torchfea::PartDefinition mesh_geometry(const torchfea::cad::CADHistory &p_history, int p_order)
         {
             detail::require(p_order == 1 || p_order == 2, "Invalid mesh_order");
-#ifdef MORPHOPT_GMSH
-            torchfea::cad::GmshSession::set_library(MORPHOPT_GMSH);
-#endif
             auto mesh = p_history.mesh_data();
             constexpr std::string_view prefix = "gmsh_surface_";
             std::set<int> tags;

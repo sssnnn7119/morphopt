@@ -1,6 +1,7 @@
 #include "optcore/controller.h"
 
 #include "optcore/logging.h"
+#include "optcore/platform.h"
 #include "optcore/python_variable.h"
 #include "optcore/task_parser.h"
 #include "postprocess/snapshots.h"
@@ -19,6 +20,20 @@ namespace morphopt
 
     namespace
     {
+        /// Supply native library defaults without overriding launch-time settings.
+        bool set_default(const char *p_name, const char *p_value)
+        {
+            if (std::getenv(p_name))
+            {
+                return false;
+            }
+#ifdef _WIN32
+            return _putenv_s(p_name, p_value) == 0;
+#else
+            return setenv(p_name, p_value, 0) == 0;
+#endif
+        }
+
         /// Check the requested backend before replacing any committed result.
         ///
         /// @param[in] p_name Main or worker device selected at launch.
@@ -40,6 +55,11 @@ namespace morphopt
                                 p_name.find_first_of("/\\\r\n") == std::string::npos &&
                                 p_name.find('\0') == std::string::npos,
                             "Invalid archive identifier");
+#ifdef _WIN32
+            detail::require(p_name.find_first_of("<>:\"|?*") == std::string::npos && !p_name.ends_with('.') &&
+                                !p_name.ends_with(' '),
+                            "Invalid Windows archive identifier: " + p_name);
+#endif
         }
     }
 
@@ -98,18 +118,13 @@ namespace morphopt
             }
         }
         // Apply native runtime defaults for direct C++ calls as well as command-line runs.
-        setenv("MKL_THREADING_LAYER", "GNU", 0);
-        if (!std::getenv("OMP_NUM_THREADS"))
+#ifdef __linux__
+        set_default("MKL_THREADING_LAYER", "GNU");
+#endif
+        if (set_default("OMP_NUM_THREADS", "4"))
         {
-            setenv("OMP_NUM_THREADS", "4", 0);
             at::set_num_threads(4);
         }
-#ifdef MORPHOPT_MKL
-        setenv("PYPARDISO_MKL_RT", MORPHOPT_MKL, 0);
-#endif
-#ifdef MORPHOPT_GMSH
-        setenv("TORCHFEA_GMSH_LIBRARY", MORPHOPT_GMSH, 0);
-#endif
 
         PythonVariables::check(m_objfun);
         std::optional<History::RunLock> lock;
@@ -140,7 +155,7 @@ namespace morphopt
             lock.emplace(root);
             m_run_dir = root;
         }
-        std::cout << "Result: " << root.string() << std::endl;
+        std::cout << "Result: " << detail::utf8(root) << std::endl;
         const auto log = root / "log";
         open_log(log);
         try
@@ -218,8 +233,6 @@ namespace morphopt
         const int step = this->m_history.m_iteration + 1;
         this->m_params.save(p_log, step);
         this->m_updater.save(p_log, step);
-
-        save_preview(m_params, p_log / "params" / (std::to_string(step) + ".jpg"));
         this->m_history.save(p_log, p_record);
     }
 }

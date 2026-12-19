@@ -1,8 +1,9 @@
 # NPZ archive dependencies
 
-MorphOpt builds these C sources as static libraries. The source subsets come
-from TorchFEA's vendored dependencies. The CMake files use a local
-`morphopt_zlib` target so the archive code builds entirely from this directory.
+This directory contains the standalone source copies for the NPZ archive code.
+The main build reuses the static libraries provided by the TorchFEA tag in
+[`cmake/Dependencies.cmake`](../cmake/Dependencies.cmake). The source distribution
+excludes these duplicate copies.
 
 | Library | Version | Purpose | License |
 | --- | --- | --- | --- |

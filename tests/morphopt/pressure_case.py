@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import torchfea
+from morphopt._bindings import torchfea
 
 
 def solve(
@@ -84,7 +84,7 @@ def verify(folder: Path) -> None:
     Returns:
         None. Raises on any value or derivative mismatch.
     """
-    task = json.loads(Path(sys.argv[2]).read_text())
+    task = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
     steps = next(node for node in task["root"]["children"] if node["kind"] == "steps")
     loads = {
         name: params["pressure_1"][0]
@@ -100,8 +100,13 @@ def verify(folder: Path) -> None:
         "function": "positive_ry",
         "steps": ["load_case_1"],
         "loads": [],
-        "source": """def positive_ry(states):
+        "source": """import torchfea
+from torchfea.sensitivity import StaticSensitivityState
+
+def positive_ry(states):
     state = states["load_case_1"]
+    assert StaticSensitivityState is torchfea.StaticSensitivityState
+    assert isinstance(state, StaticSensitivityState)
     assembly = state.apply()
     begin, _ = assembly.get_rgc_slice("RP_1")
     return assembly.gc_to_rgc(state.gc)[begin + 4]

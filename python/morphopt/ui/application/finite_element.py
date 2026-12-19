@@ -11,8 +11,8 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
-import torchfea
 
+from ..._bindings import torchfea
 from ...postprocess import IterationModel, cpu_torch_defaults, normalize_export_name
 from ...postprocess.archive import validate_result
 from ..i18n import localized_message

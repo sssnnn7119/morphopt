@@ -7,17 +7,22 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..cli import _environment
+
 if TYPE_CHECKING:
     from PySide6.QtCore import QProcess
 
 
-def worker_environment() -> dict[str, str]:
-    """Match worker output to the UI's UTF-8 decoder on Windows and Linux.
+def worker_environment(binary: Path | None = None) -> dict[str, str]:
+    """Match native and Python worker output to the UI's UTF-8 decoder.
+
+    Args:
+        binary: Native solver executable, or None for a Python worker.
 
     Returns:
-        dict[str, str]: Match worker output to the UI's UTF-8 decoder on Windows and Linux.
+        Environment for this child without modifying the UI process.
     """
-    environment = dict(os.environ)
+    environment = os.environ.copy() if binary is None else _environment(binary)
     environment["PYTHONIOENCODING"] = "utf-8"
     environment["PYTHONUNBUFFERED"] = "1"
     environment.setdefault("PYVISTA_QT_BINDING", "pyside6")

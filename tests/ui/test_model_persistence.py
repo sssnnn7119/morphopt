@@ -2,12 +2,14 @@
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import morphopt
 import pytest
 from morphopt.constants import CONSTANT
 from morphopt.ui.application import ProblemLibrary, ProblemSession
 from morphopt.ui.application.validation import DefinitionValidation
+from morphopt.ui.model.node_types.parts import INPPartNode
 from morphopt.ui.model.problem import Node, ProblemDefinition
 from morphopt.ui.model.strategies import strategy_config
 
@@ -35,6 +37,23 @@ def test_native_definition_stores_only_task_and_wizard_data():
     assert ProblemDefinition.from_dict(data).to_dict() == data
     data.pop("quickstart")
     assert ProblemDefinition.from_dict(data).to_dict() == data
+
+
+def test_assets_on_another_drive_can_still_be_saved(tmp_path):
+    asset = tmp_path / "网格.inp"
+    asset.touch()
+    problem = ProblemLibrary.create_blank()
+    problem.add_part(
+        INPPartNode(name="part", mesh_file=str(asset), inp_part_name="body")
+    )
+    path = tmp_path / "task.morph"
+    ProblemLibrary.save(problem, path)
+    assert '"mesh_file": "网格.inp"' in path.read_text(encoding="utf-8")
+
+    with patch("os.path.relpath", side_effect=ValueError("different drives")):
+        ProblemLibrary.save(problem, path)
+    assert asset.as_posix() in path.read_text(encoding="utf-8")
+    assert Path(ProblemLibrary.load(path).parts()[0].mesh_file) == asset.resolve()
 
 
 def test_numeric_text_remains_text_in_generated_source():

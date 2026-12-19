@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pyvista as pv
-import torchfea
+from morphopt._bindings import torchfea
 
 
 def check_objective(settings: dict, row: dict, motion: dict) -> None:
@@ -186,8 +186,10 @@ def verify(task: dict, root: Path, count: int) -> None:
     cases = list(step_values)
     log = root / "log"
     folder = log / "femodel&results"
-    assert json.loads((folder / "load_cases.json").read_text()) == cases
-    with (log / "history_record.csv").open(newline="") as stream:
+    assert not (log / "params").exists()
+    assert not any(log.rglob("*.jpg"))
+    assert json.loads((folder / "load_cases.json").read_text(encoding="utf-8")) == cases
+    with (log / "history_record.csv").open(newline="", encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == count
     for i, row in enumerate(rows, 1):
@@ -195,7 +197,6 @@ def verify(task: dict, root: Path, count: int) -> None:
         assert all(t >= 0 for t in json.loads(row["time"]).values())
         for stats in json.loads(row["optimizers"]).values():
             assert stats["iterations"] > 0 and stats["solves"] > 0
-        assert (log / "params" / f"{i}.jpg").read_bytes().startswith(b"\xff\xd8")
         model = torchfea.FEAController.load_model(
             folder / f"femodel_{i}.tfea", devices=["cpu"]
         )
@@ -206,9 +207,9 @@ def verify(task: dict, root: Path, count: int) -> None:
         )
         path = log / "views" / f"iteration_{i:06d}.vtm"
         scene = pv.read(path)
-        assert json.loads((path.with_suffix("") / "load_cases.json").read_text()) == {
-            s: instances for s in cases
-        }
+        assert json.loads(
+            (path.with_suffix("") / "load_cases.json").read_text(encoding="utf-8")
+        ) == {s: instances for s in cases}
         motion = {}
         for step in cases:
             result = torchfea.StaticResult.load(folder / f"result_{step}_iter_{i}.tres")
@@ -250,7 +251,7 @@ def run(binary: Path, source: Path, parent: Path) -> None:
     Returns:
         None. Retains every generated result for inspection.
     """
-    task = json.loads(source.read_text())
+    task = json.loads(source.read_text(encoding="utf-8"))
     destination = parent.resolve() / source.stem
     options = ["--device", "cpu", "--iterations", "1"]
     env = dict(os.environ, MORPHOPT_PYTHON="/missing/python")
@@ -259,7 +260,7 @@ def run(binary: Path, source: Path, parent: Path) -> None:
         env=env,
         stdout=subprocess.PIPE,
         check=False,
-        text=True,
+        encoding="utf-8",
     )
     print(result.stdout)
     result.check_returncode()
@@ -272,8 +273,9 @@ def run(binary: Path, source: Path, parent: Path) -> None:
     count = 1
     if source.stem == "05_gripper":
         saved = (root / "log/history_record.csv").read_bytes()
+        executable = "morphopt.exe" if os.name == "nt" else "morphopt"
         subprocess.run(
-            [root / "scripts/morphopt/morphopt", "resume", root, *options],
+            [root / "scripts/morphopt" / executable, "resume", root, *options],
             env=env,
             check=True,
         )

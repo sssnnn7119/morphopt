@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Differentiable shape and topology optimization for soft robots** · C++20 · Linux · CPU / CUDA
+**Differentiable shape and topology optimization for soft robots** · C++20 · Windows x64 · Linux x64 · macOS arm64
 
 MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlinear static load cases and compute adjoint sensitivities. In the [pneumatic bending actuator](example/03_bending_actuator.morph), the design variables are the control points of the outer wall and the internal cavity. MorphOpt moves them to increase the difference in tip rotation between positive and negative pressure.
 
@@ -22,7 +22,7 @@ MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlin
 
 ### Python launcher
 
-The MorphOpt package installs the desktop app (`morphopt-ui`), command line (`morphopt`) and Python launcher together. All three use the same C++ executable. Use Linux, Python 3.12 or newer and a PyTorch 2.9.1 build matching the executable. The system must provide compatible native VTK and reentrant Qhull libraries.
+The MorphOpt package installs the desktop app (`morphopt-ui`), command line (`morphopt`) and Python launcher together. All three use the same C++ executable. Use Python 3.12 or newer and PyTorch 2.9.1. The [release wheels](.github/CI.md) include private TorchFEA and CPGEO Python bindings and their native runtimes. There is no need to install either package separately. The CLI links Qhull statically in these wheels. The desktop app handles rendering with PyVista and VTK. CPU execution is available on all three targets. CUDA requires a compatible PyTorch build and driver on Windows or Linux.
 
 Use `python -m pip install morphopt` for a published release. To run this checkout, prepare the [native dependencies](#build-from-source) and install from the repository root.
 
@@ -75,7 +75,7 @@ After [building MorphOpt](#build-from-source), run these commands from the repos
 ./build/morphopt run example/03_bending_actuator.morph --device cpu --iterations 1
 ```
 
-`check` validates the task and prints the load groups. `run` prints a timestamped directory after `Result:`. Open `log/views/iteration_000001.vtm` in ParaView to inspect the two displacement fields. Compare the solved geometry with the **updated** shape in `log/params/1.jpg`. The first data row of `log/history_record.csv` records the objective for the solved geometry.
+`check` validates the task and prints the load groups. `run` prints a timestamped directory after `Result:`. Open the result directory in MorphOpt to inspect the solved geometry and both displacement fields. The kernel writes numerical data under `log/views/` without generating preview images. You can export images from the desktop app or open `iteration_000001.vtm` in ParaView. The first data row of `log/history_record.csv` records the objective for the solved geometry.
 
 ### Choose devices and iteration count
 
@@ -169,10 +169,10 @@ The second argument limits this run to 100 outer updates. Omit it for an unlimit
 
 ### Define an objective in Python
 
-Use a Python environment with PyTorch, TorchFEA and NumPy. The TorchFEA Python package on the `develop` branch uses Python 3.12 or newer, PyTorch 2.9.1 and NumPy 2 or newer. The Python launcher uses its own interpreter for callbacks. The standalone executable looks for `python3` on `PATH`. Set `MORPHOPT_PYTHON` to override either default.
+Install MorphOpt in the Python environment that runs your objective. The launcher uses its own interpreter for callbacks. The standalone executable looks for `python3` on Linux and macOS or `python.exe` on Windows. Set `MORPHOPT_PYTHON` to choose a different interpreter.
 
 ```sh
-export MORPHOPT_PYTHON="$(command -v python3)"
+export MORPHOPT_PYTHON="$(python -c 'import sys; print(sys.executable)')"
 ./build/morphopt check example/03_bending_actuator_python.morph
 ./build/morphopt run example/03_bending_actuator_python.morph --device cpu --iterations 1
 ```
@@ -227,61 +227,55 @@ For a compiled task, use `./build/bending_cpp resume "$run_dir" --device cpu --i
 
 ## Build from source
 
-### Get the source
+### Build the native CLI
 
-The commands below use three sibling checkouts of the `develop` branches. If you already have them, start in the MorphOpt repository.
+Use Git, CMake 3.24 or newer, a C compiler, a C++20 compiler with `std::format` and the reentrant Qhull development files. The following POSIX commands use PyTorch 2.9.1 from your active Python environment. On Windows, use Ninja in an x64 MSVC developer shell. On Apple Silicon, build for arm64.
 
 ```sh
 git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
-git clone --branch develop https://github.com/sssnnn7119/torchfea.git
-git clone --branch develop https://github.com/sssnnn7119/cpgeo.git
 cd MorphOpt
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+    -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+cmake --build build --config Release --target morphopt -j 4
 ```
 
-### Build the native dependencies and executable
+On first configure, CMake uses `FetchContent` to shallow-clone [TorchFEA v2.0.3](https://github.com/sssnnn7119/torchfea/tree/v2.0.3) and [CPGEO v2.1.5](https://github.com/sssnnn7119/cpgeo/tree/v2.1.5) from GitHub. Local builds and CI use the same Git tags. To upgrade a dependency, edit its `GIT_TAG` in [cmake/Dependencies.cmake](cmake/Dependencies.cmake) and reconfigure. Once both checkouts are present, pass `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` to reconfigure offline.
 
-Use Linux, CMake 3.20 or newer, a C compiler and a C++20 compiler with `std::format`. Install the development files for LibTorch, reentrant Qhull and VTK 9.4 or newer. MorphOpt builds and statically links libzip and zlib from [thirdparty/](thirdparty/) for NPZ archives. TorchFEA includes nlohmann/json. The bending example also needs Gmsh 4.15 at runtime and OpenGL support for offscreen rendering. For CUDA, use a CUDA-enabled LibTorch build and a compatible driver.
+The CLI statically links both libraries and reuses TorchFEA’s bundled libzip and zlib. Native tasks run without Python, VTK or a display server.
 
-Set `LIBTORCH_ROOT` to your SDK directory. Build TorchFEA and MorphOpt with the same LibTorch distribution and compatible C++ ABIs.
+### Use local sources or a standalone LibTorch SDK
+
+For an offline build, set `TORCHFEA_SRC` and `CPGEO_SRC` to the absolute paths of your local checkouts and `LIBTORCH_ROOT` to the SDK directory. Replace the configure command above with the following command. Each source override is independent. You can also use `-DPython3_EXECUTABLE` in place of `-DLIBTORCH_ROOT` to use PyTorch.
 
 ```sh
-export LIBTORCH_ROOT=/opt/libtorch
-
-cmake -S ../cpgeo -B ../cpgeo/build -DCMAKE_BUILD_TYPE=Release
-cmake --build ../cpgeo/build --target cpgeo -j 4
-
-cmake -S ../torchfea -B ../torchfea/build/native -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_PREFIX_PATH="$LIBTORCH_ROOT" -DTORCHFEA_BUILD_PYTHON=OFF
-cmake --build ../torchfea/build/native -j 4 \
-    --target torchfea_kernel torchfea_cad torchfea_sensitivity
-
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLIBTORCH_ROOT="$LIBTORCH_ROOT"
-cmake --build build --target morphopt -j 4
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+    -DFETCHCONTENT_SOURCE_DIR_TORCHFEA="$TORCHFEA_SRC" \
+    -DFETCHCONTENT_SOURCE_DIR_CPGEO="$CPGEO_SRC" \
+    -DLIBTORCH_ROOT="$LIBTORCH_ROOT"
 ```
 
-- **Using PyTorch's bundled LibTorch** — In a fresh build, replace `-DCMAKE_PREFIX_PATH="$LIBTORCH_ROOT"` with `-DPython3_EXECUTABLE="$(command -v python3)"` for TorchFEA. For MorphOpt, replace `-DLIBTORCH_ROOT="$LIBTORCH_ROOT"` with `-DMORPHOPT_PREFIX="$(python3 -c 'import sys; print(sys.prefix)')"`. Leave `LIBTORCH_ROOT` unset.
-- **Other locations** — Set the CMake variables `TORCHFEA_ROOT`, `TORCHFEA_BUILD`, `CPGEO_ROOT` and `CPGEO_LIBRARY` as needed. Keep the TorchFEA sources available. MorphOpt compiles the topology module from that tree.
-- **Runtime libraries** — Set `TORCHFEA_GMSH_LIBRARY` and `PYPARDISO_MKL_RT` to full library paths if needed. TorchFEA can use Eigen SparseLU when MKL PARDISO is unavailable.
-
-### Install the Python launcher from source
-
-Prepare the CPGEO headers and library, TorchFEA sources and static libraries built against PyTorch 2.9.1 as described above. Run `python -m pip install -e .` to build the executable with CMake and install the package in editable mode. To build a single distributable wheel, run the following command from the repository root.
+To install the CLI, set `INSTALL_PREFIX` to your destination. CMake removes the build-tree RPATH during installation.
 
 ```sh
+cmake --install build --config Release --component morphopt --prefix "$INSTALL_PREFIX"
+```
+
+When running an installed or archived binary directly, expose LibTorch and other shared libraries through `PATH` on Windows, `LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS. CUDA requires a compatible PyTorch or LibTorch build and driver. TorchFEA loads Gmsh and MKL on demand. The bending example needs Gmsh 4.15. To select specific libraries, set `TORCHFEA_GMSH_LIBRARY` and `PYPARDISO_MKL_RT` to their full file paths. TorchFEA can use Eigen SparseLU when MKL PARDISO is unavailable.
+
+### Install the Python package from source
+
+From the repository root, run the first command for an editable install or the second to build a wheel.
+
+```sh
+python -m pip install -e .
 python -m pip wheel --no-deps --wheel-dir dist .
 ```
 
-Install the wheel with `python -m pip install ./dist/morphopt-*.whl` on a compatible Linux system. If PyTorch 2.9.1, CMake and setuptools 70.1 or newer are already available locally, you can reuse an existing executable with its current library search paths.
-
-```sh
-MORPHOPT_EXECUTABLE="$PWD/build/morphopt" python -m pip install --no-build-isolation -e .
-```
-
-At runtime, set `MORPHOPT_EXECUTABLE` to the absolute path of a native executable to override the packaged copy.
+Packaging enables `-DMORPHOPT_PYTHON_PACKAGE=ON` to build the private bindings for the UI, postprocessing and custom objectives. Native CMake builds default to `OFF`. Set `MORPHOPT_BUILD_DIRECTORY` to choose the build directory for packaging. At runtime, the launcher locates the required libraries and accepts `MORPHOPT_EXECUTABLE` as an override for the packaged executable.
 
 ## Tests
 
-[Unit tests](tests/unit/) mirror [src/kernel/](src/kernel/). [Integration tests](tests/morphopt/) cover task validation, gradients, optimization and restart.
+[Unit tests](tests/unit/) mirror [src/kernel/](src/kernel/). [Integration tests](tests/morphopt/) cover task validation, gradients, optimization and restart. The Python and UI tests require an editable install and pytest.
 
 ```sh
 cmake --build build -j 4
@@ -290,10 +284,10 @@ ctest --test-dir build -L morphopt -LE ral --output-on-failure
 python -m pytest tests/python tests/ui
 ```
 
-To include Python callbacks and archive checks, install CPGEO and PyVista in the Python environment described above. The full-resolution tests use the five tasks in [example/](example/) by default. To test another set of files with the same names, pass `-DMORPHOPT_TASK_DIR=/path/to/optimization` when configuring CMake.
+For Python callbacks and archive checks, use the interpreter from your MorphOpt installation. The full-resolution tests use the five tasks in [example/](example/) by default. To test another set of files with the same names, pass `-DMORPHOPT_TASK_DIR=/path/to/optimization` when configuring CMake.
 
 ```sh
-cmake -S . -B build -DMORPHOPT_TEST_PYTHON="$(command -v python3)"
+cmake -S . -B build -DMORPHOPT_TEST_PYTHON="$(python -c 'import sys; print(sys.executable)')"
 cmake --build build -j 4
 ctest --test-dir build -L morphopt -j 4 --output-on-failure
 ```

@@ -6,303 +6,261 @@
 #include "shapeopt/surfaces/bsp_surface.h"
 #include "simp/simpmaterial.h"
 
-#include <vtkDataSetSurfaceFilter.h>
-#include <vtkImageData.h>
-#include <vtkFieldData.h>
+#include <zlib.h>
 
-#include <vtkActor.h>
-#include <vtkAutoInit.h>
-#include <vtkCamera.h>
-#include <vtkCellArray.h>
-#include <vtkDoubleArray.h>
-#include <vtkExtractEdges.h>
-#include <vtkInformation.h>
-#include <vtkJPEGWriter.h>
-#include <vtkMultiBlockDataSet.h>
-#include <vtkPointData.h>
-#include <vtkPolyData.h>
-#include <vtkPolyDataMapper.h>
-#include <vtkPolyDataNormals.h>
-#include <vtkProperty.h>
-#include <vtkRenderWindow.h>
-#include <vtkRenderer.h>
-#include <vtkWindowToImageFilter.h>
-#include <vtkXMLMultiBlockDataWriter.h>
-
-VTK_MODULE_INIT(vtkRenderingOpenGL2);
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <format>
+#include <unordered_set>
 
 namespace morphopt
 {
     namespace
     {
-        /// Append a named child to the result tree.
-        /// @param[in,out] p_parent Container block.
-        /// @param[in] p_name Display label.
-        /// @param[in] p_child Mesh or nested group.
-        void append(vtkMultiBlockDataSet *p_parent, const std::string &p_name, vtkDataObject *p_child)
+        /// Escape user-provided part, instance and load case names in XML attributes.
+        std::string escape(std::string_view p_text)
         {
-            auto i = p_parent->GetNumberOfBlocks();
-            p_parent->SetBlock(i, p_child);
-            p_parent->GetMetaData(i)->Set(vtkCompositeDataSet::NAME(), p_name.c_str());
-        }
-
-        /// Copy a packed triangular surface into a VTK block.
-        /// @param[in] p_points Packed xyz coordinates.
-        /// @param[in] p_count Number of points.
-        /// @param[in] p_faces Packed connectivity.
-        /// @param[in] p_size Number of triangles.
-        /// @return Surface with the original point numbering.
-        vtkSmartPointer<vtkPolyData> polydata(const double *p_points, size_t p_count, const int32_t *p_faces,
-                                              size_t p_size)
-        {
-            vtkNew<vtkPoints> points;
-            points->SetDataTypeToDouble();
-            points->SetNumberOfPoints(p_count);
-            for (size_t i = 0; i < p_count; ++i)
+            std::string result;
+            for (const char ch : p_text)
             {
-                points->SetPoint(i, p_points + 3 * i);
-            }
-            vtkNew<vtkCellArray> cells;
-            for (size_t i = 0; i < p_size; ++i)
-            {
-                vtkIdType face[] = {p_faces[3 * i], p_faces[3 * i + 1], p_faces[3 * i + 2]};
-                cells->InsertNextCell(3, face);
-            }
-            auto block = vtkSmartPointer<vtkPolyData>::New();
-            block->SetPoints(points);
-            block->SetPolys(cells);
-            return block;
-        }
-
-        /// Sample the relative stiffness in VTK point order.
-        ///
-        /// @param[in] p_material Current design field.
-        /// @return Uniform grid with physical density and full-density scale.
-        vtkSmartPointer<vtkImageData> density_grid(const SIMP_BSPFieldMaterials &p_material)
-        {
-            auto grid = vtkSmartPointer<vtkImageData>::New();
-            const auto &bounds = p_material.m_bounding_box;
-            int size[3];
-            double spacing[3];
-            for (int i = 0; i < 3; ++i)
-            {
-                size[i] = 2 * p_material.m_bsp_size[i] - 1;
-                spacing[i] = (bounds[2 * i + 1] - bounds[2 * i]) / (size[i] - 1);
-            }
-            grid->SetDimensions(size);
-            grid->SetOrigin(bounds[0], bounds[2], bounds[4]);
-            grid->SetSpacing(spacing);
-            grid->AllocateScalars(VTK_DOUBLE, 1);
-            grid->GetPointData()->GetScalars()->SetName("density");
-            const auto values = p_material.density_grid().cpu().contiguous();
-            detail::require(values.numel() == grid->GetNumberOfPoints(), "Invalid density grid");
-            std::copy_n(values.data_ptr<double>(), values.numel(), static_cast<double *>(grid->GetScalarPointer()));
-            vtkNew<vtkDoubleArray> maximum;
-            maximum->SetName("density_max");
-            maximum->InsertNextValue(p_material.mumax());
-            grid->GetFieldData()->AddArray(maximum);
-            return grid;
-        }
-
-        /// Preserve the solver's boundary node identifiers, including midside nodes.
-        ///
-        /// @param[in] p_instance Solved instance with expanded surface connectivity.
-        /// @return Compact exterior and corresponding node indices.
-        std::pair<vtkSmartPointer<vtkPolyData>, at::Tensor> exterior_mesh(const torchfea::Instance &p_instance)
-        {
-            const auto &surface = p_instance.get_part().get_surface(torchfea::Part::m_exterior_name);
-            auto triangles = surface.get_triangle_mesh().cpu().contiguous();
-            auto nodes = p_instance.get_nodes().cpu();
-            std::vector<int32_t> compact(nodes.size(0), -1);
-            std::vector<int64_t> indices;
-            std::vector<int32_t> faces;
-            faces.reserve(triangles.numel());
-            const auto *data = triangles.data_ptr<int64_t>();
-            for (int64_t i = 0; i < triangles.numel(); ++i)
-            {
-                auto &index = compact.at(data[i]);
-                if (index < 0)
+                switch (ch)
                 {
-                    index = indices.size();
-                    indices.push_back(data[i]);
+                case '&':
+                    result += "&amp;";
+                    break;
+                case '<':
+                    result += "&lt;";
+                    break;
+                case '>':
+                    result += "&gt;";
+                    break;
+                case '"':
+                    result += "&quot;";
+                    break;
+                default:
+                    result += ch;
                 }
-                faces.push_back(index);
             }
-            auto ids = at::tensor(indices, at::kLong);
-            auto points = nodes.index_select(0, ids).contiguous();
-            return {polydata(points.data_ptr<double>(), points.size(0), faces.data(), triangles.size(0)), ids};
+            return result;
         }
 
-        /// Export the current or accepted surface in the same connectivity as its control model.
-        ///
-        /// @param[in] p_mesh Frozen evaluation with a live set of controls.
-        /// @param[in] p_updated Use the accepted design for the preview.
-        /// @return Triangular surface for VTK.
-        vtkSmartPointer<vtkPolyData> surface_mesh(const ControlMesh &p_mesh, bool p_updated)
+        /// Serialize numerical arrays in the appended binary section of a VTP or VTI file.
+        struct DataSet
         {
-            if (p_mesh.is_discrete())
-            {
-                return polydata(p_mesh.m_nodes.front().data(), p_mesh.m_nodes.size(), p_mesh.m_faces.front().data(),
-                                p_mesh.m_faces.size());
-            }
-            if (p_mesh.m_bsp)
-            {
-                auto nodes = p_mesh.bsp_points(p_mesh.m_bsp->m_controls).contiguous();
-                return polydata(nodes.data_ptr<double>(), nodes.size(0), p_mesh.m_faces.front().data(),
-                                p_mesh.m_faces.size());
-            }
-            const auto &net = p_mesh.m_snapshot->m_control_mesh;
-            if (!p_updated)
-            {
-                return polydata(p_mesh.m_evaluated.front().data(), p_mesh.m_evaluated.size(), net.m_triangles,
-                                net.m_triangle_count);
-            }
-            auto updated = p_mesh.evaluate(p_mesh.m_snapshot->m_reference_nodes, net.m_vertex_count);
-            return polydata(updated.front().data(), updated.size(), net.m_triangles, net.m_triangle_count);
-        }
+            std::string m_data;
 
-        /// Add the sampled design and control nets from one solved boundary.
-        ///
-        /// @param[in] part Boundary part at equilibrium.
-        /// @param[in,out] surfaces Destination multiblock.
-        void save_surfaces(const BoundaryPart &part, vtkMultiBlockDataSet *surfaces)
-        {
-            for (size_t i = 0; i < part.m_meshes.size(); ++i)
+            /// Add one field and return the XML reference to its compressed blocks.
+            template <class T>
+            std::string array(std::string_view p_name, int p_components, const T *p_values, size_t p_count)
             {
-                const auto &mesh = part.m_meshes[i];
-                vtkNew<vtkPolyDataNormals> normals;
-                normals->SetInputData(surface_mesh(mesh, false));
-                normals->SplittingOff();
-                normals->Update();
-                append(surfaces, "surface_" + std::to_string(i), normals->GetOutput());
+                static_assert(std::endian::native == std::endian::little);
+                static_assert(std::is_same_v<T, double> || std::is_same_v<T, int32_t>);
+                constexpr size_t block_size = 262144;
+                const size_t bytes = p_count * sizeof(T);
+                const size_t blocks = (bytes + block_size - 1) / block_size;
+                // Each array starts with the block count, nominal size, last size and compressed sizes.
+                std::vector<uint64_t> header{blocks, block_size, bytes % block_size};
+                header.resize(3 + blocks);
+                const auto offset = m_data.size();
+                m_data.resize(offset + header.size() * sizeof(uint64_t));
+                for (size_t i = 0; i < blocks; ++i)
+                {
+                    const auto begin = i * block_size;
+                    const auto size = static_cast<uLong>(std::min(bytes - begin, block_size));
+                    auto capacity = compressBound(size);
+                    const auto end = m_data.size();
+                    m_data.resize(end + capacity);
+                    const int status = compress2(reinterpret_cast<Bytef *>(m_data.data() + end), &capacity,
+                                                 reinterpret_cast<const Bytef *>(p_values) + begin, size, Z_BEST_SPEED);
+                    detail::require(status == Z_OK, "Cannot compress snapshot data");
+                    header[3 + i] = capacity;
+                    m_data.resize(end + capacity);
+                }
+                std::memcpy(m_data.data() + offset, header.data(), header.size() * sizeof(uint64_t));
+                return std::format(
+                    R"(<DataArray type="{}" Name="{}" NumberOfComponents="{}" NumberOfTuples="{}" format="appended" offset="{}"/>)",
+                    std::is_same_v<T, double> ? "Float64" : "Int32", escape(p_name), p_components,
+                    p_count / p_components, offset);
             }
-            for (size_t i = 0; i < part.m_meshes.size(); ++i)
+
+            /// Publish a complete numerical dataset before its multiblock index.
+            void write(const fs::path &p_path, std::string_view p_type, const std::string &p_body) const
             {
-                if (part.m_meshes[i].is_discrete())
+                auto xml = std::format(
+                    R"(<VTKFile type="{}" version="1.0" byte_order="LittleEndian" header_type="UInt64" compressor="vtkZLibDataCompressor">{}<AppendedData encoding="raw">_)",
+                    p_type, p_body);
+                xml += m_data;
+                xml += "</AppendedData></VTKFile>";
+                detail::publish(p_path, xml);
+            }
+
+            /// Store a triangular surface or a control net with its point fields.
+            void mesh(const fs::path &p_path, const double *p_points, size_t p_count, const int32_t *p_cells,
+                      size_t p_size, int p_width, const std::string &p_fields = {})
+            {
+                std::vector<int32_t> offsets(p_size);
+                for (size_t i = 0; i < p_size; ++i)
+                {
+                    offsets[i] = static_cast<int32_t>((i + 1) * p_width);
+                }
+                const auto points = array("Points", 3, p_points, 3 * p_count);
+                const auto cells = array("connectivity", 1, p_cells, p_width * p_size);
+                const auto ends = array("offsets", 1, offsets.data(), offsets.size());
+                const auto kind = p_width == 3 ? "Polys" : "Lines";
+                write(
+                    p_path, "PolyData",
+                    std::format(
+                        R"(<PolyData><Piece NumberOfPoints="{}" NumberOfPolys="{}" NumberOfLines="{}" NumberOfVerts="0" NumberOfStrips="0"><PointData>{}</PointData><Points>{}</Points><{}>{}{}</{}></Piece></PolyData>)",
+                        p_count, p_width == 3 ? p_size : 0, p_width == 2 ? p_size : 0, p_fields, points, kind, cells,
+                        ends, kind));
+            }
+        };
+
+        /// Write the sampled boundary and one line per unique edge of the control mesh.
+        void boundary(const BoundaryPart &p_part, const auto &p_file)
+        {
+            for (size_t i = 0; i < p_part.m_meshes.size(); ++i)
+            {
+                const auto &mesh = p_part.m_meshes[i];
+                const auto path = p_file("surface_" + std::to_string(i), ".vtp");
+                if (mesh.is_discrete())
+                {
+                    DataSet{}.mesh(path, mesh.m_nodes.front().data(), mesh.m_nodes.size(), mesh.m_faces.front().data(),
+                                   mesh.m_faces.size(), 3);
+                }
+                else if (mesh.m_bsp)
+                {
+                    auto nodes = mesh.bsp_points(mesh.m_bsp->m_controls).contiguous();
+                    DataSet{}.mesh(path, nodes.data_ptr<double>(), nodes.size(0), mesh.m_faces.front().data(),
+                                   mesh.m_faces.size(), 3);
+                }
+                else
+                {
+                    const auto &net = mesh.m_snapshot->m_control_mesh;
+                    DataSet{}.mesh(path, mesh.m_evaluated.front().data(), mesh.m_evaluated.size(), net.m_triangles,
+                                   net.m_triangle_count, 3);
+                }
+            }
+            for (size_t i = 0; i < p_part.m_meshes.size(); ++i)
+            {
+                const auto &mesh = p_part.m_meshes[i];
+                if (mesh.is_discrete())
                 {
                     continue;
                 }
-                if (const auto &bsp = part.m_meshes[i].m_bsp)
+                const auto path = p_file("net_" + std::to_string(i), ".vtp");
+                std::vector<int32_t> edges;
+                if (const auto &bsp = mesh.m_bsp)
                 {
-                    auto net = polydata(bsp->m_controls.data_ptr<double>(), bsp->m_controls.size(0), nullptr, 0);
-                    vtkNew<vtkCellArray> lines;
+                    const int cols = bsp->m_columns;
                     for (int row = 0; row < bsp->m_rows; ++row)
                     {
-                        for (int col = 0; col < bsp->m_columns; ++col)
+                        for (int col = 0; col < cols; ++col)
                         {
-                            const int a = row * bsp->m_columns + col;
-                            vtkIdType pair[] = {a, row * bsp->m_columns + (col + 1) % bsp->m_columns};
-                            lines->InsertNextCell(2, pair);
+                            const int a = row * cols + col;
+                            edges.insert(edges.end(), {a, row * cols + (col + 1) % cols});
                             if (row + 1 < bsp->m_rows)
                             {
-                                pair[1] = a + bsp->m_columns;
-                                lines->InsertNextCell(2, pair);
+                                edges.insert(edges.end(), {a, a + cols});
                             }
                         }
                     }
-                    net->SetLines(lines);
-                    append(surfaces, "net_" + std::to_string(i), net);
+                    DataSet{}.mesh(path, bsp->m_controls.data_ptr<double>(), bsp->m_controls.size(0), edges.data(),
+                                   edges.size() / 2, 2);
                     continue;
                 }
-                const auto &net = part.m_meshes[i].m_snapshot->m_control_mesh;
-                vtkNew<vtkExtractEdges> edges;
-                edges->SetInputData(
-                    polydata(net.m_vertices, net.m_vertex_count, net.m_triangles, net.m_triangle_count));
-                edges->UseAllPointsOn();
-                edges->Update();
-                append(surfaces, "net_" + std::to_string(i), edges->GetOutput());
+                const auto &net = mesh.m_snapshot->m_control_mesh;
+                std::unordered_set<uint64_t> seen;
+                for (size_t j = 0; j < net.m_triangle_count; ++j)
+                {
+                    const auto *face = net.m_triangles + 3 * j;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        const auto [a, b] = std::minmax(face[k], face[(k + 1) % 3]);
+                        if (seen.insert((static_cast<uint64_t>(a) << 32) | static_cast<uint32_t>(b)).second)
+                        {
+                            edges.insert(edges.end(), {a, b});
+                        }
+                    }
+                }
+                DataSet{}.mesh(path, net.m_vertices, net.m_vertex_count, edges.data(), edges.size() / 2, 2);
             }
         }
-    }
 
-    void save_preview(const Params &p_params, const fs::path &p_path)
-    {
-        vtkNew<vtkRenderer> renderer;
-        renderer->SetBackground(1, 1, 1);
-        for (const auto &component : p_params.m_geometry.interfaces())
+        /// Save physical density on its uniform sampling grid, including the full-density scale.
+        void density(const SIMP_BSPFieldMaterials &p_material, const fs::path &p_path)
         {
-            const auto *part = dynamic_cast<const BoundaryPart *>(component.get());
-            if (!part)
-            {
-                continue;
-            }
-            for (size_t i = 0; i < part->m_meshes.size(); ++i)
-            {
-                const auto &mesh = part->m_meshes[i];
-                vtkNew<vtkPolyDataNormals> normals;
-                normals->SetInputData(surface_mesh(mesh, true));
-                normals->SplittingOff();
-                vtkNew<vtkPolyDataMapper> mapper;
-                mapper->SetInputConnection(normals->GetOutputPort());
-                vtkNew<vtkActor> actor;
-                actor->SetMapper(mapper);
-                actor->GetProperty()->SetColor(i ? 229. / 255 : 113. / 255, i ? 156. / 255 : 137. / 255,
-                                               i ? 71. / 255 : 154. / 255);
-                actor->GetProperty()->SetOpacity(i ? 1. : 0.4);
-                renderer->AddActor(actor);
-            }
+            const auto &bounds = p_material.m_bounding_box;
+            const auto &size = p_material.m_bsp_size;
+            const auto extent = std::format("0 {} 0 {} 0 {}", 2 * size[0] - 2, 2 * size[1] - 2, 2 * size[2] - 2);
+            const auto spacing = [&](int i) { return (bounds[2 * i + 1] - bounds[2 * i]) / (2 * size[i] - 2); };
+            const auto values = p_material.density_grid().cpu().contiguous();
+            const double maximum = p_material.mumax();
+            DataSet data;
+            const auto scale = data.array("density_max", 1, &maximum, 1);
+            const auto field = data.array("density", 1, values.data_ptr<double>(), values.numel());
+            data.write(
+                p_path, "ImageData",
+                std::format(
+                    R"(<ImageData WholeExtent="{}" Origin="{} {} {}" Spacing="{} {} {}"><FieldData>{}</FieldData><Piece Extent="{}"><PointData Scalars="density">{}</PointData></Piece></ImageData>)",
+                    extent, bounds[0], bounds[2], bounds[4], spacing(0), spacing(1), spacing(2), scale, extent, field));
         }
-        bool density_view = false;
-        for (const auto &component : p_params.m_materials.interfaces())
-        {
-            if (const auto *material = dynamic_cast<const SIMP_BSPFieldMaterials *>(component.get()))
-            {
-                density_view = true;
-                vtkNew<vtkDataSetSurfaceFilter> surface;
-                surface->SetInputData(density_grid(*material));
-                vtkNew<vtkPolyDataMapper> mapper;
-                mapper->SetInputConnection(surface->GetOutputPort());
-                mapper->SetScalarRange(0., material->mumax());
-                vtkNew<vtkActor> actor;
-                actor->SetMapper(mapper);
-                renderer->AddActor(actor);
-            }
-        }
-        vtkNew<vtkRenderWindow> window;
-        window->SetOffScreenRendering(1);
-        window->AddRenderer(renderer);
-        window->SetSize(1200, 1200);
-        auto *camera = renderer->GetActiveCamera();
-        camera->ParallelProjectionOn();
-        if (density_view)
-        {
-            camera->SetPosition(0, 0, 1);
-            camera->SetViewUp(0, 1, 0);
-        }
-        else
-        {
-            camera->SetPosition(-0.813798, -0.469846, 0.34202);
-            camera->SetViewUp(0, 0, 1);
-        }
-        renderer->ResetCamera();
-        window->Render();
-        vtkNew<vtkWindowToImageFilter> image;
-        image->SetInput(window);
-        image->ReadFrontBufferOff();
-        vtkNew<vtkJPEGWriter> writer;
-        writer->SetFileName(p_path.c_str());
-        writer->SetInputConnection(image->GetOutputPort());
-        writer->Write();
-        detail::require(!writer->GetErrorCode() && fs::exists(p_path), "Cannot save preview");
     }
 
     void save_snapshot(const Params &p_params, const ObjectiveFunction &p_objective, const fs::path &p_log, int p_step)
     {
-        vtkNew<vtkMultiBlockDataSet> scene, parts, materials, displacements;
-        auto &assembly = p_objective.m_fe->get_assembly();
+        const auto stem = std::format("iteration_{:06}", p_step);
+        const auto folder = p_log / "views" / stem;
+        fs::create_directories(folder);
         auto index = Json::object();
+        std::string parts, materials, displacements;
+        int file_count = 0, part_count = 0, material_count = 0, instance_count = 0;
+        const auto file = [&](std::string &block, int i, const std::string &name, std::string_view extension)
+        {
+            const auto filename = std::format("{}_{}{}", stem, file_count++, extension);
+            block += std::format(R"(<DataSet index="{}" name="{}" file="{}/{}"/>)", i, escape(name), stem, filename);
+            return folder / filename;
+        };
+        const auto block = [](int i, const std::string &name, const std::string &children)
+        { return std::format(R"(<Block index="{}" name="{}">{}</Block>)", i, escape(name), children); };
         for (const auto &component : p_params.m_geometry.interfaces())
         {
             if (const auto *part = dynamic_cast<const BoundaryPart *>(component.get()))
             {
-                vtkNew<vtkMultiBlockDataSet> block, surfaces;
-                append(parts, part->m_name, block);
-                append(block, "BoundaryPart", surfaces);
-                save_surfaces(*part, surfaces);
+                std::string surfaces;
+                int layer = 0;
+                boundary(*part, [&](const auto &name, const auto &extension)
+                         { return file(surfaces, layer++, name, extension); });
+                parts += block(part_count++, part->m_name, block(0, "BoundaryPart", surfaces));
             }
             for (const auto &instance : component->instances())
             {
-                auto [mesh, ids] = exterior_mesh(assembly.get_instance(instance.m_name));
+                auto &assembly = p_objective.m_fe->get_assembly();
+                const auto &solved = assembly.get_instance(instance.m_name);
+                const auto &surface = solved.get_part().get_surface(torchfea::Part::m_exterior_name);
+                auto triangles = surface.get_triangle_mesh().cpu().contiguous();
+                auto nodes = solved.get_nodes().cpu();
+                std::vector<int32_t> compact(nodes.size(0), -1);
+                std::vector<int64_t> indices;
+                std::vector<int32_t> faces;
+                faces.reserve(triangles.numel());
+                const auto *data = triangles.data_ptr<int64_t>();
+                for (int64_t i = 0; i < triangles.numel(); ++i)
+                {
+                    auto &index = compact.at(data[i]);
+                    if (index < 0)
+                    {
+                        index = indices.size();
+                        indices.push_back(data[i]);
+                    }
+                    faces.push_back(index);
+                }
+                auto ids = at::tensor(indices, at::kLong);
+                auto points = nodes.index_select(0, ids).contiguous();
+
+                DataSet data_file;
+                std::string fields;
                 for (const auto &name : p_params.m_feamodel.m_steps)
                 {
                     const auto &result = p_objective.m_fe->get_solver().get_result(name);
@@ -313,46 +271,37 @@ namespace morphopt
                                             .reshape({-1, 3})
                                             .index_select(0, ids)
                                             .contiguous();
-                    vtkNew<vtkDoubleArray> field;
-                    field->SetName(("U_" + name).c_str());
-                    field->SetNumberOfComponents(3);
-                    field->SetNumberOfTuples(ids.numel());
-                    std::copy_n(displacement.data_ptr<double>(), displacement.numel(), field->GetPointer(0));
-                    mesh->GetPointData()->AddArray(field);
+
+                    fields += data_file.array("U_" + name, 3, displacement.data_ptr<double>(), displacement.numel());
                     index[name].push_back(instance.m_name);
                 }
-                append(displacements, instance.m_name, mesh);
+                data_file.mesh(file(displacements, instance_count++, instance.m_name, ".vtp"),
+                               points.data_ptr<double>(), points.size(0), faces.data(), triangles.size(0), 3, fields);
             }
         }
         for (const auto &component : p_params.m_materials.interfaces())
         {
             if (const auto *material = dynamic_cast<const SIMP_BSPFieldMaterials *>(component.get()))
             {
-                vtkNew<vtkMultiBlockDataSet> block, fields;
-                append(materials, material->m_name, block);
-                append(block, "SIMP_BSPFieldMaterials", fields);
-                append(fields, "mesh_0", density_grid(*material));
+                std::string fields;
+                density(*material, file(fields, 0, "mesh_0", ".vti"));
+                materials += block(material_count++, material->m_name, block(0, "SIMP_BSPFieldMaterials", fields));
             }
         }
-        if (parts->GetNumberOfBlocks())
+        std::string scene =
+            R"(<VTKFile type="vtkMultiBlockDataSet" version="1.0" byte_order="LittleEndian"><vtkMultiBlockDataSet>)";
+        int i = 0;
+        if (!parts.empty())
         {
-            append(scene, "Part", parts);
+            scene += block(i++, "Part", parts);
         }
-        if (materials->GetNumberOfBlocks())
+        if (!materials.empty())
         {
-            append(scene, "Material", materials);
+            scene += block(i++, "Material", materials);
         }
-        append(scene, "Displacement", displacements);
-        const auto folder = p_log / "views" / std::format("iteration_{:06}", p_step);
-        vtkNew<vtkXMLMultiBlockDataWriter> writer;
-        writer->SetFileName((folder.string() + ".vtm").c_str());
-        writer->SetInputData(scene);
-        writer->SetDataModeToAppended();
-        writer->EncodeAppendedDataOff();
-        writer->SetCompressorTypeToLZMA();
-        writer->SetCompressionLevel(1);
-        writer->SetBlockSize(262144);
-        detail::require(writer->Write() && !writer->GetErrorCode(), "Cannot save VTK scene");
+        scene += block(i, "Displacement", displacements);
+        scene += "</vtkMultiBlockDataSet></VTKFile>";
         detail::publish(folder / "load_cases.json", index.dump());
+        detail::publish(folder.parent_path() / (stem + ".vtm"), scene);
     }
 }

@@ -9,65 +9,123 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import NoReturn
 
+_GMSH = {
+    "linux": ("libgmsh.so.4.15",),
+    "win32": ("gmsh-4.15.dll",),
+    "darwin": ("libgmsh.4.15.dylib",),
+}
+_MKL = {
+    "linux": ("libmkl_rt.so", "libmkl_rt.so.3", "libmkl_rt.so.2", "libmkl_rt.so.1"),
+    "win32": ("mkl_rt.dll", "mkl_rt.3.dll", "mkl_rt.2.dll", "mkl_rt.1.dll"),
+}
+
 
 def _executable() -> Path:
     """Locate the native CLI without searching PATH for the Python entry point.
 
     Returns:
-        The explicit executable, bundled binary or local CMake build.
+        The explicit executable or the binary installed with this package.
     """
     if override := os.environ.get("MORPHOPT_EXECUTABLE"):
         return Path(override).expanduser().absolute()
     package = Path(__file__).resolve().parent
-    binary = package / "bin" / "morphopt"
+    name = "morphopt.exe" if sys.platform == "win32" else "morphopt"
+    binary = package / "bin" / name
     if binary.is_file():
         return binary
-    if package.parent.name == "python":
-        build = package.parents[1] / "build" / "morphopt"
-        if build.is_file():
-            return build
     raise FileNotFoundError(
-        "Build morphopt or set MORPHOPT_EXECUTABLE to the native CLI"
+        "Install morphopt or set MORPHOPT_EXECUTABLE to the native CLI"
     )
 
 
-def _environment() -> dict[str, str]:
+def _runtime_library(
+    package: str, names: tuple[str, ...], directories: Sequence[Path]
+) -> Path | None:
+    """Locate a shared library installed by pip or the active environment.
+
+    Args:
+        package: Python distribution recording the runtime.
+        names: Supported library names in preference order.
+        directories: Fallback locations for environments without wheel metadata.
+
+    Returns:
+        Absolute path to the selected runtime, or None to use TorchFEA's search.
+    """
+    try:
+        files = metadata.files(package) or ()
+    except metadata.PackageNotFoundError:
+        files = ()
+    installed = {entry.name: entry for entry in files if entry.name in names}
+    for name in names:
+        if name in installed:
+            path = Path(installed[name].locate())
+            if path.is_file():
+                return path.resolve()
+    for folder in directories:
+        for name in names:
+            path = folder / name
+            if path.is_file():
+                return path.resolve()
+    return None
+
+
+def _environment(binary: Path | None = None) -> dict[str, str]:
     """Locate native dependencies without importing PyTorch or changing the parent.
+
+    Args:
+        binary: Selected executable and its directory for native dependencies.
 
     Returns:
         Child environment with package libraries and user overrides.
     """
     env = os.environ.copy()
     env.setdefault("MORPHOPT_PYTHON", sys.executable)
-    libraries = []
-    for package in ("torch", "cpgeo"):
-        spec = find_spec(package)
-        if spec and spec.origin:
-            libraries.append(str(Path(spec.origin).parent / "lib"))
-    if libraries:
-        if current := env.get("LD_LIBRARY_PATH"):
-            libraries.append(current)
-        env["LD_LIBRARY_PATH"] = os.pathsep.join(libraries)
+    libraries = [(binary or _executable()).parent]
+    prefix = Path(sys.prefix)
+    directories = [prefix / folder for folder in ("Library/bin", "lib", "bin", "")]
+    if override := env.get("LIBTORCH_ROOT"):
+        root = Path(override).expanduser().resolve()
+    else:
+        spec = find_spec("torch")
+        root = Path(spec.origin).resolve().parent if spec and spec.origin else None
+    if root is not None:
+        libraries.append(root / "lib")
+        directories.insert(0, root / "lib")
+        bundled = root.parent / "torch.libs"
+        if bundled.is_dir():
+            libraries.append(bundled)
 
-    # The Gmsh and MKL wheels install their libraries outside site-packages.
+    # TorchFEA loads Gmsh and MKL lazily. Their wheels can install outside site-packages.
     for key, package, names in (
-        ("TORCHFEA_GMSH_LIBRARY", "gmsh", ("libgmsh.so.4.15",)),
-        (
-            "PYPARDISO_MKL_RT",
-            "mkl",
-            ("libmkl_rt.so.3", "libmkl_rt.so.2", "libmkl_rt.so"),
-        ),
+        ("TORCHFEA_GMSH_LIBRARY", "gmsh", _GMSH.get(sys.platform)),
+        ("PYPARDISO_MKL_RT", "mkl", _MKL.get(sys.platform)),
     ):
-        if key in env:
+        if not names or (
+            package == "gmsh" and not env.get(key) and env.get("GMSH_ROOT")
+        ):
             continue
-        try:
-            files = metadata.files(package) or ()
-        except metadata.PackageNotFoundError:
-            continue
-        for entry in files:
-            if entry.name in names and entry.locate().is_file():
-                env[key] = str(entry.locate().resolve())
-                break
+        if key not in env and (path := _runtime_library(package, names, directories)):
+            env[key] = str(path)
+        if sys.platform == "win32" and env.get(key):
+            runtime = Path(env[key]).expanduser()
+            if runtime.is_absolute():
+                libraries.append(runtime.parent)
+
+    if sys.platform == "win32":
+        libraries.extend(
+            folder
+            for folder in (prefix / "Library/bin", prefix / "bin")
+            if folder.is_dir()
+        )
+    # Windows DLL directory handles are local to the Python process. Pass the
+    # search path to the child so the loader can resolve imports before main().
+    search = {"win32": "PATH", "darwin": "DYLD_LIBRARY_PATH"}.get(
+        sys.platform, "LD_LIBRARY_PATH"
+    )
+    paths = [str(path) for path in dict.fromkeys(libraries)]
+    if previous := env.get(search):
+        paths.append(previous)
+    env[search] = os.pathsep.join(paths)
     return env
 
 
@@ -75,10 +133,15 @@ def main() -> NoReturn:
     """Forward the original command line and signals to the C++ executable.
 
     Returns:
-        Never returns on success. The executable replaces the launcher.
+        Never returns. The launcher forwards the native exit status.
     """
     binary = _executable()
-    os.execve(binary, ["morphopt", *sys.argv[1:]], _environment())
+    env = _environment(binary)
+    if sys.platform == "win32":
+        # Let subprocess quote Windows arguments and wait for the actual solver.
+        result = subprocess.run([binary, *sys.argv[1:]], env=env, check=False)
+        raise SystemExit(result.returncode)
+    os.execve(binary, ["morphopt", *sys.argv[1:]], env)
 
 
 def check(task: str | Path) -> None:
@@ -93,7 +156,8 @@ def check(task: str | Path) -> None:
     Raises:
         subprocess.CalledProcessError: Task validation failed.
     """
-    subprocess.run([_executable(), "check", task], env=_environment(), check=True)
+    binary = _executable()
+    subprocess.run([binary, "check", task], env=_environment(binary), check=True)
 
 
 def _optimize(
@@ -124,10 +188,11 @@ def _optimize(
         )
         args.extend(["--solver-devices", devices])
 
-    command = [_executable(), *args]
+    binary = _executable()
+    command = [binary, *args]
     result = None
     with subprocess.Popen(
-        command, env=_environment(), stdout=subprocess.PIPE, text=True
+        command, env=_environment(binary), stdout=subprocess.PIPE, encoding="utf-8"
     ) as process:
         try:
             assert process.stdout is not None

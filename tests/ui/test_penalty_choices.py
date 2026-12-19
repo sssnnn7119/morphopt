@@ -129,7 +129,7 @@ def test_instance_editor_separates_node_index_from_direction(definition):
 
 def test_selected_node_direction_is_the_only_penalized_mesh_coordinate(definition):
     import torch
-    import torchfea
+    from morphopt._bindings import torchfea
     from morphopt.ui.application.part_mesh import build_part_mesh
     from morphopt.ui.model.node_types.parts import BoxPartNode
 

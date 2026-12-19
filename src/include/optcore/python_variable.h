@@ -6,7 +6,6 @@
 #include <ATen/core/Tensor.h>
 #include <filesystem>
 #include <map>
-#include <sys/types.h>
 
 namespace morphopt
 {
@@ -45,14 +44,21 @@ namespace morphopt
 
     private:
         std::filesystem::path m_folder;
-        pid_t m_child = -1;
-        int m_request = -1; ///< Event counter for work and shutdown notifications.
-        int m_reply = -1;   ///< Pipe closed automatically on child failure.
+#ifdef _WIN32
+        void *m_child = nullptr;   ///< Owned process handle.
+        void *m_request = nullptr; ///< Parent's pipe writer.
+        void *m_reply = nullptr;   ///< Parent's pipe reader.
+#else
+        int m_child = 0;    ///< Spawned process ID.
+        int m_request = -1; ///< Parent's pipe writer.
+        int m_guard = -1;   ///< Read end retained to prevent SIGPIPE when the child exits.
+        int m_reply = -1;   ///< Parent's pipe reader.
+#endif
 
         /// Start the helper with private notifications independent of user output.
         void start();
 
-        /// Signal shutdown and reap the child.
+        /// Close the request channel to signal shutdown and reap the child.
         /// @return Child exit status or -1 when unavailable.
         int stop() noexcept;
 

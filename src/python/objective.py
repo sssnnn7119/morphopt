@@ -8,6 +8,7 @@ import math
 import os
 import sys
 from dataclasses import replace
+from importlib.util import find_spec
 from pathlib import Path
 
 
@@ -217,16 +218,21 @@ def serve(folder, request_fd, reply_fd):
 
     Args:
         folder (Path): Working directory shared with this worker only.
-        request_fd (int): Event descriptor, 1 for work and 2 for shutdown.
-        reply_fd (int): Completion pipe owned by this interpreter.
+        request_fd (int): Private descriptor for requests. EOF signals shutdown.
+        reply_fd (int): Private descriptor for acknowledgements.
 
     Returns:
         None. An uncaught callback error terminates the worker without acknowledging stale results.
     """
+    if os.name == "nt":
+        import msvcrt
+
+        request_fd = msvcrt.open_osfhandle(request_fd, os.O_RDONLY | os.O_BINARY)
+        reply_fd = msvcrt.open_osfhandle(reply_fd, os.O_WRONLY | os.O_BINARY)
     os.set_inheritable(request_fd, False)
     os.set_inheritable(reply_fd, False)
-    while os.eventfd_read(request_fd) == 1:
-        task = json.loads((folder / "request.json").read_text())
+    while os.read(request_fd, 1) == b"R":
+        task = json.loads((folder / "request.json").read_text(encoding="utf-8"))
         compiled = compile_variables(task)
         if "model" in task:
             evaluate(task, compiled, folder)
@@ -236,4 +242,16 @@ def serve(folder, request_fd, reply_fd):
 
 
 if __name__ == "__main__":
-    serve(Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]))
+    directory = Path(__file__).parent
+    sys.stderr = (directory / "error.log").open("w", encoding="utf-8", buffering=1)
+    # Preserve the callback import path previously supplied by Python's -c mode.
+    if not sys.flags.safe_path:
+        sys.path[0] = ""
+    # Only this isolated interpreter exposes the bundled packages under the
+    # public names used by user scripts, including their nested submodules.
+    package = find_spec("morphopt")
+    if package and package.origin:
+        bindings = Path(package.origin).with_name("_vendor")
+        if bindings.is_dir():
+            sys.path.insert(0, str(bindings))
+    serve(directory, int(sys.argv[1]), int(sys.argv[2]))

@@ -79,7 +79,11 @@ def save_morph(problem: ProblemDefinition, path: str | Path) -> str:
     for params, key in asset_references(document):
         reference = Path(params[key]).expanduser()
         if reference.is_absolute():
-            params[key] = Path(os.path.relpath(reference, base)).as_posix()
+            try:
+                params[key] = Path(os.path.relpath(reference, base)).as_posix()
+            except ValueError:
+                # Windows cannot express a relative path across drives or UNC shares.
+                params[key] = reference.as_posix()
     Path(path).write_text(
         json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )

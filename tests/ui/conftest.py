@@ -59,7 +59,7 @@ def dispose_deferred_widgets():
 def iteration_model(tmp_path):
     import json
 
-    import torchfea
+    from morphopt._bindings import torchfea
     from morphopt.postprocess import IterationModel, cpu_torch_defaults
     from morphopt.ui.application import ProblemLibrary
     from morphopt.ui.application.part_mesh import build_part_mesh

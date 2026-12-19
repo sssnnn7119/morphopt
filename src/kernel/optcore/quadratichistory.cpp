@@ -136,7 +136,7 @@ namespace morphopt
         this->m_gradient = state.at("gradient");
         const auto &layout = state.at("layout");
         this->m_layout.resize(layout.numel());
-        std::copy_n(layout.const_data_ptr<int64_t>(), layout.numel(), this->m_layout.begin());
+        std::copy_n(layout.data_ptr<int64_t>(), layout.numel(), this->m_layout.begin());
         this->m_steps = state.at("steps").slice(0, -this->m_memory_size);
         this->m_changes = state.at("changes").slice(0, -this->m_memory_size);
         this->rebuild();

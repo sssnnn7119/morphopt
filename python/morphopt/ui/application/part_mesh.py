@@ -7,8 +7,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import torchfea
-
+from ..._bindings import torchfea
 from ...cli import _environment, _executable
 from ..model.node_types.parts import BoundaryPartNode
 from ..model.problem import InstanceNode, PartNode, ProblemDefinition, SurfaceNode
@@ -115,12 +114,15 @@ def build_part_mesh(
         source = Path(directory) / "part.json"
         model = Path(directory) / "part.tfea"
         source.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+        binary = _executable()
         result = subprocess.run(
-            [_executable(), "mesh", source, model],
-            env=_environment(),
+            [binary, "mesh", source, model],
+            env=_environment(binary),
             check=False,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if result.returncode:
             message = result.stderr.strip() or result.stdout.strip()

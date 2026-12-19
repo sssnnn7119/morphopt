@@ -2,17 +2,17 @@
 
 #include "optcore/history.h"
 #include "optcore/logging.h"
+#include "shapeopt/mesh_io.h"
 #include "shapeopt/objectivefuncs/surfacefairness.h"
 #include "shapeopt/surfaces/grouped_basis.h"
 #include "shapeopt/update_boundary_part.h"
 
 #include <torch/csrc/autograd/autograd.h>
-#include <vtkPoints.h>
-#include <vtkPolyData.h>
-#include <vtkStaticPointLocator.h>
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
+#include <limits>
 #include <numbers>
 
 namespace morphopt
@@ -54,28 +54,19 @@ namespace morphopt
         const auto span = design.amax(0) - low;
         const auto scale = at::where(span > 0, span, 1.);
         const auto coordinates = ((design - low) / scale).contiguous();
-        vtkNew<vtkPoints> points;
-        points->SetDataTypeToDouble();
-        points->SetNumberOfPoints(design.size(0));
-        for (int64_t i = 0; i < design.size(0); ++i)
-        {
-            points->SetPoint(i, coordinates.const_data_ptr<double>() + 3 * i);
-        }
-        vtkNew<vtkPolyData> cloud;
-        cloud->SetPoints(points);
-        vtkNew<vtkStaticPointLocator> nearest;
-        nearest->SetDataSet(cloud);
-        nearest->BuildLocator();
+        const detail::PointLocator locator(coordinates.data_ptr<double>(), design.size(0));
+        const auto *norms = magnitudes.data_ptr<double>();
         for (auto &block : p_blocks)
         {
             const auto queries = ((block.reference_positions().cpu() - low) / scale).contiguous();
+            const auto *locations = queries.data_ptr<double>();
             auto values = at::empty({queries.size(0)}, at::kDouble);
             auto *samples = values.data_ptr<double>();
             double minimum = std::numeric_limits<double>::infinity();
             for (int64_t i = 0; i < queries.size(0); ++i)
             {
-                const auto id = nearest->FindClosestPoint(queries.const_data_ptr<double>() + 3 * i);
-                samples[i] = magnitudes.const_data_ptr<double>()[id];
+                const auto id = locator.nearest(locations + 3 * i);
+                samples[i] = norms[id];
                 if (samples[i] > 0)
                 {
                     minimum = std::min(minimum, samples[i]);

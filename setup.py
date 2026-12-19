@@ -1,10 +1,9 @@
-"""Build the standalone Linux executable shipped with the Python launcher."""
+"""Build the platform executable shipped with the Python launcher."""
 
 import os
 import shlex
-import shutil
 import subprocess
-from importlib.util import find_spec
+import sys
 from pathlib import Path
 
 from setuptools import Distribution, setup
@@ -37,46 +36,45 @@ class NativeCLI(build_ext):
             Absolute destination for the native CLI.
         """
         root = Path(__file__).parent / "python" if inplace else Path(self.build_lib)
-        return (root / "morphopt" / "bin" / "morphopt").resolve()
+        name = "morphopt.exe" if sys.platform == "win32" else "morphopt"
+        return (root / "morphopt" / "bin" / name).resolve()
 
     def run(self) -> None:
-        """Build the executable or stage a compatible prebuilt copy.
+        """Build the executable and the Python bindings from the same sources.
 
         Returns:
             None. Installs the CLI under morphopt/bin in the package.
         """
         target = self._target(self.editable_mode or self.inplace)
         target.parent.mkdir(parents=True, exist_ok=True)
-        if executable := os.environ.get("MORPHOPT_EXECUTABLE"):
-            source = Path(executable).expanduser().resolve(strict=True)
-            if source != target:
-                shutil.copy2(source, target)
-            if not os.access(target, os.X_OK):
-                raise RuntimeError(f"Not executable: {target}")
-            return
-
         build = Path(
             os.environ.get("MORPHOPT_BUILD_DIRECTORY") or Path(self.build_temp) / "cli"
         ).resolve()
-        torch = find_spec("torch")
-        if torch is None or not torch.origin:
-            raise RuntimeError("Install PyTorch before building the MorphOpt CLI")
-        subprocess.run(
-            [
-                "cmake",
-                "-S",
-                str(Path(__file__).resolve().parent),
-                "-B",
-                str(build),
-                "-DCMAKE_BUILD_TYPE=Release",
-                "-DBUILD_TESTING=OFF",
-                "-DMORPHOPT_PYTHON_PACKAGE=ON",
-                f"-DLIBTORCH_ROOT={Path(torch.origin).parent}",
-                f"-DMORPHOPT_PYTHON_OUTPUT_DIRECTORY={target.parent}",
-                *shlex.split(os.environ.get("CMAKE_ARGS", "")),
-            ],
-            check=True,
-        )
+        arguments = [
+            "cmake",
+            "-S",
+            str(Path(__file__).resolve().parent),
+            "-B",
+            str(build),
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DBUILD_TESTING=OFF",
+            "-DMORPHOPT_PYTHON_PACKAGE=ON",
+            f"-DPython3_EXECUTABLE={sys.executable}",
+            f"-DCMAKE_INSTALL_BINDIR={target.parent.name}",
+        ]
+        for name in (
+            "FETCHCONTENT_SOURCE_DIR_TORCHFEA",
+            "FETCHCONTENT_SOURCE_DIR_CPGEO",
+            "LIBTORCH_ROOT",
+        ):
+            if value := os.environ.get(name):
+                arguments.append(f"-D{name}={Path(value).resolve().as_posix()}")
+        if sys.platform == "darwin" and (
+            target_os := os.environ.get("MACOSX_DEPLOYMENT_TARGET")
+        ):
+            arguments.append(f"-DCMAKE_OSX_DEPLOYMENT_TARGET={target_os}")
+        arguments.extend(shlex.split(os.environ.get("CMAKE_ARGS", "")))
+        subprocess.run(arguments, check=True)
         env = os.environ.copy()
         env.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", "2")
         subprocess.run(
@@ -87,9 +85,24 @@ class NativeCLI(build_ext):
                 "--config",
                 "Release",
                 "--target",
-                "morphopt",
+                "morphopt_python",
             ],
             env=env,
+            check=True,
+        )
+        # Install into the package so CMake removes build-tree library paths.
+        subprocess.run(
+            [
+                "cmake",
+                "--install",
+                str(build),
+                "--config",
+                "Release",
+                "--component",
+                "morphopt",
+                "--prefix",
+                str(target.parent.parent),
+            ],
             check=True,
         )
         if not target.is_file():

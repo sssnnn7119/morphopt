@@ -94,7 +94,7 @@ namespace morphopt
         auto move =
             (2 / std::numbers::pi) * at::where(r2 > 1e-15, r.atan() / r, 1 - r2 / 3) * p_x * this->m_max_step_length;
         std::vector<Tensor> result;
-        long offset = 0;
+        int64_t offset = 0;
         for (const auto &block : this->m_blocks)
         {
             if (!block.m_active || block.m_follower)

@@ -85,10 +85,10 @@ int main(int, char **p_argv)
     }
     const auto source = parent / "input";
     fs::create_directories(source / "other");
-    std::ofstream(source / "mesh.inp") << mesh;
-    std::ofstream(source / "surface.stl") << surface;
-    std::ofstream(source / "term.py") << first;
-    std::ofstream(source / "other/term.py") << second;
+    std::ofstream(source / "mesh.inp", std::ios::binary) << mesh;
+    std::ofstream(source / "surface.stl", std::ios::binary) << surface;
+    std::ofstream(source / "term.py", std::ios::binary) << first;
+    std::ofstream(source / "other/term.py", std::ios::binary) << second;
     auto document = Json::parse(std::ifstream(p_argv[1]));
     document["result_folder"] = (parent / "results").string();
     auto &parts = section(document, "geometry").at("children");

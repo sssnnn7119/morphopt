@@ -1,4 +1,5 @@
 #include "shapeopt/surfaces/npz.h"
+#include "optcore/platform.h"
 #include "optcore/validation.h"
 
 #include <ATen/ATen.h>
@@ -11,12 +12,14 @@ namespace morphopt
     void save_npz(const std::filesystem::path &p_path, const Arrays &p_arrays,
                   const std::map<std::string, std::vector<std::string>> &p_labels)
     {
-        const auto tmp = p_path.string() + ".tmp";
+        auto tmp = p_path;
+        tmp += ".tmp";
+        const auto filename = detail::utf8(tmp);
         std::vector<std::string> files;
         files.reserve(p_arrays.size() + p_labels.size());
         std::unique_ptr<zip_t, decltype(&zip_discard)> archive(
-            zip_open(tmp.c_str(), ZIP_CREATE | ZIP_TRUNCATE, nullptr), zip_discard);
-        detail::require(bool(archive), "Cannot create " + tmp);
+            zip_open(filename.c_str(), ZIP_CREATE | ZIP_TRUNCATE, nullptr), zip_discard);
+        detail::require(bool(archive), "Cannot create " + filename);
         auto store =
             [&](const std::string &name, const std::string &type, at::IntArrayRef shape, const void *data, size_t bytes)
         {
@@ -74,16 +77,17 @@ namespace morphopt
             store(name, "<U" + std::to_string(width), {static_cast<int64_t>(labels.size())}, data.data(),
                   data.size() * sizeof(char32_t));
         }
-        detail::require(zip_close(archive.get()) == 0, "Cannot finish " + tmp);
+        detail::require(zip_close(archive.get()) == 0, "Cannot finish " + filename);
         archive.release();
         std::filesystem::rename(tmp, p_path);
     }
 
     Arrays load_npz(const std::filesystem::path &p_path)
     {
-        std::unique_ptr<zip_t, decltype(&zip_discard)> archive(zip_open(p_path.c_str(), ZIP_RDONLY, nullptr),
+        const auto filename = detail::utf8(p_path);
+        std::unique_ptr<zip_t, decltype(&zip_discard)> archive(zip_open(filename.c_str(), ZIP_RDONLY, nullptr),
                                                                zip_discard);
-        detail::require(bool(archive), "Cannot open " + p_path.string());
+        detail::require(bool(archive), "Cannot open " + filename);
         Arrays arrays;
         for (zip_int64_t i = 0; i < zip_get_num_entries(archive.get(), 0); ++i)
         {
@@ -98,7 +102,7 @@ namespace morphopt
                                 std::memcmp(prefix, "\x93NUMPY\x01\x00", 8) == 0,
                             "Invalid NPY format");
             std::string header(prefix[8] + 256 * prefix[9], ' ');
-            detail::require(zip_fread(file.get(), header.data(), header.size()) == long(header.size()) &&
+            detail::require(zip_fread(file.get(), header.data(), header.size()) == zip_int64_t(header.size()) &&
                                 header.find("'fortran_order': False") != std::string::npos,
                             "Expected C-order array");
             // String metadata describes the model and is not part of the numeric state.
@@ -129,7 +133,8 @@ namespace morphopt
             }
             detail::require(bytes + header.size() + 10 == stat.size, "Invalid NPY data size");
             auto value = at::empty(shape, type);
-            detail::require(zip_fread(file.get(), value.data_ptr(), bytes) == long(bytes), "Truncated NPZ field");
+            detail::require(zip_fread(file.get(), value.data_ptr(), bytes) == zip_int64_t(bytes),
+                            "Truncated NPZ field");
             arrays.emplace(name, std::move(value));
         }
         return arrays;

@@ -8,10 +8,11 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import cpgeo
 import numpy as np
 import pyvista as pv
-import torchfea
+from morphopt._bindings import cpgeo, torchfea
+
+EXECUTABLE = "morphopt.exe" if os.name == "nt" else "morphopt"
 
 
 def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
@@ -29,6 +30,8 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
     models = log / "femodel&results"
     assert all((root / name).is_dir() for name in ("cache", "scripts", "log"))
     assert not (root / "fea").exists()
+    assert not (log / "params").exists()
+    assert not any(log.rglob("*.jpg"))
     for name in ["morphopt.log", "torchfea.log"]:
         assert (log / name).stat().st_size > 0
     scripts = root / "scripts"
@@ -36,8 +39,8 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
     if python_asset:
         expected.add("morphopt_assets")
     assert {path.name for path in scripts.iterdir()} == expected
-    assert {path.name for path in (scripts / "morphopt").iterdir()} == {"morphopt"}
-    text = (log / "morphopt.log").read_text()
+    assert {path.name for path in (scripts / "morphopt").iterdir()} == {EXECUTABLE}
+    text = (log / "morphopt.log").read_text(encoding="utf-8")
     assert (
         " | DEBUG   | morphopt.shapeopt.objectivefuncs.distancesurface | Distance Objective Function:"
         in text
@@ -61,8 +64,8 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
     # independent evaluation of the accepted design before the next penalty update.
     np.testing.assert_allclose(logged_changes, accepted_changes, rtol=1e-5, atol=1e-10)
     cases = ["load_case_1", "load_case_2"]
-    assert json.loads((models / "load_cases.json").read_text()) == cases
-    with (log / "history_record.csv").open(newline="") as stream:
+    assert json.loads((models / "load_cases.json").read_text(encoding="utf-8")) == cases
+    with (log / "history_record.csv").open(newline="", encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == count
     assert len(logged_changes) == sum(
@@ -106,9 +109,9 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
         archive = pv.read(path)
         scene = archive["Part"]["actuator"]["BoundaryPart"]
         mesh = archive["Displacement"]["actuator-1"]
-        assert json.loads((path.with_suffix("") / "load_cases.json").read_text()) == {
-            case: ["actuator-1"] for case in cases
-        }
+        assert json.loads(
+            (path.with_suffix("") / "load_cases.json").read_text(encoding="utf-8")
+        ) == {case: ["actuator-1"] for case in cases}
         with np.load(models / f"design_gradient_{i}.npz") as gradients:
             assert set(gradients.files) == {
                 "geometry/actuator",
@@ -138,9 +141,10 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
         terms = [angles[1] - angles[0]] if python_asset else [-angles[0], angles[1]]
         assert list(metrics) == [f"objective_{i}" for i in range(len(terms))]
         np.testing.assert_allclose(list(metrics.values()), terms, atol=1e-10)
-        assert (log / "params" / f"{i}.jpg").read_bytes().startswith(b"\xff\xd8")
         state = json.loads(
-            (updater / "update_strategy" / f"adaptive_weights_{i}.json").read_text()
+            (updater / "update_strategy" / f"adaptive_weights_{i}.json").read_text(
+                encoding="utf-8"
+            )
         )
         assert state["started"] and state["design_gradient_norm"] > 0
         with np.load(updater / f"step_length_{i}.npz") as limits:
@@ -183,7 +187,7 @@ def run(
     Returns:
         None. Verifies the completed artifact tree.
     """
-    task = json.loads(source.read_text())
+    task = json.loads(source.read_text(encoding="utf-8"))
     nodes = {node["kind"]: node for node in task["root"]["children"]}
     part = nodes["geometry"]["children"][0]
     part["params"]["fea_seed_size"] = 2
@@ -209,11 +213,14 @@ def run(
     command.append("--output")
     if native:
         path.write_text(json.dumps(task))
-        env = dict(os.environ, PATH="/missing", MORPHOPT_PYTHON="/missing/python")
+        env = dict(os.environ, MORPHOPT_PYTHON="/missing/python")
+        # Windows also searches PATH for native DLLs.
+        if os.name != "nt":
+            env["PATH"] = "/missing"
         subprocess.run([*command, str(folder)], env=env, check=True)
         root = next(folder.glob(task["label"] + "_T*"))
         if cuda_device:
-            log = (root / "log/torchfea.log").read_text()
+            log = (root / "log/torchfea.log").read_text(encoding="utf-8")
             for worker in (1, 2):
                 assert (
                     f"worker={worker} device={cuda_device}] finished converged=yes"
@@ -224,12 +231,14 @@ def run(
     variable = variables["objective"]
     marker = folder / "fail_once"
     pids = folder / "python_pids"
+    exited = folder / "python_exited"
     script = folder / "functions" / variable["file"]
     script.parent.mkdir()
     code = (
-        f"import os\nfrom pathlib import Path\nmarker=Path({str(marker)!r})\n"
+        f"import atexit, os\nfrom pathlib import Path\nmarker=Path({str(marker)!r})\n"
         "if marker.exists():\n    marker.unlink()\n    raise RuntimeError('test transient failure')\n"
         f"with Path({str(pids)!r}).open('a') as stream:\n    print(os.getpid(), file=stream)\n"
+        f"atexit.register(Path({str(exited)!r}).write_text, str(os.getpid()))\n"
         + (source.parent / variable["file"]).read_text(encoding="utf-8")
     )
     script.write_text(code, encoding="utf-8")
@@ -239,19 +248,21 @@ def run(
     failure = subprocess.run(
         [*command, str(folder / "initial_failure")],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
     assert failure.returncode != 0 and "test transient failure" in failure.stderr
     # The same interpreter must remain alive across the former step-two process boundary.
     subprocess.run([*command, str(folder)], check=True)
-    first, second, third = pids.read_text().splitlines()
-    assert first == second == third and not Path("/proc", first).exists()
+    first, second, third = pids.read_text(encoding="utf-8").splitlines()
+    assert first == second == third == exited.read_text(encoding="utf-8")
     root = next(folder.glob(task["label"] + "_T*"))
     # The original task stays editable. Resume must use the exact code from launch.
-    assert json.loads(path.read_text()) == task
+    assert json.loads(path.read_text(encoding="utf-8")) == task
     assert script.read_text(encoding="utf-8") == code
-    archive = json.loads((root / "scripts/MAIN_SCRIPT_FOR_RESTART.morph").read_text())
+    archive = json.loads(
+        (root / "scripts/MAIN_SCRIPT_FOR_RESTART.morph").read_text(encoding="utf-8")
+    )
     variable["file"] = f"morphopt_assets/{script.name}"
     assert archive == task
     assert (root / "scripts" / variable["file"]).read_bytes() == script.read_bytes()
@@ -260,7 +271,7 @@ def run(
     checkpoint = (root / "log/history_record.csv").read_bytes()
     marker.touch()
     resume = [
-        str(root / "scripts/morphopt/morphopt"),
+        str(root / "scripts/morphopt" / EXECUTABLE),
         "resume",
         str(root),
         "--device",
@@ -268,14 +279,16 @@ def run(
         "--iterations",
         "1",
     ]
-    failure = subprocess.run(resume, capture_output=True, text=True, check=False)
+    failure = subprocess.run(resume, capture_output=True, encoding="utf-8", check=False)
     assert failure.returncode != 0 and "test transient failure" in failure.stderr
     assert (root / "log/history_record.csv").read_bytes() == checkpoint
     subprocess.run(resume, check=True)
     assert (root / "log/history_record.csv").read_bytes().startswith(checkpoint)
-    assert "test transient failure" in (root / "log/morphopt.log").read_text()
-    _, _, _, fourth = pids.read_text().splitlines()
-    assert fourth != first and not Path("/proc", fourth).exists()
+    assert "test transient failure" in (root / "log/morphopt.log").read_text(
+        encoding="utf-8"
+    )
+    _, _, _, fourth = pids.read_text(encoding="utf-8").splitlines()
+    assert fourth != first and fourth == exited.read_text(encoding="utf-8")
     verify(root, 4, python_asset=True)
 
 

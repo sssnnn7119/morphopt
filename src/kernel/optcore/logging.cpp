@@ -1,4 +1,5 @@
 #include "optcore/logging.h"
+#include "optcore/platform.h"
 
 #include <logging.h>
 
@@ -27,11 +28,9 @@ namespace morphopt
     void log_message(std::string_view p_component, std::string_view p_message, std::string_view p_level)
     {
         const auto now = std::chrono::system_clock::now();
-        const auto t = std::chrono::system_clock::to_time_t(now);
-        std::tm local{};
-        localtime_r(&t, &local);
+        const auto local = detail::local_time(std::chrono::system_clock::to_time_t(now));
         char time[24];
-        std::strftime(time, sizeof(time), "%F %T", &local);
+        std::strftime(time, sizeof(time), "%Y-%m-%d %H:%M:%S", &local);
         if (output.is_open())
         {
             output << std::format(

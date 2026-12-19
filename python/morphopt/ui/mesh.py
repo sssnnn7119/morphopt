@@ -5,7 +5,8 @@ from copy import copy
 import numpy as np
 import pyvista as pv
 import torch
-import torchfea
+
+from .._bindings import torchfea
 
 
 def mesh_controller(part: torchfea.part.PartDefinition) -> torchfea.FEAController:

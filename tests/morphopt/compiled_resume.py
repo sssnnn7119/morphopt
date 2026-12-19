@@ -24,16 +24,17 @@ if __name__ == "__main__":
         )
         (root,) = Path(folder).glob("03_bending_actuator_T*")
         scripts = root / "scripts"
-        assert (scripts / "native_task.txt").read_text().splitlines() == [
-            "03_bending_actuator"
-        ]
+        executable = "morphopt.exe" if sys.platform == "win32" else "morphopt"
+        assert (scripts / "native_task.txt").read_text(
+            encoding="utf-8"
+        ).splitlines() == ["03_bending_actuator"]
         assert not list(scripts.glob("*.morph"))
         history = root / "log/history_record.csv"
         previous = history.read_bytes()
         # Solver placement is selected after loading the device-independent task.
         subprocess.run(
             [
-                scripts / "morphopt/morphopt",
+                scripts / "morphopt" / executable,
                 "resume",
                 root,
                 "--device",
@@ -47,10 +48,10 @@ if __name__ == "__main__":
             check=True,
         )
         assert history.read_bytes().startswith(previous)
-        assert (
-            'solver devices: ["cpu","cpu"]' in (root / "log/morphopt.log").read_text()
+        assert 'solver devices: ["cpu","cpu"]' in (root / "log/morphopt.log").read_text(
+            encoding="utf-8"
         )
-        rows = list(csv.DictReader(history.read_text().splitlines()))
+        rows = list(csv.DictReader(history.read_text(encoding="utf-8").splitlines()))
         assert [row["iteration"] for row in rows] == ["1", "2"]
         assert all(math.isfinite(float(row["objective"])) for row in rows)
         assert (root / "log/geometry/actuator/Surface-0_iter-2.npz").is_file()

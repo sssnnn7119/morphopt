@@ -269,7 +269,7 @@ namespace morphopt
     {
         const auto nodes = control_points();
         const auto faces =
-            at::from_blob(const_cast<Face *>(m_faces.data()), {long(m_faces.size()), 3}, at::kInt).to(at::kLong);
+            at::from_blob(const_cast<Face *>(m_faces.data()), {int64_t(m_faces.size()), 3}, at::kInt).to(at::kLong);
         const auto corners = nodes.index_select(0, faces.flatten()).view({-1, 3, 3}).unbind(1);
         const auto vectors = at::cross(corners[2] - corners[0], corners[1] - corners[0], 1);
         const auto weights = vectors.norm(2, 1) / 6.;
@@ -310,7 +310,8 @@ namespace morphopt
     {
         if (is_discrete())
         {
-            return at::from_blob(const_cast<Point *>(m_nodes.data()), {long(m_nodes.size()), 3}, at::kDouble).clone();
+            return at::from_blob(const_cast<Point *>(m_nodes.data()), {int64_t(m_nodes.size()), 3}, at::kDouble)
+                .clone();
         }
         if (m_bsp)
         {
@@ -374,23 +375,24 @@ namespace morphopt
         const auto &map = state->m_symmetry;
         auto view = []<class T>(const T *data, at::IntArrayRef shape)
         { return at::from_blob(const_cast<T *>(data), shape, c10::CppTypeToScalarType<T>::value); };
-        Arrays fields{{"control_points", view(mesh.m_vertices, {long(mesh.m_vertex_count), 3})},
-                      {"cp_faces", view(mesh.m_triangles, {long(mesh.m_triangle_count), 3})},
-                      {"reference_nodes", view(state->m_reference_nodes, {long(mesh.m_vertex_count), 3})},
-                      {"knot_influence_num", at::scalar_tensor(long(state->m_options.m_influence_count), at::kLong)}};
+        Arrays fields{
+            {"control_points", view(mesh.m_vertices, {int64_t(mesh.m_vertex_count), 3})},
+            {"cp_faces", view(mesh.m_triangles, {int64_t(mesh.m_triangle_count), 3})},
+            {"reference_nodes", view(state->m_reference_nodes, {int64_t(mesh.m_vertex_count), 3})},
+            {"knot_influence_num", at::scalar_tensor(int64_t(state->m_options.m_influence_count), at::kLong)}};
         if (group.m_fixed_count)
         {
-            fields["fixed_control_indices"] = view(group.m_fixed_control_indices, {long(group.m_fixed_count)});
+            fields["fixed_control_indices"] = view(group.m_fixed_control_indices, {int64_t(group.m_fixed_count)});
         }
         if (group.m_generator_count)
         {
-            fields["symmetry_generators"] = view(group.m_generators, {long(group.m_generator_count), 4, 4});
+            fields["symmetry_generators"] = view(group.m_generators, {int64_t(group.m_generator_count), 4, 4});
             fields["symmetry_spacing"] = at::scalar_tensor(group.m_spacing, at::kDouble);
             fields["primary_direction"] = view(group.m_primary_direction, {3});
             fields["min_triangle_angle_degrees"] = at::scalar_tensor(group.m_min_triangle_angle_degrees, at::kDouble);
             fields["max_normal_angle_degrees"] = at::scalar_tensor(group.m_max_normal_angle_degrees, at::kDouble);
-            fields["correspondence"] = view(map.m_relations, {long(map.m_relation_count), 3});
-            fields["transforms"] = view(map.m_transforms, {long(map.m_transform_count), 4, 4});
+            fields["correspondence"] = view(map.m_relations, {int64_t(map.m_relation_count), 3});
+            fields["transforms"] = view(map.m_transforms, {int64_t(map.m_transform_count), 4, 4});
         }
         if (!m_disks.empty())
         {

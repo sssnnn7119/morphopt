@@ -291,8 +291,8 @@ namespace morphopt
         {
             auto &mesh = m_meshes[i];
             torchfea::cad::TriangleMesh shell{
-                at::from_blob(mesh.m_nodes.data(), {long(mesh.m_nodes.size()), 3}, at::kDouble),
-                at::from_blob(mesh.m_faces.data(), {long(mesh.m_faces.size()), 3}, at::kInt),
+                at::from_blob(mesh.m_nodes.data(), {int64_t(mesh.m_nodes.size()), 3}, at::kDouble),
+                at::from_blob(mesh.m_faces.data(), {int64_t(mesh.m_faces.size()), 3}, at::kInt),
                 {}};
             const auto set = m_surfaceinterfaces[i]->m_name + "_All";
             if (i == 0)

@@ -32,13 +32,17 @@
 | [`python/morphopt/ui/`](../python/morphopt/ui/) | 用 PySide6 编辑任务、预览几何、启动优化和管理续算 |
 | [`python/morphopt/postprocess/`](../python/morphopt/postprocess/) | 读取结果目录、显示物理场、导出几何和历史动画 |
 
-C++ 直接调用 CPGEO 的 C 接口和 TorchFEA 的 C++ 内核、CAD 及灵敏度模块。形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。NPZ 读写使用本仓库 [thirdparty/](../thirdparty/) 中静态编译的 libzip 和 zlib，VTK 原生库负责视图和预览。命令行检查无需 GPU。
+[首次配置](../README.zh-CN.md#从源码构建)时，CMake 通过 `FetchContent` 从 GitHub 浅克隆 TorchFEA `v2.0.3` 和 CPGEO `v2.1.5`。本地和 CI 都读取 [cmake/Dependencies.cmake](../cmake/Dependencies.cmake) 中的 `GIT_TAG`，升级依赖时修改相应标签并重新配置。首次拉取完成后可以用 `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` 离线复用已有源码。也可以用 `FETCHCONTENT_SOURCE_DIR_TORCHFEA` 和 `FETCHCONTENT_SOURCE_DIR_CPGEO` 分别指定本地源码，用 `LIBTORCH_ROOT` 指定独立的 LibTorch SDK。
+
+命令行程序静态链接 TorchFEA 和 CPGEO，直接调用 TorchFEA 的 C++ 内核、CAD 和灵敏度模块以及 CPGEO 的 C 接口。形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。NPZ 读写复用 TorchFEA 自带的 libzip 和 zlib。内核直接写出压缩的网格、位移与密度数据，无需链接 VTK。预览和图片导出由 Python 界面按需完成。命令行检查无需 GPU。
 
 几何集合可注册多个部件，每个部件可定义多个实例。固定部件包括 CAD 历史、结构化六面体盒和 INP 网格。CAD 边界采用三角面网格，单元的二次插值由 TorchFEA 在初始化时展开。日志按实例记录展开后的节点数。界面选区仍引用原始部件上的命名节点集和面集。
 
 均质材料包括 LinearElastic、NeoHookean、NeoHookeanLnJ、MooneyRivlin、Yeoh、Gent、ArrudaBoyce 和 Ogden。SIMP 在高斯点插值控制场，经 sigmoid 与 RAMP 得到相对刚度。其设计梯度针对原始控制变量。体积分数按积分权重计算，材料更新使用 FixedUpdate，支持 Sensitivity、QuadraticSensitivity 和 DensityFieldMinimize。
 
 ### 桌面界面
+
+原生 CMake 构建默认关闭 `MORPHOPT_PYTHON_PACKAGE`。通过 pip 安装时，构建程序会启用该选项，把 TorchFEA 和 CPGEO 的私有 Python 绑定及其运行库打包给桌面界面、后处理和 Python 自定义目标使用。无需单独安装两个 Python 包。
 
 用 `morphopt-ui example/03_bending_actuator_python.morph` 打开定义。编辑器的模型树、JSON 预览和运行输入共用同一份定义。点击运行时，界面为当前编辑状态创建临时任务文件，调用 `morphopt run`，从进程输出的 `Result:` 行取得本次结果路径。主设备和求解器设备只用于当次启动。导出 Python 脚本时，界面把调用 `morphopt.run` 的脚本、同名任务和 `morphopt_assets/` 放在同一目录。
 
@@ -78,7 +82,7 @@ C++ 直接调用 CPGEO 的 C 接口和 TorchFEA 的 C++ 内核、CAD 及灵敏�
 内核沿用原 Python 模块划分。`src/include/` 下的每个头文件在 `src/kernel/` 下都有同路径、同名的实现文件。模板、参数类型和内联方法放在所属模块的头文件内。命令行接口和实现放在 `src/cli/`。
 
 - 部署单元为 `.morph` 任务和一个 `morphopt` 可执行文件。程序直接链接原生库。自定义变量的辅助脚本作为文本随程序打包，只有任务包含 `python` 变量时才运行解释器。
-- `Controller::optimize` 在当前进程内连续运行，期间一直使用同一组对象。每步先保存模型和工况结果，最后提交历史记录。直接调用和命令行启动都在优化开始时设置 MKL、Gmsh 和 OpenMP 的缺省值，保留用户设置的环境变量。
+- `Controller::optimize` 在当前进程内连续运行，期间一直使用同一组对象。每步先保存模型和工况结果，最后提交历史记录。TorchFEA 在运行时按需加载 Gmsh 和 MKL，尊重 `TORCHFEA_GMSH_LIBRARY` 和 `PYPARDISO_MKL_RT` 指定的路径。
 - `optcore/updaters.cpp` 中的 `LBFGSHistory` 只保存单次子求解的曲率对。`optcore/quadratichistory` 为形状和材料的二次近似保留跨外层迭代的 SR1 历史，控制网布局变化时自动重置。
 - Python 的 `BasePart` 在 C++ 中命名为 [`Part`](../src/include/optcore/modelparams/parts/base_part.h)。每个 `Part::Instance` 保存名称、三维平移和以弧度表示的旋转向量。部件未声明实例时自动创建同名零位姿实例。实例名在整个装配中唯一。载荷引用实例名，材料和形状更新器引用部件名。
 - [`FEAComponent<Definition>`](../src/include/optcore/modelparams/fea/base_component.h) 持有 `std::shared_ptr<const Definition>`。例如 `Pressure` 直接持有 `torchfea::PressureDefinition`，校验和装配使用同一份实例名与表面名。所有组件登记后再检查引用，允许耦合先于参考点声明。参考点参与灵敏度计算时，仅在本次求导的装配中替换其位置定义。
@@ -163,7 +167,7 @@ return parser.parse(std::move(objective));
 原生弯曲任务的 `expression` 为 `-positive_ry + negative_ry`，按表达式顺序把带符号的两项记为 `objective_0` 和 `objective_1`。五个 Python 任务的 `expression` 均为 `objective`，函数直接返回要最小化的标量，历史记录将其记为 `objective_0`。分量顺序为 `ux, uy, uz, rx, ry, rz`。
 
 - `file` 和 `source` 必须二选一。解析任务时，`TaskParser` 以 `.morph` 所在目录为基准解析 `file` 的相对路径，按 UTF-8 读取脚本。归档时，外部脚本直接复制，内嵌源码写入独立的 `.py` 文件。
-- `function` 指定脚本中的顶层函数名。`check` 只解析语法、检查函数名和编译源码。启动优化前的检查使用短时进程。首次计算混合目标时启动一个常驻 Python 子进程，后续迭代复用解释器和已导入的库。优化退出时回收子进程。通过 `MORPHOPT_PYTHON` 指定解释器，默认使用 `python3`。
+- `function` 指定脚本中的顶层函数名。`check` 只解析语法、检查函数名和编译源码。启动优化前的检查使用短时进程。首次计算混合目标时启动一个常驻 Python 子进程，后续迭代复用解释器和已导入的库。优化退出时回收子进程。启动器默认使用当前解释器。独立可执行文件默认查找 `python3`，Windows 下为 `python.exe`。可通过 `MORPHOPT_PYTHON` 指定安装了 MorphOpt 的解释器。
 - `steps` 列出回调所需的工况。回调接收一个按工况名索引的 TorchFEA 状态字典。每次取值前调用 `state.apply()`，只在当次回调内使用状态。
 - `loads` 声明需要读取的载荷雅可比列，格式为 `[载荷名, 参数下标]`。下标使用任务中的参数顺序。读平衡位移时填 `[]`。直接使用 C++ 的 TorchFEA 原生状态时按后端参数顺序访问。
 - 每次求值返回有限、保留计算图的零维张量。每个变量每次求值计算一次。用户回调不要调用 `.item()` 或 `.detach()` 断开梯度。
@@ -209,7 +213,7 @@ def weighted_ry(states, design):
 4. 原生目标把完整设计向量与绑定回调交给 TorchFEA。混合目标在 C++ 保留设计到模型参数的计算图。常驻 Python 进程通过归档恢复模型及工况，把设计变量和模型参数分别作为独立输入，返回目标对设计的直接导数和对模型参数的伴随导数。C++ 通过一次向量雅可比积将各条路径累加到原始设计变量。进程间无需传递计算图或显式构建稠密雅可比。
 5. 跨进程映射覆盖部件节点、参考点初始坐标、本构参数、SIMP 权重及空域惩罚。新增可微字段需要同时更新 [C++ 字段收集](../src/kernel/optcore/python_variable.cpp) 和 [Python 字段绑定](../src/python/objective.py)。
 
-每次调用在私有临时目录交换请求、设计坐标、变量值和梯度。C++ 使用 eventfd 发出请求，Python 通过管道通知结果已写完。子进程抛出异常时，主程序记录错误并退出。独立进程不提供安全沙箱。
+每次调用在私有临时目录交换请求、设计坐标、变量值和梯度。C++ 和常驻 Python 进程使用两条匿名管道分别通知请求和结果就绪。子进程抛出异常时，主程序记录错误并退出。独立进程不提供安全沙箱。
 
 ### 可更新曲面
 
@@ -254,12 +258,12 @@ def weighted_ry(states, design):
 | `log/materialupdater/<材料名>/step_length_N.npz` | 材料步长上限 |
 | `log/*updater/<名称>/objectives/<目标名>/surrogate_N.npz` | 选用二次近似时的 SR1 观测及差分对 |
 | `log/geometryupdater/actuator/update_strategy/adaptive_weights_N.json` | 松弛度、梯度尺度和罚项校准系数 |
-| `log/params/N.jpg`、`log/materials/` | 更新后的预览图和材料目录 |
+| `log/materials/` | 材料目录 |
 | `log/torchfea.log`、`log/morphopt.log`、`log/history_record.csv` | 求解日志、优化日志和已提交历史 |
 
 历史列为 `iteration,objective,metrics,time,num_elements,num_nodes,optimizers`，嵌套值按 JSON 保存。第 N 步目标对应第 N 步 VTM 中的设计。第 N 步 NPZ 是下一次求解的起点，下一轮可能触发控制网重建。
 
-外层迭代在同一进程中持续进行。任何一步报错都会结束本次运行。恢复时仍需兼容的原生动态库。只有含 Python 变量的任务需要 Python 环境。脚本导入的其他模块不会自动复制，运行环境仍需提供这些依赖。
+外层迭代在同一进程中持续进行。任何一步报错都会结束本次运行。恢复时仍需兼容的 LibTorch 等运行库。只有含 Python 变量的任务需要 Python 环境。脚本导入的其他模块不会自动复制，运行环境仍需提供这些依赖。
 
 ### 续算与回退
 
@@ -267,7 +271,7 @@ def weighted_ry(states, design):
 
 设历史最后一个已提交步号为 K。`resume` 默认从 K+1 继续。`--start-step N` 指定本次要计算的第一步，范围为 1 到 K+1。第 1 步使用任务初始设计，其他步从第 N−1 步的设计和更新器状态开始。`--iterations` 是本次执行的步数。
 
-**默认在原目录重算。** 若 N ≤ K，程序会在重算前截断历史，删除第 N 步及以后的模型、梯度、视图、预览和设计存档。即使新计算失败也不会自动恢复这些文件。`morphopt.log` 和 `torchfea.log` 继续追加，方便追溯每次启动。指定 `--keep-original` 会在同级新建目录，复制前 N−1 步的历史和存档，原目录保持不变。
+**默认在原目录重算。** 若 N ≤ K，程序会在重算前截断历史，删除第 N 步及以后的模型、梯度、场数据和设计存档。即使新计算失败也不会自动恢复这些文件。`morphopt.log` 和 `torchfea.log` 继续追加，方便追溯每次启动。指定 `--keep-original` 会在同级新建目录，复制前 N−1 步的历史和存档，原目录保持不变。
 
 ## 日志与数值对照
 
@@ -281,4 +285,4 @@ def weighted_ry(states, design):
 
 `bending_cpp_resume` 执行一次纯 C++ 弯曲优化，再从归档程序调整工作线程并续算，核对设备设置、历史记录和控制网。BSP 续算测试覆盖无效参数、保留原目录和原地回退，并回读视图校验重算使用的控制网。
 
-单元测试按 `tests/unit/<内核相对目录>` 划分。集成测试位于 `tests/morphopt`，覆盖原生目标、常驻 Python、BSP 与材料续算，以及可选的五个 RAL 实际任务。原尺寸回归核验每个工况的收敛状态、参考点响应、设计梯度、控制点对称关系或 SIMP 密度场，以及 VTM 和预览图。控制网测试比较变换关系，避免将随机体网格导致的微小数值差异误判为错误。
+单元测试按 `tests/unit/<内核相对目录>` 划分。集成测试位于 `tests/morphopt`，覆盖原生目标、常驻 Python、BSP 与材料续算，以及可选的五个 RAL 实际任务。原尺寸回归核验每个工况的收敛状态、参考点响应、设计梯度、控制点对称关系或 SIMP 密度场，以及多块数据集和位移场。控制网测试比较变换关系，避免将随机体网格导致的微小数值差异误判为错误。

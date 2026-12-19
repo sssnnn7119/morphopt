@@ -158,7 +158,7 @@ def export_history_inp(
     Returns:
         Path: Path to the completed input deck.
     """
-    import torchfea
+    from ..._bindings import torchfea
 
     archive = OptimizationArchive(folder)
     output = Path(destination)

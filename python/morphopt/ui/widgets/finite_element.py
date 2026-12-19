@@ -6,7 +6,6 @@ import codecs
 from pathlib import Path
 
 import numpy as np
-import torchfea
 from PySide6.QtCore import QProcess, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -31,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..._bindings import torchfea
 from ...postprocess import (
     CONTOUR_FIELDS,
     RESULT_FIELDS,

@@ -52,7 +52,11 @@ namespace morphopt
             ~RunLock();
 
         private:
+#ifdef _WIN32
+            void *m_handle; ///< Exclusive temporary lock file, deleted on close.
+#else
             int m_fd; ///< Open directory descriptor.
+#endif
         };
 
         /// Validate the saved rows and count contiguous completed steps.

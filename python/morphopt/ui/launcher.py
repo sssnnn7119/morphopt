@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..cli import _environment, _executable
+from ..cli import _executable
 from ..utils.paths import sanitize_name
 from .model.problem import ProblemDefinition
 from .processes import worker_environment
@@ -37,18 +37,19 @@ def _start_headless_process(
     Returns:
         subprocess.Popen: Start one UI-managed job in its own process group.
     """
-    environment = worker_environment()
-    if command[0] == str(_executable()):
-        environment.update(_environment())
+    binary = None if command[0] == sys.executable else Path(command[0])
     process_options = (
-        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        {
+            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_NO_WINDOW
+        }
         if os.name == "nt"
         else {"start_new_session": True}
     )
     return subprocess.Popen(
         list(command),
         cwd=working_directory,
-        env=environment,
+        env=worker_environment(binary),
         **process_options,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

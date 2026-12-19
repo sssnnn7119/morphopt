@@ -62,7 +62,7 @@ namespace morphopt
                     grad = grad.index_select(1, active);
                 }
                 auto contributions = weights[0].unsqueeze(2) * grad[0];
-                for (long k = 1; k < weights.size(0); ++k)
+                for (int64_t k = 1; k < weights.size(0); ++k)
                 {
                     contributions.addcmul_(weights[k].unsqueeze(2), grad[k]);
                 }
@@ -75,26 +75,26 @@ namespace morphopt
     GroupedBasis::GroupedBasis(const cpgeo_basis_value &p_basis, bool p_second, const at::Device &p_device)
     {
         const auto *offsets = p_basis.m_query_point_offsets;
-        const long n = p_basis.m_query_count;
-        std::vector<long> counts(n);
-        std::map<long, long> histogram;
-        for (long i = 0; i < n; ++i)
+        const int64_t n = p_basis.m_query_count;
+        std::vector<int64_t> counts(n);
+        std::map<int64_t, int64_t> histogram;
+        for (int64_t i = 0; i < n; ++i)
         {
-            long width = offsets[i + 1] - offsets[i];
+            int64_t width = offsets[i + 1] - offsets[i];
             detail::require(width > 0, "Empty CPGEO basis stencil");
             counts[i] = width;
             ++histogram[width];
         }
         // Minimize padded entries over at most three contiguous width ranges.
-        std::vector<std::pair<long, long>> groups;
-        long end = 0;
+        std::vector<std::pair<int64_t, int64_t>> groups;
+        int64_t end = 0;
         for (auto [width, size] : histogram)
         {
             groups.emplace_back(width, end += size);
         }
         if (groups.size() > 3)
         {
-            long best = std::numeric_limits<long>::max();
+            int64_t best = std::numeric_limits<int64_t>::max();
             std::size_t left = 0, right = 0;
             for (std::size_t i = 0; i + 2 < groups.size(); ++i)
             {
@@ -116,19 +116,19 @@ namespace morphopt
         auto order = at::tensor(counts, at::kLong).to(p_device).argsort();
         this->m_order = order.argsort();
         auto rows = order.cpu();
-        long begin = 0;
-        const long terms = p_second ? 5 : 3;
+        int64_t begin = 0;
+        const int64_t terms = p_second ? 5 : 3;
         for (auto [width, stop] : groups)
         {
-            const long count = stop - begin;
+            const int64_t count = stop - begin;
             auto ids = at::empty({width, count}, at::kInt);
             auto weights = at::zeros({terms, width, count}, at::kDouble);
             auto id = ids.accessor<int, 2>();
             auto w = weights.accessor<double, 3>();
-            for (long j = 0; j < count; ++j)
+            for (int64_t j = 0; j < count; ++j)
             {
-                long row = rows.data_ptr<long>()[begin + j];
-                for (long k = 0; k < width; ++k)
+                int64_t row = rows.data_ptr<int64_t>()[begin + j];
+                for (int64_t k = 0; k < width; ++k)
                 {
                     auto entry = offsets[row] + (k < counts[row] ? k : 0);
                     id[k][j] = p_basis.m_control_indices[entry];
@@ -244,7 +244,7 @@ namespace morphopt
         const auto &state = *p_mesh.m_snapshot;
         const auto &mesh = state.m_control_mesh;
         const auto &map = state.m_symmetry;
-        const auto n = long(mesh.m_vertex_count);
+        const auto n = int64_t(mesh.m_vertex_count);
         detail::require(!p_active || p_gradient.sizes() == at::IntArrayRef({n, 3}), "Missing control sensitivities");
         m_origin = at::from_blob(const_cast<double *>(mesh.m_vertices), {n, 3}, at::kDouble).clone().to(p_device);
         if (p_active)
@@ -281,7 +281,7 @@ namespace morphopt
         std::memcpy(points.data(), state.m_reference_nodes, n * sizeof(Point));
         const auto *triangles = mesh.m_triangles;
         std::map<std::pair<int, int>, int> midpoints;
-        for (long i = 0; i < long(mesh.m_triangle_count); ++i)
+        for (int64_t i = 0; i < int64_t(mesh.m_triangle_count); ++i)
         {
             for (int j = 0; j < 3; ++j)
             {
@@ -303,9 +303,9 @@ namespace morphopt
             }
             points.push_back(point);
         }
-        const long count = long(mesh.m_triangle_count);
-        std::vector<std::array<long, 3>> faces(count * 4);
-        for (long i = 0; i < count; ++i)
+        const int64_t count = int64_t(mesh.m_triangle_count);
+        std::vector<std::array<int64_t, 3>> faces(count * 4);
+        for (int64_t i = 0; i < count; ++i)
         {
             const int a = triangles[3 * i + 0], b = triangles[3 * i + 1], c = triangles[3 * i + 2];
             const int ab = midpoints.at(std::minmax(a, b)), bc = midpoints.at(std::minmax(b, c)),
@@ -316,7 +316,8 @@ namespace morphopt
             faces[3 * count + i] = {ab, ca, bc};
         }
         m_basis.emplace(*p_mesh.basis(points, CPGEO_BASIS_FIRST), false, p_device);
-        m_faces = at::from_blob(faces.data(), {long(faces.size()), 3}, at::kLong).to(p_device, at::kLong, false, true);
+        m_faces =
+            at::from_blob(faces.data(), {int64_t(faces.size()), 3}, at::kLong).to(p_device, at::kLong, false, true);
         const auto &indices = m_faces;
         auto positions = reference_positions();
         auto corners = positions.index_select(0, indices.flatten()).view({-1, 3, 3});

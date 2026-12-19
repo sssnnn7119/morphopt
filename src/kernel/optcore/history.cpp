@@ -1,17 +1,26 @@
 #include "optcore/history.h"
 
+#include "optcore/platform.h"
 #include "optcore/validation.h"
 
 #include <algorithm>
 #include <ctime>
-#include <fcntl.h>
 #include <fstream>
 #include <iomanip>
 #include <regex>
 #include <sstream>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
-#include <vector>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#endif
 
 namespace morphopt
 {
@@ -25,7 +34,8 @@ namespace morphopt
         /// @param[in] p_content Serialized contents.
         void publish(const fs::path &p_path, const std::string &p_content)
         {
-            auto temporary = p_path.string() + ".tmp";
+            auto temporary = p_path;
+            temporary += ".tmp";
             std::ofstream output;
             output.exceptions(std::ios::failbit | std::ios::badbit);
             output.open(temporary, std::ios::binary);
@@ -36,25 +46,67 @@ namespace morphopt
 
     }
 
-    History::RunLock::RunLock(const fs::path &p_root) : m_fd(::open(p_root.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC))
+    History::RunLock::RunLock(const fs::path &p_root)
     {
-        if (m_fd < 0 || flock(m_fd, LOCK_EX | LOCK_NB) != 0)
+#ifdef _WIN32
+        m_handle = CreateFileW((p_root / ".morphopt.lock").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                               FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (m_handle != INVALID_HANDLE_VALUE)
         {
-            if (m_fd >= 0)
-            {
-                ::close(m_fd);
-            }
-            throw std::runtime_error("Cannot lock output directory: " + p_root.string());
+            return;
         }
+#else
+        m_fd = ::open(p_root.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+        if (m_fd >= 0)
+        {
+            if (flock(m_fd, LOCK_EX | LOCK_NB) == 0)
+            {
+                return;
+            }
+            ::close(m_fd);
+        }
+#endif
+        throw std::runtime_error("Cannot lock output directory: " + detail::utf8(p_root));
     }
 
     History::RunLock::~RunLock()
     {
+#ifdef _WIN32
+        CloseHandle(m_handle);
+#else
         ::close(m_fd);
+#endif
     }
 
     namespace
     {
+        /// Locate the running binary even when invoked via PATH or a symlink.
+        fs::path executable()
+        {
+#ifdef _WIN32
+            std::wstring path(512, L'\0');
+            for (;;)
+            {
+                const auto size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+                detail::require(size != 0, "Cannot locate running executable");
+                if (size < path.size())
+                {
+                    path.resize(size);
+                    return path;
+                }
+                path.resize(path.size() * 2);
+            }
+#elif defined(__APPLE__)
+            uint32_t size = 0;
+            _NSGetExecutablePath(nullptr, &size);
+            std::vector<char> path(size);
+            detail::require(_NSGetExecutablePath(path.data(), &size) == 0, "Cannot locate running executable");
+            return fs::canonical(path.data());
+#else
+            return fs::canonical("/proc/self/exe");
+#endif
+        }
+
         /// Retain a committed prefix, either in place or in a separate archive.
         ///
         /// @param[in] p_source Locked run's log directory.
@@ -64,7 +116,6 @@ namespace morphopt
         {
             // Only match files produced by the kernel. Leave user files and diagnostic logs alone.
             static const std::regex artifacts[] = {
-                std::regex(R"(params/(\d+)\.jpg)"),
                 std::regex(R"(geometry/[^/]+/Surface-\d+_iter-(\d+)\.npz)"),
                 std::regex(R"(materials/[^/]+/simp_material_iter_(\d+)\.npz)"),
                 std::regex(
@@ -110,6 +161,7 @@ namespace morphopt
                     detail::require(bool(std::getline(input, line)), "Incomplete history prefix");
                     prefix += line + '\n';
                 }
+                input.close();
                 detail::publish(p_target / "history_record.csv", prefix);
             }
             for (const auto &path : discard)
@@ -167,9 +219,7 @@ namespace morphopt
                 return p_resume;
             }
         }
-        const auto now = std::time(nullptr);
-        std::tm local{};
-        localtime_r(&now, &local);
+        const auto local = detail::local_time(std::time(nullptr));
         std::ostringstream stamp;
         stamp << std::put_time(&local, "%Y%m%d_%H%M%S");
         const auto parent = p_resume.empty() ? fs::absolute(p_parent) : p_resume.parent_path();
@@ -179,12 +229,16 @@ namespace morphopt
         {
             root = parent / (name + "_" + std::to_string(suffix));
         }
-        for (auto dir : {"cache", "scripts/morphopt", "log/params", "log/materials", "log/views", "log/femodel&results",
+        for (auto dir : {"cache", "scripts/morphopt", "log/materials", "log/views", "log/femodel&results",
                          "log/geometry", "log/geometryupdater", "log/materialupdater"})
         {
             fs::create_directories(root / dir);
         }
-        fs::copy_file(fs::canonical("/proc/self/exe"), root / "scripts/morphopt/morphopt");
+#ifdef _WIN32
+        fs::copy_file(executable(), root / "scripts/morphopt/morphopt.exe");
+#else
+        fs::copy_file(executable(), root / "scripts/morphopt/morphopt");
+#endif
         if (m_definition.empty())
         {
             detail::publish(root / native_settings, p_label + "\n");
@@ -241,14 +295,33 @@ exit /b 1
             }
             windows << c;
         }
-        std::ofstream(root / "Open MorphOpt.desktop") << R"DESKTOP([Desktop Entry]
+        std::ofstream(root / "Open MorphOpt.desktop", std::ios::binary) << R"DESKTOP([Desktop Entry]
 Type=Application
 Name=Open MorphOpt result
 Name[zh_CN]=打开 MorphOpt 优化结果
 Terminal=false
 Exec=sh -c "if command -v morphopt-ui >/dev/null; then exec morphopt-ui --result \\"\\$1\\"; fi; while IFS= read -r prefix || [ -n \\"\\$prefix\\" ]; do if [ -x \\"\\$prefix/bin/morphopt-ui\\" ]; then export PATH=\\"\\$prefix/bin:\\$PATH\\"; exec \\"\\$prefix/bin/morphopt-ui\\" --result \\"\\$1\\"; fi; done < \\"\\$HOME/.conda/environments.txt\\"; notify-send MorphOpt \\"MorphOpt UI was not found on PATH or in the registered Conda environments.\\"; exit 1" morphopt %k
 )DESKTOP";
+        std::ofstream(root / "Open MorphOpt.command", std::ios::binary) << R"COMMAND(#!/bin/sh
+root=$(dirname "$0")
+if command -v morphopt-ui >/dev/null; then
+    exec morphopt-ui --result "$root"
+fi
+if [ -f "$HOME/.conda/environments.txt" ]; then
+    while IFS= read -r prefix || [ -n "$prefix" ]; do
+        if [ -x "$prefix/bin/morphopt-ui" ]; then
+            export PATH="$prefix/bin:$PATH"
+            exec "$prefix/bin/morphopt-ui" --result "$root"
+        fi
+    done < "$HOME/.conda/environments.txt"
+fi
+echo "MorphOpt UI was not found on PATH or in the registered Conda environments." >&2
+exit 1
+)COMMAND";
+#ifndef _WIN32
         fs::permissions(root / "Open MorphOpt.desktop", fs::perms::owner_exec, fs::perm_options::add);
+        fs::permissions(root / "Open MorphOpt.command", fs::perms::owner_exec, fs::perm_options::add);
+#endif
         return root;
     }
 

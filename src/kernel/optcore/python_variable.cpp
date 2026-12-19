@@ -15,24 +15,105 @@
 #include <topology/fskew_penalty.h>
 #include <topology/weighted_material.h>
 #include <torch/csrc/autograd/autograd.h>
-#include <cerrno>
+
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <utility>
+
+#ifdef _WIN32
+#include <random>
+#include <windows.h>
+#else
+#include <cerrno>
 #include <fcntl.h>
-#include <sys/prctl.h>
-#include <sys/eventfd.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
+#endif
 
 namespace morphopt
 {
     namespace fs = std::filesystem;
 
+    namespace
+    {
+        constexpr auto missing_python =
+            "Python variable requires an interpreter. Set MORPHOPT_PYTHON to its executable path.";
+
+        /// Own both ends until the worker starts and the parent takes its handles.
+        struct Pipe
+        {
+#ifdef _WIN32
+            HANDLE m_read = nullptr;
+            HANDLE m_write = nullptr;
+
+            Pipe() { detail::require(CreatePipe(&m_read, &m_write, nullptr, 0), "Cannot create Python pipe"); }
+
+            ~Pipe()
+            {
+                for (const auto handle : {m_read, m_write})
+                {
+                    if (handle)
+                    {
+                        CloseHandle(handle);
+                    }
+                }
+            }
+#else
+            int m_read;
+            int m_write;
+
+            Pipe()
+            {
+                int ends[2];
+#ifdef __APPLE__
+                detail::require(pipe(ends) == 0, "Cannot create Python pipe");
+                if (fcntl(ends[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(ends[1], F_SETFD, FD_CLOEXEC) < 0)
+                {
+                    close(ends[0]);
+                    close(ends[1]);
+                    throw std::runtime_error("Cannot configure Python pipe");
+                }
+#else
+                detail::require(pipe2(ends, O_CLOEXEC) == 0, "Cannot create Python pipe");
+#endif
+                m_read = ends[0];
+                m_write = ends[1];
+            }
+
+            ~Pipe()
+            {
+                for (const int fd : {m_read, m_write})
+                {
+                    if (fd >= 0)
+                    {
+                        close(fd);
+                    }
+                }
+            }
+#endif
+            Pipe(const Pipe &) = delete;
+            Pipe &operator=(const Pipe &) = delete;
+        };
+    }
+
     PythonVariables::PythonVariables()
     {
+#ifdef _WIN32
+        std::random_device random;
+        m_folder = fs::temp_directory_path() /
+                   ("morphopt-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(random()));
+        detail::require(fs::create_directory(m_folder), "Cannot create Python exchange directory");
+#else
         auto name = (fs::temp_directory_path() / "morphopt-XXXXXX").string();
         detail::require(mkdtemp(name.data()) != nullptr, "Cannot create Python exchange directory");
         m_folder = name;
+#endif
     }
 
     PythonVariables::~PythonVariables()
@@ -44,75 +125,127 @@ namespace morphopt
 
     void PythonVariables::start()
     {
-        const char *python = std::getenv("MORPHOPT_PYTHON");
+        // Launch a file instead of passing arbitrary Python text through the Windows command line.
+        const auto script = m_folder / "objective.py";
+        std::ofstream source(script, std::ios::binary);
+        source << objective_script;
+        source.close();
+        detail::require(bool(source), "Cannot write Python objective helper");
+        Pipe request;
+        Pipe reply;
+#ifdef _WIN32
+        HANDLE inherited[] = {request.m_read, reply.m_write};
+        for (const auto handle : inherited)
+        {
+            detail::require(SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT),
+                            "Cannot pass pipe to Python");
+        }
+        const auto *python = _wgetenv(L"MORPHOPT_PYTHON");
+        if (!python || !*python)
+        {
+            python = L"python.exe";
+        }
+        // Both quoted arguments are file names, with no embedded quotes or trailing backslashes.
+        auto command = std::wstring(L"\"") + python + L"\" -B \"" + script.native() + L"\" " +
+                       std::to_wstring(reinterpret_cast<std::uintptr_t>(request.m_read)) + L" " +
+                       std::to_wstring(reinterpret_cast<std::uintptr_t>(reply.m_write));
+
+        // Do not leak unrelated handles (including another worker's pipe) to this process.
+        STARTUPINFOEXW startup{};
+        startup.StartupInfo.cb = sizeof(startup);
+        SIZE_T bytes = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+        std::vector<std::byte> storage(bytes);
+        startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        detail::require(InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes),
+                        "Cannot initialize Python process attributes");
+        PROCESS_INFORMATION process{};
+        const bool started =
+            UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                      sizeof(inherited), nullptr, nullptr) &&
+            CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT, nullptr,
+                           nullptr, &startup.StartupInfo, &process);
+        DeleteProcThreadAttributeList(startup.lpAttributeList);
+        detail::require(started, missing_python);
+        CloseHandle(process.hThread);
+        m_child = process.hProcess;
+        m_request = std::exchange(request.m_write, nullptr);
+        m_reply = std::exchange(reply.m_read, nullptr);
+#else
+        const auto *python = std::getenv("MORPHOPT_PYTHON");
         if (!python || !*python)
         {
             python = "python3";
         }
-        const auto diagnostic = m_folder / "error.log";
-        // An eventfd can be signalled even if the helper has already died (no SIGPIPE).
-        // Reading the reply pipe then reports EOF instead of waiting for a dead process.
-        m_request = eventfd(0, EFD_CLOEXEC);
-        detail::require(m_request >= 0, "Cannot create Python request event");
-        int reply[2];
-        detail::require(pipe2(reply, O_CLOEXEC) == 0, "Cannot create Python reply pipe");
-        m_reply = reply[0];
-        const auto request_fd = std::to_string(m_request);
-        const auto reply_fd = std::to_string(reply[1]);
-        const auto parent = getpid();
-        m_child = fork();
-        if (m_child == 0)
+        std::string executable(python);
+        std::string path = script.native();
+        // Map each child endpoint onto the opposite descriptor in the child. All originals are close-on-exec.
+        auto request_fd = std::to_string(request.m_write);
+        auto reply_fd = std::to_string(reply.m_read);
+        char flag[] = "-B";
+        char *arguments[] = {executable.data(), flag, path.data(), request_fd.data(), reply_fd.data(), nullptr};
+#ifdef __APPLE__
+        auto environment = *_NSGetEnviron();
+#else
+        auto environment = environ;
+#endif
+        posix_spawn_file_actions_t actions;
+        int error = posix_spawn_file_actions_init(&actions);
+        if (!error)
         {
-            close(m_reply);
-            if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() != parent || fcntl(m_request, F_SETFD, 0) < 0 ||
-                fcntl(reply[1], F_SETFD, 0) < 0)
+            error = posix_spawn_file_actions_adddup2(&actions, request.m_read, request.m_write);
+            if (!error)
             {
-                _exit(126);
+                error = posix_spawn_file_actions_adddup2(&actions, reply.m_write, reply.m_read);
             }
-            int fd = open(diagnostic.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
-            if (fd < 0 || dup2(fd, STDERR_FILENO) < 0)
+            if (!error)
             {
-                _exit(126);
+                error = posix_spawnp(&m_child, python, &actions, nullptr, arguments, environment);
             }
-            if (fd != STDERR_FILENO)
-            {
-                close(fd);
-            }
-            execlp(python, python, "-B", "-c", objective_script, m_folder.c_str(), request_fd.c_str(), reply_fd.c_str(),
-                   nullptr);
-            _exit(127);
+            posix_spawn_file_actions_destroy(&actions);
         }
-        close(reply[1]);
-        detail::require(m_child > 0, "Cannot create Python worker");
+        if (error)
+        {
+            m_child = 0;
+            throw std::runtime_error(error == ENOENT || error == EACCES ? missing_python
+                                                                        : "Cannot create Python worker");
+        }
+        // One outstanding byte always fits the pipe. Keep a reader to prevent SIGPIPE on a dead worker;
+        // the reply pipe still reports EOF because only the child retains its writer.
+        m_guard = std::exchange(request.m_read, -1);
+        m_request = std::exchange(request.m_write, -1);
+        m_reply = std::exchange(reply.m_read, -1);
+#endif
     }
 
     int PythonVariables::stop() noexcept
     {
-        if (m_request >= 0)
-        {
-            while (eventfd_write(m_request, 2) < 0 && errno == EINTR)
-            {
-            }
-            close(m_request);
-            m_request = -1;
-        }
-        if (m_reply >= 0)
-        {
-            close(m_reply);
-            m_reply = -1;
-        }
-        if (m_child <= 0)
+        if (!m_child)
         {
             return -1;
         }
+#ifdef _WIN32
+        CloseHandle(m_request);
+        CloseHandle(m_reply);
+        DWORD status = 0;
+        const bool exited =
+            WaitForSingleObject(m_child, INFINITE) == WAIT_OBJECT_0 && GetExitCodeProcess(m_child, &status);
+        CloseHandle(m_child);
+        m_child = nullptr;
+        return exited ? static_cast<int>(status) : -1;
+#else
+        close(m_request);
+        close(m_guard);
+        close(m_reply);
         int status = 0;
         pid_t result;
         do
         {
             result = waitpid(m_child, &status, 0);
         } while (result < 0 && errno == EINTR);
-        m_child = -1;
+        m_child = 0;
         return result > 0 ? status : -1;
+#endif
     }
 
     void PythonVariables::run(const ObjectiveFunction &p_objective, Json p_request)
@@ -135,42 +268,59 @@ namespace morphopt
         stream << p_request.dump();
         stream.close();
         detail::require(bool(stream), "Cannot write Python objective request");
-        if (m_child < 0)
+        if (!m_child)
         {
             start();
         }
 
-        // Only one request can be outstanding. Never read a response before the matching acknowledgement.
+        // Only read a response after the worker has closed its files and acknowledged this request.
+        char reply = 0;
+#ifdef _WIN32
+        DWORD count = 0;
+        const bool acknowledged = WriteFile(m_request, "R", 1, &count, nullptr) && count == 1 &&
+                                  ReadFile(m_reply, &reply, 1, &count, nullptr) && count == 1;
+#else
         ssize_t count;
         do
         {
-            count = eventfd_write(m_request, 1);
+            count = write(m_request, "R", 1);
         } while (count < 0 && errno == EINTR);
-        if (count == 0)
+        if (count == 1)
         {
-            char reply;
             do
             {
                 count = read(m_reply, &reply, 1);
             } while (count < 0 && errno == EINTR);
-            if (count == 1 && reply == 'K')
-            {
-                return;
-            }
+        }
+        const bool acknowledged = count == 1;
+#endif
+        if (acknowledged && reply == 'K')
+        {
+            return;
         }
         const int status = stop();
+#ifndef _WIN32
         if (status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 127)
         {
-            throw std::runtime_error(
-                "Python variable requires an interpreter. Set MORPHOPT_PYTHON to its executable path.");
+            throw std::runtime_error(missing_python);
         }
         if (status >= 0 && WIFSIGNALED(status))
         {
             throw std::runtime_error("Python objective terminated by signal " + std::to_string(WTERMSIG(status)));
         }
+#endif
         std::ifstream errors(m_folder / "error.log");
         std::string message((std::istreambuf_iterator<char>(errors)), {});
-        throw std::runtime_error("Python objective failed: " + (message.empty() ? "worker disconnected" : message));
+        if (message.empty())
+        {
+#ifndef _WIN32
+            const int code = status >= 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#else
+            const int code = status;
+#endif
+            message = "worker disconnected (exit " + std::to_string(code) + ")";
+        }
+        throw std::runtime_error("Python objective failed: " + message);
     }
 
     void PythonVariables::check(const ObjectiveFunction &p_objective)
@@ -188,14 +338,14 @@ namespace morphopt
                                          std::map<std::string, double> &p_values)
     {
         const auto number = std::to_string(p_step);
-        Json request = {{"model", (p_folder / ("femodel_" + number + ".tfea")).string()},
+        Json request = {{"model", p_folder / ("femodel_" + number + ".tfea")},
                         {"fields", Json::array()},
                         {"steps", p_objective.m_steps},
                         {"widths", Json::object()},
                         {"displacements", Json::object()}};
         for (const auto &step : p_objective.m_steps)
         {
-            request["results"].push_back((p_folder / ("result_" + step + "_iter_" + number + ".tres")).string());
+            request["results"].emplace_back(p_folder / ("result_" + step + "_iter_" + number + ".tres"));
         }
         for (const auto &result : p_results)
         {

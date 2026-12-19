@@ -22,7 +22,7 @@ def run(binary: str, template: Path, folder: Path) -> None:
     Returns:
         None. Verifies the material, history and surface data on disk.
     """
-    task = json.loads(template.read_text())
+    task = json.loads(template.read_text(encoding="utf-8"))
     nodes = {node["kind"]: node for node in task["root"]["children"]}
     part = nodes["geometry"]["children"][0]
     part["params"]["fea_seed_size"] = 2.0
@@ -44,7 +44,11 @@ def run(binary: str, template: Path, folder: Path) -> None:
     (root,) = folder.glob("*_T*")
     subprocess.run([binary, "resume", root, *args], check=True)
     log = root / "log"
-    rows = list(csv.DictReader((log / "history_record.csv").read_text().splitlines()))
+    rows = list(
+        csv.DictReader(
+            (log / "history_record.csv").read_text(encoding="utf-8").splitlines()
+        )
+    )
     assert [row["iteration"] for row in rows] == ["1", "2"]
     assert np.isfinite([float(row["objective"]) for row in rows]).all()
     state = log / "geometryupdater/actuator/objectives/QuadraticShapeDerivative_0"
@@ -69,7 +73,6 @@ def run(binary: str, template: Path, folder: Path) -> None:
         log / "femodel&results/femodel_3.tfea",
         log / "femodel&results/design_gradient_3.npz",
         log / "femodel&results/result_load_case_1_iter_3.tres",
-        log / "params/3.jpg",
         log / "views/iteration_000003.vtm",
         log / "views/iteration_000003",
     ]
@@ -90,6 +93,7 @@ def run(binary: str, template: Path, folder: Path) -> None:
     subprocess.run(replay, check=True)
     assert not any(file.exists() for file in third)
     for run_dir in (root, branch):
+        assert not (run_dir / "log/params").exists()
         lines = (run_dir / "log/history_record.csv").read_bytes().splitlines()
         assert lines[:2] == original.splitlines()[:2]
         assert len(lines) == 3 and lines[-1].startswith(b"2,")

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=70.1", "cmake>=3.20", "torch==2.9.1"]
+requires = ["setuptools>=70.1", "cmake>=3.24", "torch==2.9.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,11 +8,15 @@ version = "5.0.0.dev0"
 description = "Differentiable shape and topology optimization with the MorphOpt desktop app and native CLI"
 readme = "README.md"
 requires-python = ">=3.12"
-classifiers = ["Operating System :: POSIX :: Linux"]
+classifiers = [
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS :: MacOS X",
+]
 dependencies = [
     "torch==2.9.1",
-    "cpgeo>=2.1.5,<3",
-    "torchfea>=2.0.2,<3",
+    "gmsh>=4.15,<4.16",
+    "mkl>=2025.0; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
     "numpy>=2.0",
     "PySide6-Essentials>=6.8,<7",
     "pyvista>=0.47.1",
@@ -36,6 +40,7 @@ include-package-data = false
 [tool.setuptools.packages.find]
 where = ["python"]
 include = ["morphopt", "morphopt.*"]
+exclude = ["morphopt._vendor*"]
 namespaces = false
 
 [tool.setuptools.package-data]

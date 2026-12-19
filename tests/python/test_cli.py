@@ -2,15 +2,147 @@
 
 import csv
 import json
+import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from morphopt import check, resume, run
+from morphopt import check, cli, resume, run
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "example" / "03_bending_actuator.morph"
+
+
+class RuntimeTests(unittest.TestCase):
+    """Verify platform-specific binary discovery and child library precedence."""
+
+    def test_windows_entry_point(self) -> None:
+        """Ignore unrelated builds and let an explicit path override the package."""
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(sys, "platform", "win32"),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            root = Path(directory).resolve()
+            package = root / "python/morphopt"
+            build = root / "build/Release/morphopt.exe"
+            bundled = package / "bin/morphopt.exe"
+            build.parent.mkdir(parents=True)
+            build.touch()
+            with patch.object(cli, "__file__", str(package / "cli.py")):
+                with self.assertRaisesRegex(FileNotFoundError, "MORPHOPT_EXECUTABLE"):
+                    cli._executable()
+                bundled.parent.mkdir(parents=True)
+                bundled.touch()
+                self.assertEqual(cli._executable(), bundled)
+                override = root / "custom build/Release/morphopt.exe"
+                os.environ["MORPHOPT_EXECUTABLE"] = str(override)
+                self.assertEqual(cli._executable(), override)
+
+                args = ["check", str(root / "中文 test.morph")]
+                with (
+                    patch.object(sys, "argv", ["morphopt", *args]),
+                    patch.object(cli, "_environment", return_value={}),
+                    patch.object(
+                        subprocess,
+                        "run",
+                        return_value=subprocess.CompletedProcess([], 7),
+                    ) as launch,
+                    self.assertRaises(SystemExit) as exit_status,
+                ):
+                    cli.main()
+                launch.assert_called_once_with([override, *args], env={}, check=False)
+                self.assertEqual(exit_status.exception.code, 7)
+
+    def test_runtime_search(self) -> None:
+        """Find wheel libraries, Conda MKL and packaged dependencies before inherited paths."""
+        for platform, search, gmsh_name, mkl_name in (
+            ("linux", "LD_LIBRARY_PATH", "libgmsh.so.4.15", "libmkl_rt.so.3"),
+            ("win32", "PATH", "gmsh-4.15.dll", "mkl_rt.2.dll"),
+            ("darwin", "DYLD_LIBRARY_PATH", "libgmsh.4.15.dylib", None),
+        ):
+            with self.subTest(platform=platform), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                binary = (
+                    root
+                    / "morphopt/bin"
+                    / ("morphopt.exe" if platform == "win32" else "morphopt")
+                )
+                gmsh = root / "wheel" / gmsh_name
+                gmsh.parent.mkdir()
+                gmsh.touch()
+                entries = {
+                    "gmsh": [SimpleNamespace(name=gmsh_name, locate=gmsh.resolve)]
+                }
+                torch = root / "user packages/torch"
+                (torch.parent / "torch.libs").mkdir(parents=True)
+                if mkl_name:
+                    mkl = (
+                        root
+                        / ("Library/bin" if platform == "win32" else "lib")
+                        / mkl_name
+                    )
+                    mkl.parent.mkdir(parents=True)
+                    mkl.touch()
+                    entries["mkl"] = []
+
+                specs = {"torch": SimpleNamespace(origin=torch / "__init__.py")}
+
+                with (
+                    patch.object(sys, "platform", platform),
+                    patch.object(sys, "prefix", str(root)),
+                    patch.dict(os.environ, {search: "inherited"}, clear=True),
+                    patch.object(cli, "find_spec", side_effect=specs.__getitem__),
+                    patch.object(
+                        cli.metadata, "files", side_effect=entries.__getitem__
+                    ),
+                ):
+                    env = cli._environment(binary)
+                    self.assertEqual(os.environ[search], "inherited")
+                    self.assertNotIn("MORPHOPT_PYTHON", os.environ)
+                self.assertEqual(env["MORPHOPT_PYTHON"], sys.executable)
+                self.assertEqual(env["TORCHFEA_GMSH_LIBRARY"], str(gmsh))
+                expected = [
+                    binary.parent,
+                    torch / "lib",
+                    torch.parent / "torch.libs",
+                ]
+                if mkl_name:
+                    self.assertEqual(env["PYPARDISO_MKL_RT"], str(mkl))
+                else:
+                    self.assertNotIn("PYPARDISO_MKL_RT", env)
+                if platform == "win32":
+                    expected.extend([gmsh.parent, mkl.parent])
+                self.assertEqual(
+                    env[search].split(os.pathsep), [*map(str, expected), "inherited"]
+                )
+
+    def test_runtime_overrides(self) -> None:
+        """Keep explicit runtime paths even when a library is missing."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            overrides = {
+                "PYPARDISO_MKL_RT": str(root / "custom/mkl_rt.dll"),
+                "LIBTORCH_ROOT": str(root / "standalone SDK"),
+                "GMSH_ROOT": str(root / "gmsh"),
+                "MORPHOPT_PYTHON": "custom-python",
+            }
+            with (
+                patch.object(sys, "platform", "win32"),
+                patch.dict(os.environ, overrides, clear=True),
+                patch.object(cli, "find_spec", side_effect=AssertionError),
+                patch.object(cli.metadata, "files", side_effect=AssertionError),
+            ):
+                env = cli._environment(root / "bin/morphopt.exe")
+            self.assertNotIn("TORCHFEA_GMSH_LIBRARY", env)
+            for key, value in overrides.items():
+                self.assertEqual(env[key], value)
+            self.assertIn(
+                str(root / "standalone SDK/lib"), env["PATH"].split(os.pathsep)
+            )
 
 
 class LauncherTests(unittest.TestCase):
@@ -23,18 +155,18 @@ class LauncherTests(unittest.TestCase):
             None. Verifies the native task label and failure status.
         """
         module = [sys.executable, "-m", "morphopt"]
-        help_text = subprocess.check_output([*module, "--help"], text=True)
+        help_text = subprocess.check_output([*module, "--help"], encoding="utf-8")
         self.assertIn("--solver-devices", help_text)
         command = [*module, "check"]
         result = subprocess.run(
-            [*command, EXAMPLE], capture_output=True, text=True, check=True
+            [*command, EXAMPLE], capture_output=True, encoding="utf-8", check=True
         )
         self.assertIn(f"Task: {EXAMPLE.stem}", result.stdout)
         self.assertIsNone(check(EXAMPLE))
         with TemporaryDirectory() as directory:
             missing = Path(directory) / "missing task.morph"
             result = subprocess.run(
-                [*command, missing], capture_output=True, text=True, check=False
+                [*command, missing], capture_output=True, encoding="utf-8", check=False
             )
             self.assertEqual(result.returncode, 1)
             self.assertIn(str(missing), result.stderr)
@@ -60,7 +192,7 @@ class LauncherTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             source = Path(directory) / "bending task.morph"
             source.write_text(json.dumps(task), encoding="utf-8")
-            output = Path(directory) / "test runs"
+            output = Path(directory).resolve() / "test runs"
             original = run(source, device="cpu", iterations=1, output=output)
             self.assertEqual(original.parent, output)
             history = original / "log/history_record.csv"

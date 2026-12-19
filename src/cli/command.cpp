@@ -3,11 +3,22 @@
 #include "optcore/python_variable.h"
 #include "optcore/task_parser.h"
 
+#include <c10/core/impl/DeviceGuardImplInterface.h>
+
+#include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#elif defined(__linux__)
+#include <dlfcn.h>
+#endif
 
 namespace
 {
@@ -122,6 +133,39 @@ int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
         }
         require(check || !device.empty(), "Specify --device for run or resume");
 
+#if defined(_WIN32) || defined(__linux__)
+        // CPU-built wheels share the installed PyTorch libraries. Register CUDA before ATen caches its hooks.
+        const auto cuda = [](std::string_view p_name) { return p_name == "cuda" || p_name.starts_with("cuda:"); };
+        if ((cuda(device) || std::any_of(workers.begin(), workers.end(), cuda)) &&
+            !c10::impl::hasDeviceGuardImpl(c10::DeviceType::CUDA))
+        {
+            // The registrations outlive the optimization, so keep the library loaded until process exit.
+#ifdef _WIN32
+            // Resolve the backend beside the loaded torch_cpu.dll, independent of the working directory.
+            std::wstring path(32768, L'\0');
+            const auto cpu = GetModuleHandleW(L"torch_cpu.dll");
+            const auto size = cpu ? GetModuleFileNameW(cpu, path.data(), static_cast<DWORD>(path.size())) : 0;
+            require(size && size < path.size(), "Cannot locate torch_cpu.dll");
+            path.resize(size);
+            const auto library = fs::path(path).parent_path() / L"torch_cuda.dll";
+            if (!LoadLibraryExW(library.c_str(), nullptr,
+                                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))
+            {
+                throw std::runtime_error("Cannot load torch_cuda.dll. Check the CUDA-enabled PyTorch installation "
+                                         "(Windows error " +
+                                         std::to_string(GetLastError()) + ")");
+            }
+#else
+            if (!dlopen("libtorch_cuda.so", RTLD_NOW | RTLD_GLOBAL))
+            {
+                const auto *error = dlerror();
+                throw std::runtime_error(std::string("Cannot load the PyTorch CUDA backend: ") +
+                                         (error ? error : "libtorch_cuda.so"));
+            }
+#endif
+            require(c10::impl::hasDeviceGuardImpl(c10::DeviceType::CUDA), "PyTorch did not register its CUDA backend");
+        }
+#endif
         auto task = compiled ? p_define_task() : (resume ? Controller::load(p_argv[2]) : TaskParser(p_argv[2]).parse());
         if (compiled && resume)
         {

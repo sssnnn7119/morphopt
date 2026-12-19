@@ -19,6 +19,8 @@ set_tests_properties(task_components archive_assets shape_gradient PROPERTIES
 # Opt in to the external interpreter and archive reader tests.
 set(MORPHOPT_TEST_PYTHON "" CACHE FILEPATH "Python with TorchFEA, CPGEO, NumPy and PyVista")
 if(MORPHOPT_TEST_PYTHON)
+    add_test(NAME density_snapshot COMMAND "${MORPHOPT_TEST_PYTHON}" -B
+             "${CMAKE_CURRENT_SOURCE_DIR}/density_snapshot.py" "$<TARGET_FILE:unit_postprocess_snapshots>")
     add_executable(test_objective test_objective.cpp)
     target_link_libraries(test_objective PRIVATE morphopt_kernel)
     foreach(name task IN ZIP_LISTS example_names example_tasks)
@@ -41,7 +43,7 @@ if(MORPHOPT_TEST_PYTHON)
                  "${CMAKE_CURRENT_SOURCE_DIR}/bending_run.py" "$<TARGET_FILE:morphopt>" "${bending_task}"
                  "${MORPHOPT_TEST_CUDA_DEVICE}")
         set_tests_properties(bending_cuda_parallel PROPERTIES TIMEOUT 180
-            ENVIRONMENT "OMP_NUM_THREADS=4;MKL_NUM_THREADS=4;PYPARDISO_MKL_RT=${MORPHOPT_MKL};MKL_THREADING_LAYER=GNU")
+            ENVIRONMENT "OMP_NUM_THREADS=4;MKL_NUM_THREADS=4;${test_runtime}")
     endif()
     add_test(NAME bending_cpp_resume COMMAND "${MORPHOPT_TEST_PYTHON}" -B
              "${CMAKE_CURRENT_SOURCE_DIR}/compiled_resume.py" "$<TARGET_FILE:bending_cpp>")
@@ -50,7 +52,7 @@ if(MORPHOPT_TEST_PYTHON)
     add_test(NAME bending_resume COMMAND "${MORPHOPT_TEST_PYTHON}" -B
              "${CMAKE_CURRENT_SOURCE_DIR}/bending_run.py" "$<TARGET_FILE:morphopt>" "${python_task}")
     set_tests_properties(invalid_tasks objective_gradient bending_native bending_resume PROPERTIES
-        TIMEOUT 240 ENVIRONMENT "MORPHOPT_PYTHON=${MORPHOPT_TEST_PYTHON};OMP_NUM_THREADS=4;PYTHONDONTWRITEBYTECODE=1;PYPARDISO_MKL_RT=${MORPHOPT_MKL};MKL_THREADING_LAYER=GNU")
+        TIMEOUT 240 ENVIRONMENT "MORPHOPT_PYTHON=${MORPHOPT_TEST_PYTHON};OMP_NUM_THREADS=4;PYTHONDONTWRITEBYTECODE=1;${test_runtime}")
 endif()
 
 get_property(integration_tests DIRECTORY PROPERTY TESTS)
@@ -64,6 +66,6 @@ if(MORPHOPT_TASK_DIR AND MORPHOPT_TEST_PYTHON)
             "${CMAKE_CURRENT_SOURCE_DIR}/ral_run.py" "$<TARGET_FILE:morphopt>"
             "${MORPHOPT_TASK_DIR}/${name}.morph" "${CMAKE_CURRENT_BINARY_DIR}/outputs")
         set_tests_properties("ral/${name}" PROPERTIES LABELS "morphopt;ral" TIMEOUT 1200 PROCESSORS 2
-            ENVIRONMENT "OMP_NUM_THREADS=4;MKL_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;PYPARDISO_MKL_RT=${MORPHOPT_MKL}")
+            ENVIRONMENT "OMP_NUM_THREADS=4;MKL_NUM_THREADS=4;${test_runtime}")
     endforeach()
 endif()

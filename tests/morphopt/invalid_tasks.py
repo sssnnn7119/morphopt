@@ -24,7 +24,7 @@ def check(task: dict, expected: str = "") -> None:
         result = subprocess.run(
             [sys.argv[1], "check", str(path)],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=False,
         )
         if result.returncode != int(bool(expected)) or expected not in result.stderr:

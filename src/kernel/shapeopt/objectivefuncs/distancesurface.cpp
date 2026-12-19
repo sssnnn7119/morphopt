@@ -28,26 +28,26 @@ namespace morphopt
         auto points = p_points.cpu().contiguous();
         auto data = points.data_ptr<double>();
         // Each pair within the cutoff lies in the current cell or one of its 26 neighbors.
-        std::map<std::array<long, 3>, std::vector<long>> cells;
-        for (long b = 0; p_radius > 0 && b < points.size(0); ++b)
+        std::map<std::array<int64_t, 3>, std::vector<int64_t>> cells;
+        for (int64_t b = 0; p_radius > 0 && b < points.size(0); ++b)
         {
-            std::array<long, 3> key;
+            std::array<int64_t, 3> key;
             for (int k = 0; k < 3; ++k)
             {
-                key[k] = long(std::floor(data[3 * b + k] / p_radius));
+                key[k] = int64_t(std::floor(data[3 * b + k] / p_radius));
             }
-            for (long x = key[0] - 1; x <= key[0] + 1; ++x)
+            for (int64_t x = key[0] - 1; x <= key[0] + 1; ++x)
             {
-                for (long y = key[1] - 1; y <= key[1] + 1; ++y)
+                for (int64_t y = key[1] - 1; y <= key[1] + 1; ++y)
                 {
-                    for (long z = key[2] - 1; z <= key[2] + 1; ++z)
+                    for (int64_t z = key[2] - 1; z <= key[2] + 1; ++z)
                     {
                         auto found = cells.find({x, y, z});
                         if (found == cells.end())
                         {
                             continue;
                         }
-                        for (long a : found->second)
+                        for (int64_t a : found->second)
                         {
                             double d2 = 0;
                             for (int k = 0; k < 3; ++k)
@@ -119,8 +119,8 @@ namespace morphopt
         auto r = at::cat(p_values.m_positions), n = at::cat(p_values.m_normals);
         auto detached = n.detach();
         std::vector<Tensor> facing;
-        constexpr long batch = 262144;
-        for (long start = 0; start < this->m_first.numel(); start += batch)
+        constexpr int64_t batch = 262144;
+        for (int64_t start = 0; start < this->m_first.numel(); start += batch)
         {
             auto left = this->m_first.slice(0, start, start + batch);
             auto right = this->m_second.slice(0, start, start + batch);

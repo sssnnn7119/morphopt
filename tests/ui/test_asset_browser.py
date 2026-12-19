@@ -31,7 +31,7 @@ def app():
 def geometry_problem(format, tmp_path):
     problem = ProblemLibrary.create_blank()
     if format == "step":
-        from torchfea import cad
+        from morphopt._bindings import cad
 
         path = tmp_path / "reference.step"
         history = cad.CADHistory()
