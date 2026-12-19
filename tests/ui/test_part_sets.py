@@ -3,19 +3,23 @@
 from pathlib import Path
 
 import numpy as np
-import pyvista as pv
 import pytest
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QApplication, QWidget
-
+import pyvista as pv
 from morphopt.ui.application import ProblemLibrary
 from morphopt.ui.application.part_mesh import build_part_mesh
-from morphopt.ui.model.node_types.parts import BoundaryPartNode, BoxPartNode, CADPartNode, INPPartNode, OffsetBoundaryPartNode
-from morphopt.ui.model.node_types.surfaces import BREPSurfaceNode
-from morphopt.ui.model.problem import CADOperationNode, CustomClassNode, FEAComponentNode, HelperVariableNode, MaterialNode, MethodOverrideNode, PartNode
+from morphopt.ui.model.node_types.parts import (
+    BoundaryPartNode,
+    BoxPartNode,
+    CADPartNode,
+    INPPartNode,
+    OffsetBoundaryPartNode,
+)
+from morphopt.ui.model.problem import CADOperationNode, FEAComponentNode, MaterialNode
 from morphopt.ui.visualization.geometry import PreviewGeometry
 from morphopt.ui.visualization.loads import LoadPreviewVisitor
 from morphopt.ui.visualization.scene import MarkerLoad, MessageItem
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QApplication, QWidget
 
 
 @pytest.fixture
@@ -29,6 +33,7 @@ def window(monkeypatch):
     class Host(QWidget):
         scene_update = PlotViewport.scene_update
         viewChanged = Signal()
+
         def __init__(self, parent=None):
             super().__init__(parent)
             self.plotter = pv.Plotter(off_screen=True, window_size=(400, 400))
@@ -38,7 +43,9 @@ def window(monkeypatch):
 
     monkeypatch.setattr(viewer, "PlotViewport", Host)
     problem = ProblemLibrary.create_blank()
-    part = BoxPartNode(name="box", length=2, height=2, depth=2, mesh_size=1, mesh_order=1)
+    part = BoxPartNode(
+        name="box", length=2, height=2, depth=2, mesh_size=1, mesh_order=1
+    )
     part.instances[0].translation = [10, 20, 30]
     part.instances[0].rotation = [0, 0, np.pi / 2]
     problem.add_part(part)
@@ -60,7 +67,11 @@ def test_part_list_highlights_nodes_and_surfaces_without_changing_definition(win
 
     def select(kind, name):
         group = tree.topLevelItem(0 if kind == "surfaces" else 1)
-        item = next(group.child(i) for i in range(group.childCount()) if group.child(i).text(0) == name)
+        item = next(
+            group.child(i)
+            for i in range(group.childCount())
+            if group.child(i).text(0) == name
+        )
         tree.setCurrentItem(item)
 
     select("nodes", "nodes_xmax")
@@ -74,9 +85,9 @@ def test_part_list_highlights_nodes_and_surfaces_without_changing_definition(win
     assert "nodes_xmax" in viewer.face_info.text()
     assert not actor.GetPickable()
 
-    model = viewer.geometry._part_cache[id(part)]
+    model = viewer.geometry.kernel_part(part)
     select("surfaces", "surface_xmin")
-    assert viewer.geometry._part_cache[id(part)] is model
+    assert viewer.geometry.kernel_part(part) is model
     assert len(viewer.renderer._set_actors) == 1
     assert np.allclose(viewer.renderer._set_actors[0].mapper.dataset.points[:, 0], 0)
     assert "surface_xmin" in viewer.face_info.text()
@@ -118,7 +129,9 @@ def test_selection_follows_geometry_edits_and_switching_preview_modes(window):
 def test_selecting_another_parts_set_switches_to_its_local_view(window):
     window, first = window
     viewer = window.viewer
-    second = BoxPartNode(name="other", length=6, height=2, depth=2, mesh_size=1, mesh_order=1)
+    second = BoxPartNode(
+        name="other", length=6, height=2, depth=2, mesh_size=1, mesh_order=1
+    )
     window.problem.add_part(second)
     viewer.set_problem(window.problem)
     viewer.show_part_set(first, "nodes", "nodes_xmax")
@@ -131,7 +144,10 @@ def test_selecting_another_parts_set_switches_to_its_local_view(window):
 
 def test_inp_highlight_uses_actual_node_sets():
     problem = ProblemLibrary.create_blank()
-    part = INPPartNode(name="imported", mesh_file=str(Path(__file__).resolve().parents[2] / "scripts/docs/assets/reference-box.inp"))
+    part = INPPartNode(
+        name="imported",
+        mesh_file=str(Path(__file__).parent / "assets/reference-box.inp"),
+    )
     problem.add_part(part)
     geometry = PreviewGeometry()
     geometry.build(problem, "part", part)
@@ -140,101 +156,24 @@ def test_inp_highlight_uses_actual_node_sets():
     assert np.allclose(selected.points[:, 0], 0)
 
 
-def test_brep_selection_mesh_preserves_exact_named_sets(step_factory):
-    import base64
-    from morphopt.shapeopt.surfaces.brep_surface import BREPSurface
-
-    source = step_factory("box")
-    brep = BREPSurface(source)
-    metadata = brep.metadata()
-    part = BoundaryPartNode(name="boundary", fea_seed_size=2, mesh_order=1)
-    import json
-    part.add_surface(BREPSurfaceNode(
-        name="outer", filename=source.name,
-        data=base64.b64encode(source.read_bytes()).decode("ascii"),
-        brep_metadata=json.dumps(metadata),
-    ))
-    problem = ProblemLibrary.create_blank()
-    problem.add_part(part)
-    mesh = build_part_mesh(part, problem)
-    assert "surface_0_All" in mesh.surfaces
-    assert "surface_0_All" in mesh.node_sets
-    geometry = PreviewGeometry()
-    geometry.build(problem, "part", part)
-    face = next(iter(metadata["face_map"]))
-    selected = geometry.mesh_for_set(part, "nodes", f"{face}_nodes")
-    assert selected.n_points > 0
-    assert np.count_nonzero(np.ptp(selected.points, axis=0) < 1e-8) == 1
-
-
-def test_custom_part_lists_and_highlights_its_kernel_sets(monkeypatch):
-    from morphopt.ui.application import part_mesh
+def test_cad_preview_face_and_named_mesh_set_agree():
     from morphopt.ui.application.part_sets import PartSetCatalog
 
     problem = ProblemLibrary.create_blank()
-    custom = CustomClassNode(name="NamedPart", params={"base_class": "morphopt.BasePart"})
-    custom.add_child(MethodOverrideNode(name="build_part", params={"body": (
-        "mesh = morphopt.BoxPart(length=2, height=2, depth=2, mesh_size=1, mesh_order=1).get_part()\n"
-        "mesh.add_node_set([0], 'custom_tip')\n"
-        "return mesh"
-    )}))
-    problem.custom_classes.append(custom)
-    part = PartNode.create("BasePart", name="custom_body")
-    part.custom_class = "NamedPart"
-    problem.add_part(part)
-    builds = []
-    def build(node, definition):
-        builds.append(node)
-        return build_part_mesh(node, definition)
-
-    monkeypatch.setattr(part_mesh, "build_part_mesh", build)
-    catalog = PartSetCatalog(problem)
-    assert "custom_tip" in catalog.for_part(part).nodes
-    geometry = PreviewGeometry()
-    geometry.part_sets = catalog
-    scene = geometry.build(problem, "part", part)
-    assert len(scene.base_meshes) == 1
-    selected = geometry.mesh_for_set(part, "nodes", "custom_tip")
-    assert selected.n_points == 1
-    assert builds == [part]
-
-    method = custom.members[0]
-    method.body = method.body.replace("custom_tip", "new_tip")
-    catalog.invalidate()
-    assert "new_tip" in catalog.for_part(part).nodes
-    geometry.build(problem, "part", part)
-    assert geometry.mesh_for_set(part, "nodes", "new_tip").n_points == 1
-    assert builds == [part, part]
-
-
-def test_cad_preview_with_serializable_helper_class_and_custom_boundary_set():
-    problem = ProblemLibrary.create_blank()
-    problem.helper_code = (
-        "import numpy as np\n"
-        "from torchfea.boundarys import BoundaryConditionDefinition\n"
-        "class PreviewTestBoundary(BoundaryConditionDefinition):\n"
-        "    pass\n"
-    )
-    problem.helper_variables.append(HelperVariableNode(
-        name="length", params={"value": "4.0"},
-    ))
-    custom = CustomClassNode(name="PortCADPart", params={"base_class": "morphopt.CADPart"})
-    custom.add_child(MethodOverrideNode(name="define_mesh_sets", params={"body": (
-        "super().define_mesh_sets(part)\n"
-        "x = part.parameters.nodes[:, 0].detach().cpu().numpy()\n"
-        "part.add_node_set(np.flatnonzero(np.isclose(x, length)), 'port')"
-    )}))
-    problem.custom_classes.append(custom)
     part = CADPartNode(name="finger", mesh_size=1)
-    part.custom_class = custom.name
-    part.add_child(CADOperationNode.create("Box", "body", dx="length", dy=2, dz=2))
+    part.add_child(CADOperationNode.create("Box", "body", dx=4, dy=2, dz=2))
     instance = part.instances[0]
     instance.translation = [10, 20, 30]
     problem.add_part(part)
-    problem.add_component(FEAComponentNode.create(
-        "BoundaryCondition", "fixed_port", instance_name=instance.name,
-        set_nodes_name="port", index_dof=[0, 1, 2],
-    ))
+    problem.add_component(
+        FEAComponentNode.create(
+            "BoundaryCondition",
+            "fixed_port",
+            instance_name=instance.name,
+            set_nodes_name="face_1_nodes",
+            index_dof=[0, 1, 2],
+        )
+    )
 
     geometry = PreviewGeometry()
     scene = geometry.build(problem, "assembly")
@@ -243,26 +182,36 @@ def test_cad_preview_with_serializable_helper_class_and_custom_boundary_set():
     loads = LoadPreviewVisitor().build(geometry, None)
     assert not any(isinstance(item, MessageItem) for item in loads.items)
     (marker,) = [item for item in loads.items if isinstance(item, MarkerLoad)]
-    port = geometry.mesh_for_set(part, "nodes", "port")
+    face = geometry.cad_face_mesh(part, "face_1")
+    port = geometry.mesh_for_set(part, "nodes", "face_1_nodes")
+    assert "face_1" in PartSetCatalog(problem).for_part(part).surfaces
     assert port.n_points > 0
-    np.testing.assert_allclose(marker.location, port.points.mean(axis=0) + instance.translation)
+    assert face.bounds == pytest.approx(port.bounds)
+    np.testing.assert_allclose(
+        marker.location, face.points.mean(axis=0) + instance.translation
+    )
 
 
-@pytest.mark.parametrize("part_type,element_name,quadratic_type", [
-    (BoundaryPartNode, "C3D4", "C3D10"),
-    (OffsetBoundaryPartNode, "C3D4", "C3D10"),
-    (OffsetBoundaryPartNode, "C3D6", "C3D15"),
-    (CADPartNode, "C3D4", "C3D10"),
-    (BoxPartNode, "C3D8", "C3D20"),
-])
+@pytest.mark.parametrize(
+    "part_type,element_name,quadratic_type",
+    [
+        (BoundaryPartNode, "C3D4", "C3D10"),
+        (OffsetBoundaryPartNode, "C3D4", "C3D10"),
+        (OffsetBoundaryPartNode, "C3D6", "C3D15"),
+        (CADPartNode, "C3D4", "C3D10"),
+        (BoxPartNode, "C3D8", "C3D20"),
+    ],
+)
 @pytest.mark.parametrize("order", [1, 2])
-def test_material_and_bodyforce_share_stable_names_and_actual_types(part_type, element_name, quadratic_type, order):
+def test_material_and_bodyforce_share_stable_names_and_actual_types(
+    part_type, element_name, quadratic_type, order
+):
     from morphopt.ui.application.fields import fields_for_node
     from morphopt.ui.application.part_sets import PartSetCatalog
     from morphopt.ui.application.validation import DefinitionValidation
     from morphopt.ui.widgets.editor import PropertyEditor
 
-    app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or QApplication([])
     problem = ProblemLibrary.create_blank()
     part = part_type(name="body", mesh_order=order)
     if isinstance(part, CADPartNode):
@@ -279,10 +228,14 @@ def test_material_and_bodyforce_share_stable_names_and_actual_types(part_type, e
 
     actual_type = quadratic_type if order == 2 else element_name
     assert PartSetCatalog.element_type(part, element_name) == actual_type
-    expected_names = ("C3D4", "C3D6") if isinstance(part, OffsetBoundaryPartNode) else (element_name,)
+    expected_names = (
+        ("C3D4", "C3D6")
+        if isinstance(part, OffsetBoundaryPartNode)
+        else (element_name,)
+    )
     assert PartSetCatalog(problem).for_part(part).elements == expected_names
     for node, key in ((material, "elementname"), (bodyforce, "element_name")):
-        fields, _, choices = fields_for_node(node, problem)
+        fields, choices = fields_for_node(node, problem)
         spec = next(field for field in fields if field.key == key)
         assert choices[key] == list(expected_names)
         assert element_name in spec.choices
@@ -305,13 +258,20 @@ def test_material_and_bodyforce_share_stable_names_and_actual_types(part_type, e
                 part.mesh_order = 2
         finally:
             editor.close()
-    assert "" in next(field for field in fields_for_node(material, problem)[0] if field.key == "elementname").choices
+    assert (
+        ""
+        in next(
+            field
+            for field in fields_for_node(material, problem)[0]
+            if field.key == "elementname"
+        ).choices
+    )
 
 
 def test_material_selector_refresh_removes_the_previous_parts_blocks():
     from morphopt.ui.widgets.editor import PropertyEditor
 
-    app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or QApplication([])
     problem = ProblemLibrary.create("shapeopt")
     material = problem.material_nodes()[0]
     material.elementname = "C3D4"
@@ -337,23 +297,42 @@ def test_offset_catalog_matches_the_exported_kernel_part(order):
 
     problem = ProblemLibrary.create_blank()
     part = OffsetBoundaryPartNode(
-        name="offset", fea_seed_size=1.5, mesh_order=order,
-        shell_thickness=0.15, num_layers=2,
+        name="offset",
+        fea_seed_size=1.5,
+        mesh_order=order,
+        shell_thickness=0.15,
+        num_layers=2,
     )
-    part.add_surface(SurfaceNode.create(
-        "bsp_cylinder", r0=3.0, length=8.0, seed_size=1.0, perturbation_L=-1.0,
-    ))
-    part.add_surface(SurfaceNode.create(
-        "cpgeo_sphere", r0=1.0, seed_size=0.3,
-        init_location=[0.0, 0.0, 4.0],
-    ))
+    part.add_surface(
+        SurfaceNode.create(
+            "bsp_cylinder",
+            r0=3.0,
+            length=8.0,
+            seed_size=1.0,
+            perturbation_L=-1.0,
+        )
+    )
+    part.add_surface(
+        SurfaceNode.create(
+            "cpgeo_sphere",
+            r0=1.0,
+            seed_size=0.3,
+            init_location=[0.0, 0.0, 4.0],
+        )
+    )
     problem.add_part(part)
     model = build_part_mesh(part, problem)
-    assert tuple(model.elements) == PartSetCatalog(problem).for_part(part).elements == ("C3D4", "C3D6")
+    assert (
+        tuple(model.elements)
+        == PartSetCatalog(problem).for_part(part).elements
+        == ("C3D4", "C3D6")
+    )
+    from morphopt.ui.mesh import mesh_controller
+
+    mesh = mesh_controller(model).initialize().get_part("mesh")
     for name, element in model.elements.items():
         assert element.elems.shape[0] > 0
-        from morphopt.optcore.mesh import mesh_controller
-        block = mesh_controller(model).initialize().get_part("mesh").get_element(name)
+        block = mesh.get_element(name)
         assert type(block).__name__ == PartSetCatalog.element_type(part, name)
 
 
@@ -362,7 +341,7 @@ def test_new_material_binds_the_only_part_and_offers_both_offset_blocks():
     from morphopt.ui.widgets.definition_actions import DefinitionActions
     from morphopt.ui.widgets.definition_manager import DefinitionManagerEditor
 
-    app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or QApplication([])
     problem = ProblemLibrary.create_blank()
     part = OffsetBoundaryPartNode(name="offset")
     problem.add_part(part)
@@ -376,7 +355,11 @@ def test_new_material_binds_the_only_part_and_offers_both_offset_blocks():
         editor = manager._node_editors[material][0]
         selector = editor._controls["elementname"]
         assert selector.isEnabled()
-        assert [selector.itemData(index) for index in range(selector.count())] == ["", "C3D4", "C3D6"]
+        assert [selector.itemData(index) for index in range(selector.count())] == [
+            "",
+            "C3D4",
+            "C3D6",
+        ]
         selector.setCurrentIndex(selector.findData("C3D6"))
         assert material.elementname == "C3D6"
     finally:
@@ -388,7 +371,7 @@ def test_material_requires_a_part_before_offering_element_choices():
     from morphopt.ui.widgets.definition_actions import DefinitionActions
     from morphopt.ui.widgets.definition_manager import DefinitionManagerEditor
 
-    app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or QApplication([])
     problem = ProblemLibrary.create_blank()
     first, second = OffsetBoundaryPartNode(name="offset"), BoxPartNode(name="box")
     problem.add_part(first)
@@ -417,8 +400,12 @@ def test_material_requires_a_part_before_offering_element_choices():
         manager.close()
 
 
-@pytest.mark.parametrize("name,valid", [("C3D4", True), ("C3D6", True), ("C3D8", False)])
-def test_offset_bodyforce_and_volume_fraction_validate_the_owning_parts_blocks(name, valid):
+@pytest.mark.parametrize(
+    "name,valid", [("C3D4", True), ("C3D6", True), ("C3D8", False)]
+)
+def test_offset_bodyforce_and_volume_fraction_validate_the_owning_parts_blocks(
+    name, valid
+):
     from morphopt.ui.application.validation import DefinitionValidation
 
     problem = ProblemLibrary.create_blank()
@@ -438,3 +425,83 @@ def test_offset_bodyforce_and_volume_fraction_validate_the_owning_parts_blocks(n
     validation.updaters()
     assert (id(bodyforce) not in validation.errors) == valid
     assert (id(volume) not in validation.errors) == valid
+
+
+@pytest.mark.parametrize(
+    "kind,relation",
+    [("cpgeo_cylinder", "CPGEORelation"), ("bsp_cylinder", "BspRelation")],
+)
+def test_related_cavities_share_one_shape_in_preview_and_native_mesh(kind, relation):
+    from morphopt.ui.application.part_sets import PartSetCatalog
+    from morphopt.ui.model.configuration import symmetry_constraint
+    from morphopt.ui.model.problem import SurfaceNode
+
+    problem = ProblemLibrary.create("shapeopt")
+    part = problem.parts()[0]
+    extra = {"fix_end_caps": False} if kind == "cpgeo_cylinder" else {}
+    part.surfaces = [
+        SurfaceNode.create("bsp_cylinder", r0=5.5, length=12.0, seed_size=1.0),
+        SurfaceNode.create(
+            kind, r0=1.3, length=6.0, seed_size=0.55, init_location=[-2.0, 0.0, 3.0]
+        ),
+        SurfaceNode.create(
+            kind,
+            r0=0.9,
+            length=7.0,
+            seed_size=0.5,
+            init_location=[0.0, 0.0, 2.5],
+            **extra,
+        ),
+    ]
+    rules = [
+        dict(
+            symmetry_constraint(relation, pose=[4.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            surface_index=1,
+            related_surface_index=2,
+        )
+    ]
+    if kind == "cpgeo_cylinder":
+        rules.append(dict(symmetry_constraint("CPGEOMirror"), surface_index=1))
+    problem.updater.geometry[0]["symmetry_constraints"] = rules
+    geometry = PreviewGeometry()
+    scene = geometry.build(problem, "part", part)
+    _, first, second = [mesh for _, mesh, _ in scene.base_meshes]
+    np.testing.assert_allclose(second.points, first.points + [4.0, 0.0, 0.0], atol=1e-6)
+    assert "surface_2_Head" in PartSetCatalog(problem).for_part(part).nodes
+    model = geometry.kernel_part(part)
+    source = model.parameters.nodes[model.node_sets["surface_1_All"]].numpy()
+    follower = model.parameters.nodes[model.node_sets["surface_2_All"]].numpy()
+    np.testing.assert_allclose(follower, source + [4.0, 0.0, 0.0], atol=1e-10)
+    assert "surface_2_Head" in model.node_sets
+
+
+def test_symmetry_edits_move_displayed_cavities_and_their_end_sets(window):
+    from morphopt.ui.model.configuration import symmetry_constraint
+    from morphopt.ui.model.problem import SurfaceNode
+    from morphopt.ui.refresh import RefreshContext
+
+    view = window[0].viewer
+    problem = ProblemLibrary.create("shapeopt")
+    part = problem.parts()[0]
+    part.surfaces = [
+        SurfaceNode.create("bsp_cylinder", r0=1.0, length=3.0),
+        SurfaceNode.create("bsp_cylinder", r0=2.0, length=2.0),
+    ]
+    view.set_problem(problem)
+    change = RefreshContext(problem, changed_nodes=(problem.updater,), full=False)
+    rule = dict(
+        symmetry_constraint("BspRelation", pose=[1.0, 0.0, 0.0, 0.0, np.pi / 2, 0.0]),
+        surface_index=0,
+        related_surface_index=1,
+    )
+    problem.updater.geometry[0]["symmetry_constraints"] = [rule]
+    view.refresh_ui(change)
+    assert view.geometry.scene.base_meshes[1][1].bounds[1] == pytest.approx(4.0)
+    rule["params"]["pose"][0] = 2.0
+    view.refresh_ui(change)
+    assert view.geometry.scene.base_meshes[1][1].bounds[1] == pytest.approx(5.0)
+    center = view.geometry.node_set_center(part.instances[0].name, "surface_1_Head")
+    np.testing.assert_allclose(center, [5.0, 0.0, 0.0], atol=1e-6)
+    problem.updater.geometry[0]["symmetry_constraints"].clear()
+    view.refresh_ui(change)
+    assert view.geometry.scene.base_meshes[1][1].bounds[1] == pytest.approx(2.0)

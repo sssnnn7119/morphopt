@@ -1,173 +1,373 @@
-# MorphOpt — A Differentiable Optimization Framework for Soft Structure & Morphology Design
+# MorphOpt
 
-**Developed by Zenan Song**
+**English** · [简体中文](README.zh-CN.md)
 
-MorphOpt is a differentiable structural optimization framework that combines the adjoint method with automatic differentiation (AD). The sensitivity corresponds to the virtual work of residual force derivatives on the adjoint displacement field, computed via a single backpropagation through the residual graph. MorphOpt provides a unified interface for geometry, load, and material definition, calls torchfea for GPU-accelerated differentiable nonlinear FEA and adjoint-AD sensitivity, and solves step-limited local surrogate subproblems with L-BFGS for design updates. Validated on SIMP topology optimization with B-spline density fields and pneumatic soft robot shape optimization with deformation-dependent follower loads.
+**Differentiable shape and topology optimization for soft robots** · C++20 · Windows x64 · Linux x64 · macOS arm64
 
-## Features
+MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlinear static load cases and compute adjoint sensitivities. In the [pneumatic bending actuator](example/03_bending_actuator.morph), the design variables are the control points of the outer wall and the internal cavity. MorphOpt moves them to increase the difference in tip rotation between positive and negative pressure.
 
-- Custom model definition covering geometry, material, and load parameters
-- Differentiable FEA via torchfea with automatic solving and sensitivity propagation
-- First-order and history-based quadratic FEA surrogates with L-BFGS subproblem solves and explicit step limits
-- Surface-integrated geometric penalties with fixed, sensitivity-based, or adaptive weights; native FEA sensitivities remain unscaled
-- Named load cases, ordered solve groups, and per-worker CPU/GPU assignment (one CPU worker by default)
-- UI definition, asset preview, saved-log browsing, per-surface/control-net views, and component-specific history export (STEP/STL for boundary surfaces), previewable GIF animations, and Abaqus INP files
-- Component customization through framework class inheritance
+[Quick start](#quick-start) · [Python launcher](#python-launcher) · [Build from source](#build-from-source) · [Bending actuator](#optimize-a-bending-actuator) · [Examples](#examples) · [Resume a run](#resume-a-run) · [Documentation](#documentation) · [Citation](#citation)
 
-## Quick Start
+## Capabilities
 
-Install the package:
+| Task | Features | Examples and interfaces |
+| --- | --- | --- |
+| Optimize a boundary shape | [CPGEO](https://github.com/sssnnn7119/cpgeo) and periodic B-spline surfaces, symmetry, curvature, clearance and envelope constraints | [Shape updater](src/kernel/shapeopt/update_boundary_part.cpp) |
+| Optimize material distribution | SIMP with a B-spline density field, material interpolation and a volume fraction constraint | [SIMP](src/kernel/simp/) |
+| Compare load cases | Independent and sequential load cases, follower pressure, contact and self-contact, CPU and CUDA workers | [Solver](src/include/optcore/solver.h) |
+| Optimize a robot workspace | Load Jacobians and their design derivatives for planar, spatial, rotational and pose workspaces | [Workspace objectives](src/kernel/optcore/workspace.cpp) |
+| Define a custom objective | Combine built-in responses with a Python variable or write a differentiable C++ objective | [Python variable](example/03_bending_actuator_python.morph) · [C++ example](example/03_bending_actuator.cpp) |
 
-```bash
-pip install morphopt
-```
+## Quick start
 
-Use Python 3.12 or newer, PyTorch 2.9.1, torchfea 2.0.2 or later in the 2.x series, and torchfea_cad 0.1.0 or newer. Run finite-element calculations in **float64**.
+### Python launcher
 
-TorchFEA now schedules load cases on native worker threads. Existing scripts can keep `num_process`, `process_devices`, and `task_step_list`. Custom parts return `torchfea.part.PartDefinition`. Custom objectives can read `self.motion(step, name)` and `self.jacobian(step, name, load)`. New runs save models as `.tfea` and solutions as `.tres`. Use the previous environment to read legacy TorchFEA 1.x `.npz` models and solutions.
+The MorphOpt package installs the desktop app (`morphopt-ui`), command line (`morphopt`) and Python launcher together. All three use the same C++ executable. Use Python 3.12 or newer and PyTorch 2.9.1. The [release wheels](.github/CI.md) include private TorchFEA and CPGEO Python bindings and their native runtimes. There is no need to install either package separately. The CLI links Qhull statically in these wheels. The desktop app handles rendering with PyVista and VTK. CPU execution is available on all three targets. CUDA requires a compatible PyTorch build and driver on Windows or Linux.
 
-> **Optimizations are run as scripts.** Each job is an ordinary Python file that calls `morphopt.start_optimization(...)`. It runs headlessly in a terminal (local or remote), and optimization runs can be stopped and resumed from their result folders. Script execution is the recommended way to run jobs.
+Use `python -m pip install morphopt` for a published release. To run this checkout, prepare the [native dependencies](#build-from-source) and install from the repository root.
 
-1. **Run a minimal example** — execute it directly in a terminal:
-
-   ```bash
-   # Shape optimization (pneumatic bending actuator)
-   python examples/bending_actuator/bending_actuator.py
-
-   # SIMP topology optimization (compliant gripper)
-   python examples/simp_gripper/simp_gripper.py
-   ```
-
-2. **Run a custom job** — copy an example as a starting point, configure the geometry, material, loads, updater, and objective, and launch it as a script:
-
-   ```bash
-   python my_task.py
-   ```
-
-   Each run writes logs, FEA files, design states, and a restart script into a timestamped result folder under the configured run root. The bending example matches `ry=2 rad` with a squared-error objective and a quadratic history surrogate.
-
-3. **Graphical interface.** The GUI supports problem definition, optimization monitoring, and result inspection in one window. It exports a runnable folder containing a same-named `.py` file and `morphopt_assets/`. Geometry inputs are restored from the definition beside the script; move the whole folder when transferring a task.
-
-   ```bash
-   morphopt-ui            # console command, available after `pip install morphopt`
-   # Alternative entry point: python -m morphopt.ui
-   ```
-
-The GUI opens directly into the full definition workbench with its standard sections present and no problem setup prefilled. Definitions can be created directly in the workbench or generated through **Quickstart**. Quickstart provides shape and topology optimization settings, geometry definitions, and weighted objective terms with associated load conditions. Workspace terms select their driving pressure channels and use boundary integration. Generated problems stay editable and can be saved or exported as runnable folders. Load cases use named interface cards with individually labelled scalar parameters. Workspace objectives automatically register their boundary Gauss-point cases.
-
-The [UI quick start](docs/en-US/ui-quickstart.md) covers the complete example from model definition to optimization and result inspection. The [script quick start](docs/en-US/script-quickstart.md) provides the equivalent runnable Python task.
-
-### Run the UI in a virtual environment
-
-Create and activate a Conda environment, then install and launch MorphOpt:
-
-```bash
-conda create -n morphopt python=3.12
-conda activate morphopt
-python -m pip install morphopt
-morphopt-ui
-```
-
-For an existing environment, activate it instead. To run the source checkout, install the project in editable mode from its root directory:
-
-```bash
-conda activate morphopt
-cd /path/to/morphopt
+```sh
 python -m pip install -e .
+morphopt-ui example/03_bending_actuator.morph
+```
+
+### Desktop app
+
+```sh
 morphopt-ui
+morphopt-ui example/03_bending_actuator_python.morph
+morphopt-ui --result /path/to/run
 ```
 
-Replace the environment name and project path as appropriate. Installation is required once per environment; subsequent launches require only environment activation and the launch command. The equivalent module entry point uses the active environment's Python interpreter:
+Use the model tree to edit geometry, materials, loads, solver groups and updates. The source tab shows the current task JSON. In the objective editor, combine reference-point responses with Python variables. Each Python variable has an embedded script or a `.py` file, a function name, the steps it reads and any required Jacobian columns. See the [script example](example/03_bending_actuator_python.morph). Run only trusted scripts.
 
-```bash
-python -m morphopt.ui
+Choose the main device and solver workers before starting. The observer follows the native result directory, plots history and displays the saved meshes and fields. Resume from a saved iteration with new devices or keep the original as a separate branch. The finite element workspace edits and solves a private copy of a saved model.
+
+### Python and CLI examples
+
+```sh
+morphopt check example/03_bending_actuator.morph
+morphopt run example/03_bending_actuator.morph --device cpu --iterations 1
 ```
 
-### Numeric configuration
+Use `morphopt` or `python -m morphopt` in place of `./build/morphopt` for any `check`, `run` or `resume` command below. To continue a run from Python, pass the returned directory directly to `resume`.
 
-Shared UI defaults and tunable kernel parameters live in [`src/morphopt/constants.py`](src/morphopt/constants.py), grouped under `CONSTANT.UI` and `CONSTANT.KERNEL`. Code accesses them directly, for example `CONSTANT.UI.VIEWER.RENDER.LABEL_FONT_SIZE` or `CONSTANT.KERNEL.SOLVER.NUM_PROCESS`. Edit a value there to change its default; restart MorphOpt for the change to take effect. Coordinate indices, tensor dimensions, and coefficients that define mathematical formulas remain in code. UI translations remain in JSON files under `src/morphopt/ui/locales/`.
+```python
+import morphopt
 
-### Documentation
+task = "example/03_bending_actuator.morph"
+morphopt.check(task)
+run_dir = morphopt.run(task, device="cpu", iterations=1, output="outputs")
+branch = morphopt.resume(
+    run_dir, device="cpu", solver_devices=["cpu", "cpu"],
+    start_step=2, iterations=1, keep_original=True,
+)
+```
 
-[English documentation](docs/en-US/README.md) · [简体中文文档](docs/zh-CN/README.md)
+`check` returns `None`. Both `run` and `resume` wait for the executable and return a `pathlib.Path`. Omit `iterations` to run until interrupted or an error occurs. A nonzero exit raises `subprocess.CalledProcessError`.
 
-| Workflow | Quick start | Module and interface reference |
-|---|---|---|
-| Python script | [Start an optimization](docs/en-US/script-quickstart.md) | [Define and extend each module](docs/en-US/script-reference.md) |
-| Graphical UI | [Create and run the example](docs/en-US/ui-quickstart.md) | [Modules, parameters and interface definitions](docs/en-US/ui-reference.md) |
+### Run one optimization step on the CPU
 
-The [documentation index](docs/en-US/README.md) includes the reading order and automatic section numbering commands. Theory and code architecture are documented separately under `docs/en-US/theory/` and `docs/en-US/codestructure/`.
+After [building MorphOpt](#build-from-source), run these commands from the repository root. The `morphopt` executable reads a JSON task file with the `.morph` extension. This example requires no Python interpreter.
 
-## Continuous integration and releases
+```sh
+./build/morphopt check example/03_bending_actuator.morph
+./build/morphopt run example/03_bending_actuator.morph --device cpu --iterations 1
+```
 
-GitHub Actions builds and tests the installed package on Linux x64, Windows x64, and macOS ARM64. A matching `v*` tag publishes to PyPI only after all three targets pass. See [CI and release setup](.github/CI.md) for the test matrix and one-time PyPI Trusted Publisher configuration.
+`check` validates the task and prints the load groups. `run` prints a timestamped directory after `Result:`. Open the result directory in MorphOpt to inspect the solved geometry and both displacement fields. The kernel writes numerical data under `log/views/` without generating preview images. You can export images from the desktop app or open `iteration_000001.vtm` in ParaView. The first data row of `log/history_record.csv` records the objective for the solved geometry.
 
-## Directory Overview
+### Choose devices and iteration count
 
-- `src/morphopt/`
-  - `optcore` — Core package (controller, params, solver, objective, updaters)
-  - `shapeopt/` — Boundary-surface shape optimization, geometric penalties, and weight strategies
-  - `simp/` — SIMP topology optimization
-  - `codesign/` — Shell co-design (shape + material)
-  - `ui/` — PySide6 graphical UI (definition + observer in one window)
-- [`examples/`](examples/README.md) — Runnable tasks, UI definitions, input geometry assets, and case notes
-- `docs/` — Usage guides, API reference, theory papers
-- `tests/` — Gradient checks, geometry tests, UI tests
-- `ui_runs/` — runs launched from the UI and their results (`<label>_T<timestamp>/`)
+The `.morph` file defines the model, load groups, objective and update rules. Choose devices each time you run or resume. This command updates the shape on the first GPU and assigns one TorchFEA worker to each GPU.
 
-## License
+```sh
+./build/morphopt run example/03_bending_actuator.morph \
+    --device cuda:0 --solver-devices cuda:0,cuda:1 --iterations 5
+```
 
-Research use preferred. For production or commercial use, please evaluate and ensure numerical and engineering robustness first.
+| Option | Behavior |
+| --- | --- |
+| `--device` | Required for `run` and `resume`. Selects the main device for shape and material updates. |
+| `--solver-devices` | Comma-separated devices, one per worker. Use `cpu,cpu` for two CPU workers. Defaults to one worker on the main device. |
+| `--iterations N` | Executes N outer updates in this invocation. Omit it to continue until interrupted or an error occurs. |
+| `--output DIR` | Sets the parent directory for a new run. Defaults to the task's `result_folder`, relative to the working directory. |
+
+## Optimize a bending actuator
+
+### 1. Define two load cases and one objective
+
+The [bending task](example/03_bending_actuator.morph) fixes the base and couples the tip to reference point `RP_1`. The two load cases start from the same unloaded geometry. They apply pressures of +0.06 and −0.06 to the cavity. The `objective_function` block reads the tip rotation about Y in radians from each equilibrium.
+
+```json
+{
+  "variables": {
+    "positive_ry": {
+      "type": "displacement",
+      "step": "load_case_1",
+      "reference_point": "RP_1",
+      "component": "ry"
+    },
+    "negative_ry": {
+      "type": "displacement",
+      "step": "load_case_2",
+      "reference_point": "RP_1",
+      "component": "ry"
+    }
+  },
+  "expression": "-positive_ry + negative_ry"
+}
+```
+
+MorphOpt minimizes the expression. A lower objective means a larger signed difference `positive_ry - negative_ry`. The objective can be negative.
+
+### 2. Compute the gradient and update the shape
+
+After both load cases converge, MorphOpt differentiates the objective with respect to the design variables. For the first step, `log/femodel&results/design_gradient_1.npz` contains three arrays.
+
+| Array | Shape | Derivatives with respect to |
+| --- | --- | --- |
+| `geometry/actuator` | `[number of control points, 3]` | X, Y and Z coordinates of the control points on both surfaces |
+| `feamodel/RP_1` | `[3]` | Initial tip reference point position |
+| `materials/material_1` | `[2]` | Neo-Hookean material parameters `mu` and `kappa` |
+
+This example updates only the control points. The shape updater uses the physical gradient in a local L-BFGS subproblem with symmetry and step limits. It penalizes excessive curvature, insufficient clearance and excursions outside the cylinder. The updated control points in `log/geometry/actuator/Surface-0_iter-1.npz` and `Surface-1_iter-1.npz` define the starting design for step 2.
+
+## Examples
+
+Each [example](example/) includes a native task, a task with a Python objective and a standalone C++ definition. Open either `.morph` file in the UI or run it from the command line. To customize the Python objective, edit the corresponding `*_objective.py`. The kernel calls `objective(states)` during sensitivity analysis.
+
+| Example | Objective | Native task | Python objective | C++ source | Build target |
+| --- | --- | --- | --- | --- | --- |
+| 01 Extension | Maximize the difference in tip displacement along Z | [`.morph`](example/01_extension_actuator.morph) | [`.morph`](example/01_extension_actuator_python.morph) · [`extension_objective.py`](example/extension_objective.py) | [`.cpp`](example/01_extension_actuator.cpp) | `extension_cpp` |
+| 02 Twist | Maximize the difference in tip rotation about Z | [`.morph`](example/02_twist_actuator.morph) | [`.morph`](example/02_twist_actuator_python.morph) · [`twist_objective.py`](example/twist_objective.py) | [`.cpp`](example/02_twist_actuator.cpp) | `twist_cpp` |
+| 03 Bending | Maximize the difference in tip rotation about Y | [`.morph`](example/03_bending_actuator.morph) | [`.morph`](example/03_bending_actuator_python.morph) · [`bending_objective.py`](example/bending_objective.py) | [`.cpp`](example/03_bending_actuator.cpp) | `bending_cpp` |
+| 04 Three-input workspace | Maximize the tip pose workspace over 24 pressure cases | [`.morph`](example/04_workspace3T.morph) | [`.morph`](example/04_workspace3T_python.morph) · [`workspace_objective.py`](example/workspace_objective.py) | [`.cpp`](example/04_workspace3T.cpp) | `workspace3T_cpp` |
+| 05 Gripper | Minimize jaw displacement along Y with a 40% volume fraction | [`.morph`](example/05_gripper.morph) | [`.morph`](example/05_gripper_python.morph) · [`gripper_objective.py`](example/gripper_objective.py) | [`.cpp`](example/05_gripper.cpp) | `gripper_cpp` |
+
+The Python workspace objective uses 24 load cases and Jacobian columns for three pressures. If you change the pressure range or quadrature order, update both the sampled cases in the task and the integration weights in the script. Shape optimization uses a small random variation in volume mesh size. Use the same saved equilibrium when comparing gradients.
+
+### Run the C++ examples
+
+Build all five programs with `examples`, or replace it with an individual target such as `bending_cpp`.
+
+```sh
+cmake --build build --target examples -j 4
+./build/bending_cpp check
+./build/bending_cpp run --device cpu --iterations 1
+```
+
+With no arguments, the first four programs use two GPUs and the gripper uses one. The default entry point in `bending_cpp` runs the following code.
+
+```cpp
+auto controller = define_task();
+controller.m_solver.set_devices({"cuda:0", "cuda:1"});
+controller.optimize("cuda:0", 100);
+```
+
+The second argument limits this run to 100 outer updates. Omit it for an unlimited run. Rebuild `bending_cpp` after editing the example. Applications with their own `main()` can link directly to the `morphopt_kernel` CMake target.
+
+### Define an objective in Python
+
+Install MorphOpt in the Python environment that runs your objective. The launcher uses its own interpreter for callbacks. The standalone executable looks for `python3` on Linux and macOS or `python.exe` on Windows. Set `MORPHOPT_PYTHON` to choose a different interpreter.
+
+```sh
+export MORPHOPT_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+./build/morphopt check example/03_bending_actuator_python.morph
+./build/morphopt run example/03_bending_actuator_python.morph --device cpu --iterations 1
+```
+
+The [bending task](example/03_bending_actuator_python.morph) declares one Python variable in `params.objective_function`. The expression uses the scalar returned by [bending_objective.py](example/bending_objective.py) directly. The function subtracts the positive-pressure tip rotation from the negative-pressure rotation.
+
+```json
+{
+  "variables": {
+    "objective": {
+      "type": "python",
+      "function": "objective",
+      "steps": ["load_case_1", "load_case_2"],
+      "loads": [],
+      "file": "bending_objective.py"
+    }
+  },
+  "expression": "objective"
+}
+```
+
+Each Python variable requires exactly one of `file` or inline `source`. MorphOpt resolves relative paths from the `.morph` directory and reads the script as UTF-8. Set `function` to the name of a top-level function with the signature `fn(states)` or `fn(states, design)`. Return a scalar tensor with its gradient graph intact. MorphOpt reuses a separate Python process across iterations.
+
+Use `steps` to select the states passed to this function. Leave `loads` empty for a displacement or rotation. For a derivative with respect to the Y component of a force, set `"loads": [["force_1", 1]]` and read `states["load_case_1"].jacobian["force_1"][:, 1]`. MorphOpt computes each requested column once per step, even when several variables use it. Each function sees only its declared loads. Matrices keep the original zero-based task indices, with zeros in unselected columns. These zeros are placeholders, so select every column the function uses.
+
+MorphOpt copies the script to `scripts/morphopt_assets/` in the result directory. If you use inline `source`, MorphOpt writes it to a `.py` file there. The archived variable uses `file` in both cases. The archive excludes imported modules, so keep them available in the Python environment.
+
+`check` validates the syntax and function name without running the callback. **Only run or resume trusted tasks.** Python code executes with your user permissions.
+
+## Resume a run
+
+Set `run_dir` to the directory printed by `run`. By default, MorphOpt continues after the last committed row in `log/history_record.csv`. You can change the main device and worker assignments on restart. MorphOpt records the starting step and devices in `log/morphopt.log`.
+
+```sh
+run_dir=outputs/03_bending_actuator/03_bending_actuator_TYYYYMMDD_HHMMSS
+./build/morphopt resume "$run_dir" --device cpu --solver-devices cpu,cpu --iterations 1
+```
+
+> **Recomputing a saved step deletes later results by default.** With `--start-step N`, MorphOpt removes the old results for step N and all subsequent steps in the same directory before recomputing. A failed run cannot restore them. Add `--keep-original` to copy the preceding steps to a new sibling directory and leave the original intact.
+
+Valid starting steps range from 1 to the last committed step plus one. To repeat step 2 from the design saved after step 1 and keep the original run, use the following command.
+
+```sh
+./build/morphopt resume "$run_dir" --device cpu --start-step 2 --iterations 1 --keep-original
+```
+
+**You can move the entire result directory.** For a `.morph` task, `scripts/MAIN_SCRIPT_FOR_RESTART.morph` uses relative paths into `scripts/morphopt_assets/` for Python scripts, INP meshes (`mesh_file`), STL surfaces (`path_stl`) and STEP models. A CAD `StepImport` can use embedded `data` or a `file` path. The archive uses `file` for both. MorphOpt resolves filename collisions and leaves your original task and files unchanged. Both `resume` and `resume --keep-original` read the archived copies.
+
+When the input specifies an absolute `result_folder`, the archived task uses `outputs/<label>`. The original run still uses your chosen directory.
+
+For a compiled task, use `./build/bending_cpp resume "$run_dir" --device cpu --iterations 1` with the same task definition. Both types of run archive their executable at `scripts/morphopt/morphopt`. Keep the required native libraries available.
+
+## Build from source
+
+### Build the native CLI
+
+Use Git, CMake 3.24 or newer, a C compiler, a C++20 compiler with `std::format` and the reentrant Qhull development files. The following POSIX commands use PyTorch 2.9.1 from your active Python environment. On Windows, use Ninja in an x64 MSVC developer shell. On Apple Silicon, build for arm64.
+
+```sh
+git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
+cd MorphOpt
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+    -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+cmake --build build --config Release --target morphopt -j 4
+```
+
+On first configure, CMake uses `FetchContent` to shallow-clone [TorchFEA v2.0.3](https://github.com/sssnnn7119/torchfea/tree/v2.0.3) and [CPGEO v2.1.5](https://github.com/sssnnn7119/cpgeo/tree/v2.1.5) from GitHub. Local builds and CI use the same Git tags. To upgrade a dependency, edit its `GIT_TAG` in [cmake/Dependencies.cmake](cmake/Dependencies.cmake) and reconfigure. Once both checkouts are present, pass `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` to reconfigure offline.
+
+The CLI statically links both libraries and reuses TorchFEA’s bundled libzip and zlib. Native tasks run without Python, VTK or a display server.
+
+### Use local sources or a standalone LibTorch SDK
+
+For an offline build, set `TORCHFEA_SRC` and `CPGEO_SRC` to the absolute paths of your local checkouts and `LIBTORCH_ROOT` to the SDK directory. Replace the configure command above with the following command. Each source override is independent. You can also use `-DPython3_EXECUTABLE` in place of `-DLIBTORCH_ROOT` to use PyTorch.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+    -DFETCHCONTENT_SOURCE_DIR_TORCHFEA="$TORCHFEA_SRC" \
+    -DFETCHCONTENT_SOURCE_DIR_CPGEO="$CPGEO_SRC" \
+    -DLIBTORCH_ROOT="$LIBTORCH_ROOT"
+```
+
+To install the CLI, set `INSTALL_PREFIX` to your destination. CMake removes the build-tree RPATH during installation.
+
+```sh
+cmake --install build --config Release --component morphopt --prefix "$INSTALL_PREFIX"
+```
+
+When running an installed or archived binary directly, expose LibTorch and other shared libraries through `PATH` on Windows, `LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS. CUDA requires a compatible PyTorch or LibTorch build and driver. TorchFEA loads Gmsh and MKL on demand. The bending example needs Gmsh 4.15. To select specific libraries, set `TORCHFEA_GMSH_LIBRARY` and `PYPARDISO_MKL_RT` to their full file paths. TorchFEA can use Eigen SparseLU when MKL PARDISO is unavailable.
+
+### Install the Python package from source
+
+From the repository root, run the first command for an editable install or the second to build a wheel.
+
+```sh
+python -m pip install -e .
+python -m pip wheel --no-deps --wheel-dir dist .
+```
+
+Packaging enables `-DMORPHOPT_PYTHON_PACKAGE=ON` to build the private bindings for the UI, postprocessing and custom objectives. Native CMake builds default to `OFF`. Set `MORPHOPT_BUILD_DIRECTORY` to choose the build directory for packaging. At runtime, the launcher locates the required libraries and accepts `MORPHOPT_EXECUTABLE` as an override for the packaged executable.
+
+## Tests
+
+[Unit tests](tests/unit/) mirror [src/kernel/](src/kernel/). [Integration tests](tests/morphopt/) cover task validation, gradients, optimization and restart. The Python and UI tests require an editable install and pytest.
+
+```sh
+cmake --build build -j 4
+ctest --test-dir build -L unit --output-on-failure
+ctest --test-dir build -L morphopt -LE ral --output-on-failure
+python -m pytest tests/python tests/ui
+```
+
+For Python callbacks and archive checks, use the interpreter from your MorphOpt installation. The full-resolution tests use the five tasks in [example/](example/) by default. To test another set of files with the same names, pass `-DMORPHOPT_TASK_DIR=/path/to/optimization` when configuring CMake.
+
+```sh
+cmake -S . -B build -DMORPHOPT_TEST_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+cmake --build build -j 4
+ctest --test-dir build -L morphopt -j 4 --output-on-failure
+```
+
+The `ral` tests run one full-resolution CPU update for extension, twist, bending, a three-input workspace and a gripper. The gripper also resumes for a second step. Results remain in `build/tests/morphopt/outputs/`.
+
+## Documentation
+
+[Kernel and task definitions](docs/cpp-migration.md) · [Design sensitivities](docs/cpp-migration.md#端到端设计灵敏度) · [Result files](docs/cpp-migration.md#结果目录) · [Coding conventions](docs/coding-rules.md) (Chinese)
+
+Developed by Zenan Song
 
 ## Citation
 
-Research using MorphOpt can cite the following publications:
+If you use MorphOpt in your research, please cite the papers relevant to your work.
 
-- TRO 2023
+### TRO 2023
 
-```
+[Morphological Design for Pneumatic Soft Actuators and Robots With Desired Deformation Behavior](https://doi.org/10.1109/TRO.2023.3323825)<br>
+Feifei Chen, Zenan Song, Shitong Chen, Guoying Gu, and Xiangyang Zhu. *IEEE Transactions on Robotics*, **39**(6), 4408–4428 (2023).
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
 @ARTICLE{10296178,
-  author={Chen, Feifei and Song, Zenan and Chen, Shitong and Gu, Guoying and Zhu, Xiangyang},
-  journal={IEEE Transactions on Robotics}, 
-  title={Morphological Design for Pneumatic Soft Actuators and Robots With Desired Deformation Behavior}, 
-  year={2023},
-  volume={39},
-  number={6},
-  pages={4408-4428},
-  keywords={Shape;Surface morphology;Robots;Splines (mathematics);Pneumatic systems;Actuators;Soft robotics;Morphological design;shape optimization;pneumatic soft robots},
-  doi={10.1109/TRO.2023.3323825}}
+  author  = {Chen, Feifei and Song, Zenan and Chen, Shitong and Gu, Guoying and Zhu, Xiangyang},
+  title   = {Morphological Design for Pneumatic Soft Actuators and Robots With Desired Deformation Behavior},
+  journal = {IEEE Transactions on Robotics},
+  year    = {2023},
+  volume  = {39},
+  number  = {6},
+  pages   = {4408--4428},
+  doi     = {10.1109/TRO.2023.3323825}
+}
 ```
 
-- TRO 2026
+</details>
 
-```
+### TRO 2026
+
+[Continuum Jacobian-Based Computational Morphogenesis for Soft Robotic Workspace Optimization](https://doi.org/10.1109/TRO.2026.3716051)<br>
+Zenan Song, Feifei Chen, Guoying Gu, and Xiangyang Zhu. *IEEE Transactions on Robotics*, **42**, 3048–3068 (2026).
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
 @ARTICLE{11617347,
-  author={Song, Zenan and Chen, Feifei and Gu, Guoying and Zhu, Xiangyang},
-  journal={IEEE Transactions on Robotics}, 
-  title={Continuum Jacobian-Based Computational Morphogenesis for Soft Robotic Workspace Optimization}, 
-  year={2026},
-  volume={42},
-  number={},
-  pages={3048-3068},
-  keywords={Optimization;Design methodology;Surfaces;Modeling;End effectors;Shape;Soft robotics;Deformation;Vectors;Robots;Computational morphogenesis;Jacobian shape derivative;soft robotics;workspace optimization},
-  doi={10.1109/TRO.2026.3716051}}
-
+  author  = {Song, Zenan and Chen, Feifei and Gu, Guoying and Zhu, Xiangyang},
+  title   = {Continuum Jacobian-Based Computational Morphogenesis for Soft Robotic Workspace Optimization},
+  journal = {IEEE Transactions on Robotics},
+  year    = {2026},
+  volume  = {42},
+  pages   = {3048--3068},
+  doi     = {10.1109/TRO.2026.3716051}
+}
 ```
 
-- TMECH 2026
+</details>
 
-```
+### TMECH 2026
+
+[Contact-Aware Soft Robot Design via Differentiable Simulation and Morphological Optimization](https://doi.org/10.1109/TMECH.2026.3692920)<br>
+Zenan Song, Guozhen Zhou, and Feifei Chen. *IEEE/ASME Transactions on Mechatronics*, **31**(4), 4576–4584 (2026).
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
 @ARTICLE{11536090,
-  author={Song, Zenan and Zhou, Guozhen and Chen, Feifei},
-  journal={IEEE/ASME Transactions on Mechatronics}, 
-  title={Contact-Aware Soft Robot Design via Differentiable Simulation and Morphological Optimization}, 
-  year={2026},
-  volume={31},
-  number={4},
-  pages={4576-4584},
-  keywords={Contacts;Optimization;Modeling;Design methodology;Soft robotics;Surfaces;Actuators;Materials;Force;Simulation;Differentiable contact modeling;morphological design;soft robotics},
-  doi={10.1109/TMECH.2026.3692920}}
-
+  author  = {Song, Zenan and Zhou, Guozhen and Chen, Feifei},
+  title   = {Contact-Aware Soft Robot Design via Differentiable Simulation and Morphological Optimization},
+  journal = {IEEE/ASME Transactions on Mechatronics},
+  year    = {2026},
+  volume  = {31},
+  number  = {4},
+  pages   = {4576--4584},
+  doi     = {10.1109/TMECH.2026.3692920}
+}
 ```
 
-
+</details>

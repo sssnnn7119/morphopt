@@ -1,21 +1,19 @@
 from __future__ import annotations
 
 import base64
-import ast
-import importlib
-import os
+import json
 import shutil
-import subprocess
-import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-
-from morphopt.optcore.controller import Controller
 from morphopt.ui import launcher
 from morphopt.ui.application import ProblemLibrary
+from morphopt.ui.application.runs import (
+    OptimizationRunSession,
+    RunSource,
+    RunSourceKind,
+)
 from morphopt.ui.codegen.assets import PYTHON_ASSET_DIRECTORY
 from morphopt.ui.codegen.generator import generate_source
 from morphopt.ui.model.node_types.parts import (
@@ -27,10 +25,14 @@ from morphopt.ui.model.node_types.surfaces import MeshSurfaceNode
 from morphopt.ui.model.problem import CADOperationNode
 
 
-def test_python_export_copies_stl_inp_and_step_assets_without_changing_morph_data(tmp_path):
+def test_python_export_copies_stl_inp_and_step_assets_without_changing_morph_data(
+    tmp_path,
+):
     stl_source = tmp_path / "shape.stl"
     inp_source = tmp_path / "mesh.inp"
-    step_content = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
+    step_content = (
+        b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
+    )
     stl_content = b"solid shape\nendsolid shape\n"
     inp_content = b"*Part, name=mesh\n*End Part\n"
     stl_source.write_bytes(stl_content)
@@ -66,97 +68,14 @@ def test_python_export_copies_stl_inp_and_step_assets_without_changing_morph_dat
 
     source = output.read_text(encoding="utf-8")
     compile(source, str(output), "exec")
-    assert "StepImport.from_file(" in source
-    preview = generate_source(problem)
-    assert preview == source
-    assert "data=" not in preview
-    assert "initialize_from_stl_file(os.path.join(" in source
-    assert "mesh_file=os.path.join(" in source
-    assert str(stl_source) not in source
-    assert str(inp_source) not in source
+    assert "morphopt.run(task" in source
+    document = json.loads(output.with_suffix(".morph").read_text())
+    assert "StepImport" in str(document)
+    assert str(tmp_path) not in str(document)
     assert problem.to_dict() == original_morph
-
-
-def test_controller_copies_script_assets_into_restart_directory(tmp_path, monkeypatch):
-    source_dir = tmp_path / "source"
-    source_dir.mkdir()
-    script = source_dir / "job.py"
-    script.write_text("# generated job\n", encoding="utf-8")
-    definition = script.with_suffix(".morph")
-    ProblemLibrary.save(ProblemLibrary.create_blank("submitted"), definition)
-    source_assets = source_dir / "morphopt_assets"
-    source_assets.mkdir()
-    (source_assets / "mesh_abcd.inp").write_bytes(b"mesh")
-
-    controller = Controller.__new__(Controller)
-    controller.path_result_folder = str(tmp_path / "results")
-    controller.opt_label = "job"
-    controller.params = SimpleNamespace(pathlog_required=lambda: [])
-    controller.solver = SimpleNamespace(pathlog_required=lambda: [])
-    controller.updater = SimpleNamespace(pathlog_required=lambda: [])
-    controller.objfun = SimpleNamespace(pathlog_required=lambda: [])
-
-    monkeypatch.setattr(importlib, "import_module", lambda _name: (_ for _ in ()).throw(ImportError()))
-    controller.initialize_path(str(script))
-
-    copied_script_dir = Path(controller.path_result) / "scripts"
-    assert (copied_script_dir / "MAIN_SCRIPT_FOR_RESTART.morph").read_bytes() == definition.read_bytes()
-    assert {p.name for p in copied_script_dir.parent.glob("Open MorphOpt.*")} == {
-        "Open MorphOpt.cmd", "Open MorphOpt.desktop",
-    }
-    assert (copied_script_dir / "MAIN_SCRIPT_FOR_RESTART.py").read_text(encoding="utf-8") == "# generated job\n"
-    assert (copied_script_dir / "morphopt_assets" / "mesh_abcd.inp").read_bytes() == b"mesh"
-
-
-@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("gio"), reason="requires Linux GIO")
-@pytest.mark.parametrize("on_path", [False, True])
-def test_desktop_launcher_finds_ui_after_archive_is_moved(tmp_path, on_path):
-    from morphopt.utils.paths import write_result_launcher
-
-    archive = tmp_path / "archive"
-    archive.mkdir()
-    write_result_launcher(archive)
-    moved = archive.rename(tmp_path / "结果 & archive")
-    registry = tmp_path / ".conda" / "environments.txt"
-    registry.parent.mkdir()
-    prefix = tmp_path / "Conda env"
-    registry.write_text(f"{tmp_path / 'removed'}\n{prefix}\n")
-    for directory in (prefix / "bin", tmp_path / "preferred"):
-        directory.mkdir(parents=True)
-        ui = directory / "morphopt-ui"
-        ui.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@" > "$REPORT"\n')
-        ui.chmod(0o755)
-    report = tmp_path / "report"
-    env = os.environ | {"HOME": str(tmp_path), "REPORT": str(report), "PATH": os.defpath}
-    if on_path:
-        env["PATH"] = str(tmp_path / "preferred") + os.pathsep + env["PATH"]
-    desktop = moved / "Open MorphOpt.desktop"
-    # GLib 2.80's gio CLI constructs the entry from a keyfile and loses %k.
-    # Load it by filename, as desktop file managers do, to exercise the real launcher.
-    launch = (
-        "from gi.repository import Gio; import sys; "
-        "app = Gio.DesktopAppInfo.new_from_filename(sys.argv[1]); "
-        "assert app is not None; app.launch([], None)"
-    )
-    system_python = shutil.which("python3", path=os.defpath)
-    assert system_python is not None
-    subprocess.run([system_python, "-c", launch, str(desktop)], env=env, check=True, timeout=10)
-    deadline = time.monotonic() + 5
-    while not report.exists() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    expected_bin = tmp_path / "preferred" if on_path else prefix / "bin"
-    assert report.read_text().splitlines() == [str(expected_bin / "morphopt-ui"), "--result", str(desktop)]
-
-
-def test_windows_launcher_checks_path_and_registered_conda_environments(tmp_path):
-    from morphopt.utils import paths
-
-    paths.write_result_launcher(tmp_path)
-    assert (tmp_path / "Open MorphOpt.cmd").read_bytes().startswith(b"@echo off\r\n")
-    command = (tmp_path / "Open MorphOpt.cmd").read_text()
-    assert r"%USERPROFILE%\.conda\environments.txt" in command
-    assert r'start "" "%%~$PATH:I" --result "%~dp0."' in command
-    assert r'start "" "%%E\Scripts\morphopt-ui.exe" --result "%~dp0."' in command
+    assert json.loads(generate_source(problem)) == original_morph
+    restored = ProblemLibrary.load(output.with_suffix(".morph"))
+    assert restored.parts()[-1].operations[0].data == step.data
 
 
 def test_python_export_bundle_uses_folder_name_for_script_and_assets(tmp_path):
@@ -180,7 +99,9 @@ def test_python_export_bundle_uses_folder_name_for_script_and_assets(tmp_path):
     assert (folder / PYTHON_ASSET_DIRECTORY / source.name).read_bytes() == content
 
 
-def test_reexported_bundle_preserves_distinct_same_name_assets_and_can_be_moved(tmp_path):
+def test_reexported_bundle_preserves_distinct_same_name_assets_and_can_be_moved(
+    tmp_path,
+):
     first = tmp_path / "first" / "mesh.inp"
     second = tmp_path / "second" / "mesh.inp"
     first.parent.mkdir()
@@ -196,7 +117,7 @@ def test_reexported_bundle_preserves_distinct_same_name_assets_and_can_be_moved(
     first.write_bytes(b"updated first mesh")
     ProblemLibrary.export_python_bundle(problem, folder)
     source = script.read_text()
-    assert source == generate_source(problem)
+    assert "morphopt.run(task" in source
 
     relocated = tmp_path / "relocated"
     shutil.move(folder, relocated)
@@ -204,40 +125,70 @@ def test_reexported_bundle_preserves_distinct_same_name_assets_and_can_be_moved(
     second.unlink()
     restored = ProblemLibrary.load(relocated / script.with_suffix(".morph").name)
     assert [Path(part.mesh_file).read_bytes() for part in restored.parts()] == [
-        b"updated first mesh", b"second mesh",
+        b"updated first mesh",
+        b"second mesh",
     ]
-    contents = set()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.keyword) and node.arg == "mesh_file":
-            path = eval(compile(ast.Expression(node.value), "<mesh path>", "eval"), {
-                "os": os, "__file__": str(relocated / script.name),
-            })
-            contents.add(Path(path).read_bytes())
-    assert contents == {b"updated first mesh", b"second mesh"}
-
-
-def test_ui_launch_uses_independent_script_bundles_and_rejects_invalid_code(tmp_path, monkeypatch):
-    make_temp = launcher.tempfile.mkdtemp
-    monkeypatch.setattr(launcher.tempfile, "mkdtemp", lambda **kwargs: make_temp(dir=tmp_path, **kwargs))
-    launches = []
-    process = object()
-    monkeypatch.setattr(
-        launcher, "_start_headless_process",
-        lambda command, directory: launches.append(command) or process,
+    assert (
+        not str(tmp_path) in (relocated / script.with_suffix(".morph").name).read_text()
     )
-    source = tmp_path / "mesh.inp"
-    problem = ProblemLibrary.create_blank()
-    problem.add_part(INPPartNode(name="mesh", mesh_file=str(source)))
-    source.write_bytes(b"first mesh")
-    first, _ = launcher.run_job(problem, str(tmp_path / "results"))
-    assert ProblemLibrary.load(Path(first).with_suffix(".morph")).label == problem.label
-    source.write_bytes(b"second mesh")
-    second, _ = launcher.run_job(problem, str(tmp_path / "results"))
-    assert Path(first).parent != Path(second).parent
-    assert (Path(first).parent / PYTHON_ASSET_DIRECTORY / source.name).read_bytes() == b"first mesh"
-    assert (Path(second).parent / PYTHON_ASSET_DIRECTORY / source.name).read_bytes() == b"second mesh"
 
-    problem.helper_code = "def broken("
-    with pytest.raises(ValueError):
-        launcher.run_job(problem, str(tmp_path / "results"))
-    assert len(launches) == 2
+
+def test_objective_scripts_follow_the_bundle_and_archive(tmp_path, monkeypatch):
+    """Run unsaved edits, move the exported files, then resume a real native checkpoint."""
+    example = (
+        Path(__file__).resolve().parents[2]
+        / "example"
+        / "03_bending_actuator_python.morph"
+    )
+    model = ProblemLibrary.load(example)
+    source = model.objective.objective_function["variables"]["objective"]["file"]
+    script = Path(ProblemLibrary.export_python_bundle(model, tmp_path / "portable"))
+    folder = script.parent.rename(tmp_path / "moved bundle")
+    task = folder / script.with_suffix(".morph").name
+    definition = json.loads(task.read_text())
+    assert source not in str(definition)
+    assert (folder / "morphopt_assets" / "bending_objective.py").read_bytes() == Path(
+        source
+    ).read_bytes()
+    model = ProblemLibrary.load(task)
+    model.label = "unsaved_label"
+    model.result_folder = str(tmp_path / "test results")
+    model.parts()[0].fea_seed_size = 2
+    for surface in model.surfaces():
+        surface.seed_size = 2
+    model.updater.geometry[0]["max_step_iter"] = 3
+    monkeypatch.setattr(launcher, "UI_RUN_DIR", str(tmp_path / "working dir"))
+    session = OptimizationRunSession()
+
+    def complete():
+        output = []
+        session.stream_output(lambda _, line: output.append(line))
+        try:
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                progress = session.poll()
+                if progress.finished:
+                    assert progress.exit_code == 0, "".join(output)
+                    return progress
+                time.sleep(0.05)
+            pytest.fail("Timed out waiting for native CLI")
+        finally:
+            session.stop()
+
+    session.start_definition(model, iterations=1)
+    first = complete()
+    assert first.iteration == 1
+    root = Path(first.folder)
+    assert root.name.startswith(model.label + "_T")
+    assert (root / "scripts/morphopt_assets/bending_objective.py").is_file()
+    assert (root / "log/views/iteration_000001.vtm").is_file()
+    assert launcher.parse_run_options(first.folder) == ("cpu", ["cpu"])
+    shutil.move(folder, tmp_path / "new location")
+    session.select_source(RunSource(RunSourceKind.CONTINUE, first.folder))
+    session.start_selected(
+        1, device="cpu", solver_devices=["cpu"], iterations=1, keep_original=True
+    )
+    second = complete()
+    assert second.folder != first.folder
+    assert second.iteration == 2
+    assert not (root / "log/views/iteration_000002.vtm").exists()

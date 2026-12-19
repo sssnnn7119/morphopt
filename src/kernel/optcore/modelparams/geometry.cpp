@@ -1,0 +1,36 @@
+#include "optcore/modelparams/geometry.h"
+
+namespace morphopt
+{
+    void GeometryParams::add_part(std::shared_ptr<Part> p_part)
+    {
+        detail::require(p_part && p_part->m_surface_sets.contains(p_part->m_exterior_surface),
+                        "Unknown exterior_surface");
+        for (const auto &instance : p_part->instances())
+        {
+            detail::require(!m_instance_parts.contains(instance.m_name), "Duplicate instance: " + instance.m_name);
+        }
+        const auto &name = add_interface(std::move(p_part));
+        for (const auto &instance : interface(name).instances())
+        {
+            m_instance_parts.emplace(instance.m_name, name);
+        }
+    }
+
+    const Part &GeometryParams::part_for_instance(const std::string &p_instance) const
+    {
+        const auto it = this->m_instance_parts.find(p_instance);
+        detail::require(it != this->m_instance_parts.end(), "Unknown instance: " + p_instance);
+        return this->interface(it->second);
+    }
+
+    torchfea::AssemblyDefinition GeometryParams::generate()
+    {
+        torchfea::AssemblyDefinition assembly;
+        for (auto &part : this->interfaces())
+        {
+            part->add_to_assembly(assembly);
+        }
+        return assembly;
+    }
+}

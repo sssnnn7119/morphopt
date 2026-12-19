@@ -1,49 +1,31 @@
 # Continuous integration and PyPI releases
 
-[`.github/workflows/release.yml`](workflows/release.yml) builds one universal Python wheel and a source distribution. The wheel is built from the source distribution, then installed and tested on Python 3.12 on all three supported targets:
+[release.yml](workflows/release.yml) builds a source distribution, then builds a native wheel from that archive on each platform. All jobs use Python 3.12 and CPU PyTorch 2.9.1.
 
-| System | GitHub runner | Python architecture |
+| Target | Runner | Toolchain |
 |---|---|---|
-| Linux | `ubuntu-24.04` | x64 |
-| Windows | `windows-2022` | x64 |
-| macOS | `macos-15` | ARM64 |
+| Linux x64 | ubuntu-24.04 | GCC 14, auditwheel targeting manylinux_2_39 |
+| Windows x64 | windows-2022 | MSVC, Ninja |
+| macOS arm64 | macos-15 | Apple Clang, deployment target 15.0 |
 
-Each target installs the published native dependencies, runs `pip check`, verifies the installed UI resources and both UI entry points, and runs the complete test suite against the wheel. Linux uses Xvfb and Openbox; Windows uses Mesa; macOS uses its native display. CUDA-only tests skip on hosted runners without a GPU. ARM64 Linux and Windows are outside this matrix.
+Pull requests to `main` or `develop`, merge queues, pushes to `main`, version tags and manual runs trigger validation. Protect the release branch with the aggregate **CI** check.
 
-Pull requests targeting `main` or `develop`, pushes to `main` (including PR merges), merge queues, version tags, and manual runs execute these checks. Direct pushes to `develop` do not start a separate CI run; updates to an open PR still run its PR checks. Protect the release branch with the aggregate **CI** check. A failure or cancellation on any platform blocks publication.
+Each job checks package metadata, CLI and UI entry points, desktop resources and loading the bending task. It runs a CPU optimization and resumes from a checkpoint with the installed wheel. CTest covers the native unit tests, all five example definitions, Python objectives, sensitivities and archive recovery. The full UI suite and full-resolution optimizations remain available locally.
 
-## PyPI setup
+Local builds and CI share [cmake/Dependencies.cmake](../cmake/Dependencies.cmake). On first configure, CMake shallow-clones TorchFEA `v2.0.3` and CPGEO `v2.1.5` from GitHub. To upgrade either dependency, change its `GIT_TAG` and reconfigure. The CLI statically links both libraries and Qhull. The wheel includes private TorchFEA and CPGEO Python bindings and their runtimes for the desktop app, result readers and custom objectives. Only the Python app and result readers use VTK.
 
-Configure the `morphopt` project's [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/adding-a-publisher/) with:
+## Publishing
 
-- GitHub owner: `sssnnn7119`
-- Repository: `morphopt`
-- Workflow filename: `release.yml`
-- Environment: `pypi`
+Configure the [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/adding-a-publisher/) for `sssnnn7119/MorphOpt` with workflow `release.yml` and GitHub environment `pypi`. Only the publishing job receives an OIDC token.
 
-Create the matching GitHub Actions environment `pypi`. The publish job uses OIDC with `id-token: write`; no PyPI API token is required. Set environment protection rules in GitHub if release review is desired.
-
-## Release
-
-CI installs dependencies from PyPI, not from neighboring editable checkouts. Publish any required native dependency changes before tagging MorphOpt; an unpublished local fix cannot make the release checks pass.
-
-Update `project.version` in `pyproject.toml`, commit the release, and push a matching tag. For version `4.2.0`:
-
-```bash
-git tag v4.2.0
-git push origin v4.2.0
-```
-
-The tag must match the package version exactly. All three platform tests must pass before the same tested wheel and source distribution are uploaded to PyPI. Ordinary branch pushes and manual runs never publish. PyPI does not allow replacing an existing version; use a new version for a new release.
+To release MorphOpt, update `project.version` in `pyproject.toml` and push the matching `v<version>` tag to the MorphOpt repository. Once all three platforms pass, the workflow uploads the tested wheels and source archive to [PyPI](https://pypi.org/project/morphopt/). Branch pushes, pull requests and manual runs only validate.
 
 ## 中文说明
 
-流水线覆盖 Linux x64、Windows x64 和 macOS ARM64，均使用 Python 3.12。先构建源码包，再从源码包构建通用 wheel；三个平台安装同一个 wheel，检查依赖、中文和英文资源、UI 入口，并运行完整测试。Linux 使用 Xvfb 和 Openbox 浮动窗口管理器，Windows 使用 Mesa，macOS 使用原生显示。无 GPU 的运行器跳过 CUDA 专项测试，Linux ARM64 和 Windows ARM64 不在当前支持矩阵中。
+工作流从同一份源码包分别构建 Linux x64、Windows x64 和 macOS arm64 的 wheel。每个平台安装自己的 wheel，验证桌面窗口加载任务、命令行、CPU 优化和续算，并运行内核单元测试、五个算例的定义检查及小规模联调测试。完整 UI 测试和原始网格算例可在本地运行。
 
-直接推送 `develop` 不触发独立的 CI。面向 `main` 或 `develop` 的 PR 及其后续更新、合并到 `main`、合并队列、版本标签和手动执行均触发检查。
+本地和 CI 共用 [cmake/Dependencies.cmake](../cmake/Dependencies.cmake)。首次配置时，CMake 从 GitHub 浅克隆 TorchFEA `v2.0.3` 和 CPGEO `v2.1.5`。升级依赖时，修改对应的 `GIT_TAG` 并重新配置。命令行程序静态链接两个库和 Qhull。wheel 内置两套私有 Python 绑定及其运行库，供桌面界面、结果读取和自定义目标使用。
 
-首次发布前，在 PyPI 的 `morphopt` 项目中配置可信发布者：所有者 `sssnnn7119`、仓库 `morphopt`、工作流 `release.yml`、环境 `pypi`；同时在 GitHub 建立同名环境。认证采用 OIDC，无需保存 PyPI 密钥。
+面向 `main` 或 `develop` 的拉取请求、合并队列、推送至 `main`、版本标签和手动运行均触发检查。只有推送到 MorphOpt 仓库且与 `pyproject.toml` 中 `project.version` 完全匹配的 `v<版本号>` 标签才会触发发布。三个平台均通过后，同一批 wheel 和源码包才会发布。
 
-CI 从 PyPI 安装依赖，不使用本机相邻目录的可编辑源码。若依赖库存在尚未发布的修改，应先发布依赖，再发布 MorphOpt。
-
-将 `pyproject.toml` 中的版本更新后，提交并推送对应的 `v版本号` 标签即可发布。标签和包版本必须完全一致，且三个平台全部通过。分支推送、拉取请求和手动执行只验证，不发布。PyPI 的已有版本不能覆盖。
+PyPI 可信发布者使用仓库 `sssnnn7119/MorphOpt`、工作流 `release.yml` 和环境 `pypi`。GitHub 中需配置同名环境。

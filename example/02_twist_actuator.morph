@@ -1,0 +1,336 @@
+{
+  "label": "02_twist_actuator",
+  "result_folder": "outputs/02_twist_actuator",
+  "root": {
+    "kind": "problem",
+    "name": "02_twist_actuator",
+    "params": {},
+    "children": [
+      {
+        "kind": "geometry",
+        "name": "Geometry",
+        "params": {},
+        "children": [
+          {
+            "kind": "part",
+            "name": "actuator",
+            "params": {
+              "type": "BoundaryPart",
+              "fea_seed_size": 1.0,
+              "mesh_order": 1,
+              "exterior_surface": "surface_0_All"
+            },
+            "children": [
+              {
+                "kind": "instance",
+                "name": "actuator-1",
+                "params": {
+                  "translation": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                },
+                "children": []
+              },
+              {
+                "kind": "surface",
+                "name": "",
+                "params": {
+                  "type": "cpgeo_cylinder",
+                  "is_updatable": true,
+                  "r0": 8.0,
+                  "length": 80.0,
+                  "seed_size": 1.0,
+                  "fix_end_caps": true,
+                  "init_location": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "perturbation_L": 10.0
+                },
+                "children": []
+              },
+              {
+                "kind": "surface",
+                "name": "",
+                "params": {
+                  "type": "cpgeo_cylinder",
+                  "is_updatable": true,
+                  "r0": 4.0,
+                  "length": 74.0,
+                  "seed_size": 1.0,
+                  "fix_end_caps": false,
+                  "init_location": [
+                    0.0,
+                    0.0,
+                    3.0
+                  ],
+                  "perturbation_L": 10.0
+                },
+                "children": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "loads",
+        "name": "",
+        "params": {},
+        "children": [
+          {
+            "kind": "fea_component",
+            "name": "pressure_1",
+            "params": {
+              "type": "Pressure",
+              "instance_name": "actuator-1",
+              "surface_name": "surface_1_All"
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "RP_1",
+            "params": {
+              "type": "ReferencePoint",
+              "rp_location": [
+                0.0,
+                0.0,
+                80.0
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "couple_1",
+            "params": {
+              "type": "Couple",
+              "rp_name": "RP_1",
+              "instance_name": "actuator-1",
+              "set_nodes_name": "surface_0_Head"
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "bc_1",
+            "params": {
+              "type": "BoundaryCondition",
+              "instance_name": "actuator-1",
+              "set_nodes_name": "surface_0_Bottom",
+              "index_dof": [
+                0,
+                1,
+                2
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "self_contact_surface_0",
+            "params": {
+              "type": "ContactSelf",
+              "instance_name": "actuator-1",
+              "surface_name": "surface_0_All"
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "self_contact_surface_1",
+            "params": {
+              "type": "ContactSelf",
+              "instance_name": "actuator-1",
+              "surface_name": "surface_1_All"
+            },
+            "children": []
+          }
+        ]
+      },
+      {
+        "kind": "steps",
+        "name": "Load steps",
+        "params": {
+          "step_values": {
+            "load_case_1": {
+              "pressure_1": [
+                0.06
+              ]
+            },
+            "load_case_2": {
+              "pressure_1": [
+                -0.06
+              ]
+            }
+          }
+        },
+        "children": []
+      },
+      {
+        "kind": "materials",
+        "name": "",
+        "params": {},
+        "children": [
+          {
+            "kind": "material",
+            "name": "material_1",
+            "params": {
+              "type": "HomogeneousMaterial",
+              "part_name": "actuator",
+              "material_model": "NeoHookeanLnJ",
+              "mu": 0.482,
+              "kappa": 4.8,
+              "density": 1.08e-09,
+              "elementname": ""
+            },
+            "children": []
+          }
+        ]
+      },
+      {
+        "kind": "objective",
+        "name": "Objective Function",
+        "params": {
+          "objective_terms": [
+            {
+              "type": "displacement",
+              "weight": 1.0,
+              "reference_point_name": "RP_1",
+              "step_name": "load_case_1",
+              "component": "rz",
+              "direction": "maximize",
+              "target": 0.55
+            },
+            {
+              "type": "displacement",
+              "weight": 1.0,
+              "reference_point_name": "RP_1",
+              "step_name": "load_case_2",
+              "component": "rz",
+              "direction": "minimize",
+              "target": 0.0
+            }
+          ],
+          "metrics_terms": [],
+          "jacobian_needed": []
+        },
+        "children": []
+      },
+      {
+        "kind": "solver",
+        "name": "Solver",
+        "params": {
+          "task_step_list": [
+            [
+              "load_case_1"
+            ],
+            [
+              "load_case_2"
+            ]
+          ]
+        },
+        "children": []
+      },
+      {
+        "kind": "updater",
+        "name": "Updater",
+        "params": {
+          "geometry": [
+            {
+              "max_step_iter": 50,
+              "max_step_length": 0.5,
+              "update_strategy": {
+                "type": "AdaptiveShapeUpdate",
+                "params": {
+                  "max_solves": 3,
+                  "initial_tolerance": 0.05,
+                  "final_tolerance": 0.0,
+                  "tightening_increment": 0.0002,
+                  "violation_tolerance": 0.1,
+                  "weight_change_limit": 10.0
+                }
+              },
+              "objective_functions": [
+                {
+                  "type": "ShapeDerivative",
+                  "params": {}
+                }
+              ],
+              "constraints": [
+                {
+                  "type": "Fairness",
+                  "params": {
+                    "max_curvature": 1.0
+                  }
+                },
+                {
+                  "type": "Distance",
+                  "params": {
+                    "min_distance": [
+                      [
+                        2.5,
+                        2.5
+                      ],
+                      [
+                        2.5,
+                        2.5
+                      ]
+                    ]
+                  }
+                },
+                {
+                  "type": "Cylinder",
+                  "params": {
+                    "radius": 10.0,
+                    "height": 80.0,
+                    "bottom": 0.0
+                  }
+                }
+              ],
+              "symmetry_constraints": [
+                {
+                  "type": "CPGEORotation",
+                  "params": {
+                    "axis": "z",
+                    "order": 3,
+                    "center": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ]
+                  },
+                  "surface_index": 0
+                },
+                {
+                  "type": "CPGEORotation",
+                  "params": {
+                    "axis": "z",
+                    "order": 3,
+                    "center": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ]
+                  },
+                  "surface_index": 1
+                }
+              ],
+              "part_name": "actuator"
+            }
+          ],
+          "materials": []
+        },
+        "children": []
+      }
+    ]
+  }
+}

@@ -1,0 +1,466 @@
+{
+  "label": "05_gripper_python",
+  "result_folder": "outputs/05_gripper_python",
+  "root": {
+    "kind": "problem",
+    "name": "05_gripper",
+    "params": {},
+    "children": [
+      {
+        "kind": "geometry",
+        "name": "Geometry",
+        "params": {},
+        "children": [
+          {
+            "kind": "part",
+            "name": "gripper",
+            "params": {
+              "type": "CADPart",
+              "mesh_size": 0.6,
+              "mesh_order": 2,
+              "exterior_surface": "extern"
+            },
+            "children": [
+              {
+                "kind": "instance",
+                "name": "upper",
+                "params": {
+                  "translation": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                },
+                "children": []
+              },
+              {
+                "kind": "cad_operation",
+                "name": "domain",
+                "params": {
+                  "operation_type": "Box",
+                  "operation_id": "domain",
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0,
+                  "dx": 40.0,
+                  "dy": 20.0,
+                  "dz": 1.0
+                },
+                "children": []
+              },
+              {
+                "kind": "cad_operation",
+                "name": "opening",
+                "params": {
+                  "operation_type": "Box",
+                  "operation_id": "opening",
+                  "x": 28.0,
+                  "y": 0.0,
+                  "z": 0.0,
+                  "dx": 12.0,
+                  "dy": 7.0,
+                  "dz": 1.0
+                },
+                "children": []
+              },
+              {
+                "kind": "cad_operation",
+                "name": "cut_opening",
+                "params": {
+                  "operation_type": "Cut",
+                  "operation_id": "cut_opening",
+                  "object_id": "domain",
+                  "tool_id": "opening"
+                },
+                "children": []
+              },
+              {
+                "kind": "cad_operation",
+                "name": "clamp",
+                "params": {
+                  "operation_type": "Box",
+                  "operation_id": "clamp",
+                  "x": -1.0,
+                  "y": 16.0,
+                  "z": 0.0,
+                  "dx": 1.0,
+                  "dy": 4.0,
+                  "dz": 1.0
+                },
+                "children": []
+              },
+              {
+                "kind": "cad_operation",
+                "name": "join_clamp",
+                "params": {
+                  "operation_type": "Fuse",
+                  "operation_id": "join_clamp",
+                  "object_id": "cut_opening",
+                  "tool_id": "clamp"
+                },
+                "children": []
+              },
+              {
+                "kind": "cad_operation",
+                "name": "input",
+                "params": {
+                  "operation_type": "Box",
+                  "operation_id": "input",
+                  "x": -1.0,
+                  "y": 0.0,
+                  "z": 0.0,
+                  "dx": 1.0,
+                  "dy": 2.0,
+                  "dz": 1.0
+                },
+                "children": []
+              },
+              {
+                "kind": "cad_operation",
+                "name": "join_input",
+                "params": {
+                  "operation_type": "Fuse",
+                  "operation_id": "join_input",
+                  "object_id": "join_clamp",
+                  "tool_id": "input"
+                },
+                "children": []
+              },
+              {
+                "kind": "cad_operation",
+                "name": "jaw",
+                "params": {
+                  "operation_type": "Box",
+                  "operation_id": "jaw",
+                  "x": 37.0,
+                  "y": 6.0,
+                  "z": 0.0,
+                  "dx": 3.0,
+                  "dy": 1.0,
+                  "dz": 1.0
+                },
+                "children": []
+              },
+              {
+                "kind": "cad_operation",
+                "name": "join_jaw",
+                "params": {
+                  "operation_type": "Fuse",
+                  "operation_id": "join_jaw",
+                  "object_id": "join_input",
+                  "tool_id": "jaw"
+                },
+                "children": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "loads",
+        "name": "Loads",
+        "params": {},
+        "children": [
+          {
+            "kind": "fea_component",
+            "name": "clamp",
+            "params": {
+              "type": "BoundaryCondition",
+              "instance_name": "upper",
+              "set_nodes_name": "face_6_nodes",
+              "index_dof": [
+                0,
+                1
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "plane_strain",
+            "params": {
+              "type": "BoundaryCondition",
+              "instance_name": "upper",
+              "set_nodes_name": "all",
+              "index_dof": [
+                2
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "symmetry",
+            "params": {
+              "type": "BoundaryCondition",
+              "instance_name": "upper",
+              "set_nodes_name": "face_8_nodes",
+              "index_dof": [
+                1
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "RP_input",
+            "params": {
+              "type": "ReferencePoint",
+              "rp_location": [
+                -1.0,
+                1.0,
+                0.5
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "input_coupling",
+            "params": {
+              "type": "Couple",
+              "rp_name": "RP_input",
+              "instance_name": "upper",
+              "set_nodes_name": "face_7_nodes"
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "input_guide",
+            "params": {
+              "type": "BoundaryConditionRP",
+              "rp_name": "RP_input",
+              "index_dof": [
+                1,
+                2,
+                3,
+                4,
+                5
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "pull_x",
+            "params": {
+              "type": "PenaltyDoF",
+              "obj_name": "RP_input",
+              "s": 0,
+              "obj_type": "rp"
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "RP_tip",
+            "params": {
+              "type": "ReferencePoint",
+              "rp_location": [
+                38.5,
+                6.0,
+                0.5
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "tip_coupling",
+            "params": {
+              "type": "Couple",
+              "rp_name": "RP_tip",
+              "instance_name": "upper",
+              "set_nodes_name": "face_13_nodes"
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "tip_guide",
+            "params": {
+              "type": "BoundaryConditionRP",
+              "rp_name": "RP_tip",
+              "index_dof": [
+                2,
+                3,
+                4
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "contact_self_1",
+            "params": {
+              "type": "ContactSelf",
+              "instance_name": "upper",
+              "surface_name": "extern"
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "spring_1",
+            "params": {
+              "type": "SpringToGround",
+              "rp_name": "RP_tip"
+            },
+            "children": []
+          }
+        ]
+      },
+      {
+        "kind": "steps",
+        "name": "Load steps",
+        "params": {
+          "step_values": {
+            "close": {
+              "pull_x": [
+                1000.0,
+                -1.0
+              ],
+              "spring_1": [
+                0.01,
+                0.0,
+                38.5,
+                6.0,
+                0.5
+              ]
+            }
+          }
+        },
+        "children": []
+      },
+      {
+        "kind": "materials",
+        "name": "Materials",
+        "params": {},
+        "children": [
+          {
+            "kind": "material",
+            "name": "body",
+            "params": {
+              "type": "SIMP_BSPFieldMaterials",
+              "part_name": "gripper",
+              "material_model": "NeoHookeanLnJ",
+              "mumax": 0.48,
+              "kappamax": 4.8,
+              "simp_ratio_min": 1e-05,
+              "bounding_box": [
+                -1.0,
+                40.0,
+                0.0,
+                20.0,
+                0.0,
+                1.0
+              ],
+              "simp_field_resolution": 0.6,
+              "degree": 1,
+              "density": 1.08e-09,
+              "initial_ratio": -0.8472978603872036,
+              "voidpenalfactor": 0.0,
+              "materialpenalty": 8,
+              "elementname": "C3D4"
+            },
+            "children": []
+          }
+        ]
+      },
+      {
+        "kind": "objective",
+        "name": "Objective Function",
+        "params": {
+          "objective_function": {
+            "variables": {
+              "objective": {
+                "type": "python",
+                "function": "objective",
+                "steps": [
+                  "close"
+                ],
+                "loads": [],
+                "file": "gripper_objective.py"
+              }
+            },
+            "expression": "objective"
+          }
+        },
+        "children": []
+      },
+      {
+        "kind": "solver",
+        "name": "Solver",
+        "params": {
+          "task_step_list": [
+            [
+              "close"
+            ]
+          ]
+        },
+        "children": []
+      },
+      {
+        "kind": "updater",
+        "name": "Updater",
+        "params": {
+          "geometry": [],
+          "materials": [
+            {
+              "max_step_iter": 50,
+              "max_step_length": 0.35,
+              "update_strategy": {
+                "type": "FixedUpdate",
+                "params": {
+                  "value": 1.0
+                }
+              },
+              "if_update": true,
+              "objective_functions": [
+                {
+                  "type": "Sensitivity",
+                  "params": {}
+                }
+              ],
+              "constraints": [
+                {
+                  "type": "MinValue",
+                  "params": {
+                    "xmin": -15.0,
+                    "threshold": 0.0,
+                    "p": 2
+                  }
+                },
+                {
+                  "type": "MaxValue",
+                  "params": {
+                    "xmax": 15.0,
+                    "threshold": 0.0,
+                    "p": 2
+                  }
+                },
+                {
+                  "type": "VolFrac",
+                  "params": {
+                    "volfrac_min": 0.4,
+                    "volfrac_max": 0.4,
+                    "penalty": 100.0,
+                    "elementname": "C3D4"
+                  }
+                }
+              ],
+              "material_name": "body"
+            }
+          ]
+        },
+        "children": []
+      }
+    ]
+  }
+}

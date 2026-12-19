@@ -1,0 +1,274 @@
+"""Run the MorphOpt executable using the active Python environment."""
+
+import os
+import subprocess
+import sys
+from collections.abc import Sequence
+from importlib import metadata
+from importlib.util import find_spec
+from pathlib import Path
+from typing import NoReturn
+
+_GMSH = {
+    "linux": ("libgmsh.so.4.15",),
+    "win32": ("gmsh-4.15.dll",),
+    "darwin": ("libgmsh.4.15.dylib",),
+}
+_MKL = {
+    "linux": ("libmkl_rt.so", "libmkl_rt.so.3", "libmkl_rt.so.2", "libmkl_rt.so.1"),
+    "win32": ("mkl_rt.dll", "mkl_rt.3.dll", "mkl_rt.2.dll", "mkl_rt.1.dll"),
+}
+
+
+def _executable() -> Path:
+    """Locate the native CLI without searching PATH for the Python entry point.
+
+    Returns:
+        The explicit executable or the binary installed with this package.
+    """
+    if override := os.environ.get("MORPHOPT_EXECUTABLE"):
+        return Path(override).expanduser().absolute()
+    package = Path(__file__).resolve().parent
+    name = "morphopt.exe" if sys.platform == "win32" else "morphopt"
+    binary = package / "bin" / name
+    if binary.is_file():
+        return binary
+    raise FileNotFoundError(
+        "Install morphopt or set MORPHOPT_EXECUTABLE to the native CLI"
+    )
+
+
+def _runtime_library(
+    package: str, names: tuple[str, ...], directories: Sequence[Path]
+) -> Path | None:
+    """Locate a shared library installed by pip or the active environment.
+
+    Args:
+        package: Python distribution recording the runtime.
+        names: Supported library names in preference order.
+        directories: Fallback locations for environments without wheel metadata.
+
+    Returns:
+        Absolute path to the selected runtime, or None to use TorchFEA's search.
+    """
+    try:
+        files = metadata.files(package) or ()
+    except metadata.PackageNotFoundError:
+        files = ()
+    installed = {entry.name: entry for entry in files if entry.name in names}
+    for name in names:
+        if name in installed:
+            path = Path(installed[name].locate())
+            if path.is_file():
+                return path.resolve()
+    for folder in directories:
+        for name in names:
+            path = folder / name
+            if path.is_file():
+                return path.resolve()
+    return None
+
+
+def _environment(binary: Path | None = None) -> dict[str, str]:
+    """Locate native dependencies without importing PyTorch or changing the parent.
+
+    Args:
+        binary: Selected executable and its directory for native dependencies.
+
+    Returns:
+        Child environment with package libraries and user overrides.
+    """
+    env = os.environ.copy()
+    env.setdefault("MORPHOPT_PYTHON", sys.executable)
+    libraries = [(binary or _executable()).parent]
+    prefix = Path(sys.prefix)
+    directories = [prefix / folder for folder in ("Library/bin", "lib", "bin", "")]
+    if override := env.get("LIBTORCH_ROOT"):
+        root = Path(override).expanduser().resolve()
+    else:
+        spec = find_spec("torch")
+        root = Path(spec.origin).resolve().parent if spec and spec.origin else None
+    if root is not None:
+        libraries.append(root / "lib")
+        directories.insert(0, root / "lib")
+        bundled = root.parent / "torch.libs"
+        if bundled.is_dir():
+            libraries.append(bundled)
+
+    # TorchFEA loads Gmsh and MKL lazily. Their wheels can install outside site-packages.
+    for key, package, names in (
+        ("TORCHFEA_GMSH_LIBRARY", "gmsh", _GMSH.get(sys.platform)),
+        ("PYPARDISO_MKL_RT", "mkl", _MKL.get(sys.platform)),
+    ):
+        if not names or (
+            package == "gmsh" and not env.get(key) and env.get("GMSH_ROOT")
+        ):
+            continue
+        if key not in env and (path := _runtime_library(package, names, directories)):
+            env[key] = str(path)
+        if sys.platform == "win32" and env.get(key):
+            runtime = Path(env[key]).expanduser()
+            if runtime.is_absolute():
+                libraries.append(runtime.parent)
+
+    if sys.platform == "win32":
+        libraries.extend(
+            folder
+            for folder in (prefix / "Library/bin", prefix / "bin")
+            if folder.is_dir()
+        )
+    # Windows DLL directory handles are local to the Python process. Pass the
+    # search path to the child so the loader can resolve imports before main().
+    search = {"win32": "PATH", "darwin": "DYLD_LIBRARY_PATH"}.get(
+        sys.platform, "LD_LIBRARY_PATH"
+    )
+    paths = [str(path) for path in dict.fromkeys(libraries)]
+    if previous := env.get(search):
+        paths.append(previous)
+    env[search] = os.pathsep.join(paths)
+    return env
+
+
+def main() -> NoReturn:
+    """Forward the original command line and signals to the C++ executable.
+
+    Returns:
+        Never returns. The launcher forwards the native exit status.
+    """
+    binary = _executable()
+    env = _environment(binary)
+    if sys.platform == "win32":
+        # Let subprocess quote Windows arguments and wait for the actual solver.
+        result = subprocess.run([binary, *sys.argv[1:]], env=env, check=False)
+        raise SystemExit(result.returncode)
+    os.execve(binary, ["morphopt", *sys.argv[1:]], env)
+
+
+def check(task: str | Path) -> None:
+    """Check a task without running an optimization.
+
+    Args:
+        task: Path to a .morph file.
+
+    Returns:
+        None. The CLI prints the validated configuration.
+
+    Raises:
+        subprocess.CalledProcessError: Task validation failed.
+    """
+    binary = _executable()
+    subprocess.run([binary, "check", task], env=_environment(binary), check=True)
+
+
+def _optimize(
+    args: list[str],
+    device: str,
+    iterations: int | None,
+    solver_devices: Sequence[str] | None,
+) -> Path:
+    """Stream native output and read the result directory selected by the kernel.
+
+    Args:
+        args: Subcommand, input path and command-specific flags.
+        device: Main optimization device.
+        iterations: Number of new steps or None to run continuously.
+        solver_devices: Workers in load-case assignment order.
+
+    Returns:
+        The directory reported by the native CLI.
+    """
+    args.extend(["--device", device])
+    if iterations is not None:
+        args.extend(["--iterations", str(iterations)])
+    if solver_devices:
+        devices = (
+            solver_devices
+            if isinstance(solver_devices, str)
+            else ",".join(solver_devices)
+        )
+        args.extend(["--solver-devices", devices])
+
+    binary = _executable()
+    command = [binary, *args]
+    result = None
+    with subprocess.Popen(
+        command, env=_environment(binary), stdout=subprocess.PIPE, encoding="utf-8"
+    ) as process:
+        try:
+            assert process.stdout is not None
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                if result is None and line.startswith("Result: "):
+                    result = Path(line.removeprefix("Result: ").rstrip("\n"))
+            status = process.wait()
+        except BaseException:
+            process.kill()
+            raise
+    if status:
+        raise subprocess.CalledProcessError(status, command)
+    if result is None:
+        raise RuntimeError("The CLI did not report a result directory")
+    return result
+
+
+def run(
+    task: str | Path,
+    *,
+    device: str,
+    iterations: int | None = None,
+    solver_devices: Sequence[str] | None = None,
+    output: str | Path | None = None,
+) -> Path:
+    """Start a new optimization and wait for it to finish.
+
+    Args:
+        task: Path to a .morph file.
+        device: Main device such as "cpu" or "cuda:0".
+        iterations: Positive number of steps. Omit to run until interrupted.
+        solver_devices: One device per worker. Defaults to the main device.
+        output: Parent directory overriding the task's result_folder.
+
+    Returns:
+        The new result directory.
+
+    Raises:
+        subprocess.CalledProcessError: The native optimization failed.
+    """
+    args = ["run", os.fspath(task)]
+    if output is not None:
+        args.extend(["--output", os.fspath(output)])
+    return _optimize(args, device, iterations, solver_devices)
+
+
+def resume(
+    run_dir: str | Path,
+    *,
+    device: str,
+    iterations: int | None = None,
+    solver_devices: Sequence[str] | None = None,
+    start_step: int | None = None,
+    keep_original: bool = False,
+) -> Path:
+    """Continue a saved .morph task and wait for it to finish.
+
+    Args:
+        run_dir: Existing result directory.
+        device: Main device for the resumed run.
+        iterations: Positive number of new steps. Omit to run until interrupted.
+        solver_devices: One device per worker. Defaults to the main device.
+        start_step: First step to recompute, counting from one. Defaults to the
+            next step. Recomputing replaces that step and all later results.
+        keep_original: Continue in a new directory and preserve the original run.
+
+    Returns:
+        The resumed or newly created result directory.
+
+    Raises:
+        subprocess.CalledProcessError: The native optimization failed.
+    """
+    args = ["resume", os.fspath(run_dir)]
+    if start_step is not None:
+        args.extend(["--start-step", str(start_step)])
+    if keep_original:
+        args.append("--keep-original")
+    return _optimize(args, device, iterations, solver_devices)

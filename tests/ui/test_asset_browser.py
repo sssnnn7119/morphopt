@@ -4,21 +4,23 @@ import base64
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout
-
 from morphopt.ui.application import ProblemLibrary
 from morphopt.ui.codegen.assets import DefinitionAsset, collect_python_assets
-from morphopt.ui.model.node_types.parts import BoundaryPartNode, CADPartNode, INPPartNode
+from morphopt.ui.model.node_types.parts import (
+    BoundaryPartNode,
+    CADPartNode,
+    INPPartNode,
+)
 from morphopt.ui.model.node_types.surfaces import MeshSurfaceNode
 from morphopt.ui.model.problem import CADOperationNode
 from morphopt.ui.refresh import RefreshContext
 from morphopt.ui.visualization.assets import geometry_asset_scene
 from morphopt.ui.widgets import asset_browser
 from morphopt.ui.widgets.asset_browser import AssetBrowser, AssetPreview
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout
 
-
-EXAMPLES = Path(__file__).resolve().parents[2] / "scripts/docs/assets"
+EXAMPLES = Path(__file__).parent / "assets"
 
 
 @pytest.fixture
@@ -26,18 +28,26 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def geometry_problem(format, step_factory, tmp_path):
+def geometry_problem(format, tmp_path):
     problem = ProblemLibrary.create_blank()
     if format == "step":
-        path = step_factory("hole")
+        from morphopt._bindings import cad
+
+        path = tmp_path / "reference.step"
+        history = cad.CADHistory()
+        history.add_box()
+        history.export_step(path)
         operation = CADOperationNode.create("StepImport", operation_id="import_body")
         operation.filename = path.name
         operation.data = base64.b64encode(path.read_bytes()).decode("ascii")
         problem.add_part(CADPartNode(name="body", children=[operation]))
     elif format == "inp":
-        problem.add_part(INPPartNode(name="body", mesh_file=str(EXAMPLES / "reference-box.inp")))
+        problem.add_part(
+            INPPartNode(name="body", mesh_file=str(EXAMPLES / "reference-box.inp"))
+        )
     else:
         import pyvista as pv
+
         path = tmp_path / "reference-boundary.stl"
         pv.Cube().triangulate().save(path)
         surface = MeshSurfaceNode(name="shell", path_stl=str(path))
@@ -46,9 +56,10 @@ def geometry_problem(format, step_factory, tmp_path):
 
 
 @pytest.mark.parametrize("format", ["step", "stl", "inp"])
-def test_geometry_assets_build_real_scenes_without_changing_definition(format, step_factory, tmp_path):
-    problem = geometry_problem(format, step_factory, tmp_path)
-    problem.helper_code = "raise RuntimeError('Asset preview must not execute model helpers')"
+def test_geometry_assets_build_real_scenes_without_changing_definition(
+    format, tmp_path
+):
+    problem = geometry_problem(format, tmp_path)
     before = problem.to_dict()
     paths, assets = collect_python_assets(problem)
     asset = next(iter(assets.values()))
@@ -109,10 +120,17 @@ def test_asset_list_is_lazy_updates_references_and_preserves_selection(app, tmp_
 def test_asset_category_can_register_its_own_display(app, monkeypatch):
     problem = ProblemLibrary.create_blank()
     asset = DefinitionAsset(
-        "config.txt", b"parameter=1", "txt", "configuration",
-        None, problem.root, ["settings"],
+        "config.txt",
+        b"parameter=1",
+        "txt",
+        "configuration",
+        None,
+        problem.root,
+        ["settings"],
     )
-    monkeypatch.setattr(asset_browser, "collect_python_assets", lambda _: ({}, {asset.name: asset}))
+    monkeypatch.setattr(
+        asset_browser, "collect_python_assets", lambda _: ({}, {asset.name: asset})
+    )
     browser = AssetBrowser()
     browser.register_preview("configuration", "ui.assets.name", TextAssetPreview)
     browser.refresh_ui(RefreshContext(problem))

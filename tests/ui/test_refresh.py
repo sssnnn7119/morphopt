@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import pyvista as pv
 import pytest
-from PySide6.QtTest import QSignalSpy
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QApplication, QWidget
-
+import pyvista as pv
 from morphopt.ui.application import ProblemLibrary
 from morphopt.ui.refresh import RefreshContext, RefreshCoordinator
 from morphopt.ui.visualization.scene import ArrowLoad, CouplingLoad, MarkerLoad
+from PySide6.QtCore import Signal
+from PySide6.QtTest import QSignalSpy
+from PySide6.QtWidgets import QApplication, QWidget
 
 
 @pytest.fixture
@@ -26,7 +25,8 @@ def test_refresh_coalesces_changes_without_losing_an_unknown_source(app):
     def prepare(changes):
         prepared.append(changes)
         return RefreshContext(
-            problem, changed_nodes=tuple(n for n in changes if n is not None),
+            problem,
+            changed_nodes=tuple(n for n in changes if n is not None),
             full=None in changes,
         )
 
@@ -38,7 +38,9 @@ def test_refresh_coalesces_changes_without_losing_an_unknown_source(app):
             received.append((self.name, context))
 
     coordinator = RefreshCoordinator(prepare)
-    coordinator.set_components([Component("tree"), Component("editor"), Component("preview")])
+    coordinator.set_components(
+        [Component("tree"), Component("editor"), Component("preview")]
+    )
     coordinator.request(problem.steps)
     coordinator.request()
     coordinator.request(problem.loads)
@@ -82,11 +84,15 @@ def test_source_generation_does_not_rebind_a_synchronized_model(monkeypatch):
     problem = ProblemLibrary.create("shapeopt")
 
     def forbid_rebinding():
-        raise AssertionError("A refresh component must only read the synchronized model")
+        raise AssertionError(
+            "A refresh component must only read the synchronized model"
+        )
 
     monkeypatch.setattr(problem, "resolve_references", forbid_rebinding)
     source = generate_source(problem)
-    compile(source, "<read-only source refresh>", "exec")
+    import json
+
+    assert json.loads(source)["root"]["kind"] == "problem"
 
 
 @pytest.fixture
@@ -111,13 +117,17 @@ def workbench_with_vtk(app, monkeypatch):
     problem = ProblemLibrary.create("shapeopt")
     window = workbench.Workbench(problem)
     failures = []
-    window.refresh_coordinator.failed.connect(lambda component, error: failures.append(error))
+    window.refresh_coordinator.failed.connect(
+        lambda component, error: failures.append(error)
+    )
     yield window, failures
     window.viewer.host.plotter.close()
     window.close()
 
 
-def test_section_controls_preserve_definition_camera_and_geometry(workbench_with_vtk, monkeypatch):
+def test_section_controls_preserve_definition_camera_and_geometry(
+    workbench_with_vtk, monkeypatch
+):
     window, failures = workbench_with_vtk
     viewer = window.viewer
     before = window.problem.to_dict()
@@ -147,7 +157,9 @@ def test_section_controls_preserve_definition_camera_and_geometry(workbench_with
     assert not failures
 
 
-def test_deleting_couple_preserves_other_loads_step_and_camera(workbench_with_vtk, monkeypatch):
+def test_deleting_couple_preserves_other_loads_step_and_camera(
+    workbench_with_vtk, monkeypatch
+):
     window, failures = workbench_with_vtk
     problem, viewer = window.problem, window.viewer
     pressure = next(n for n in problem.fea_components() if n.type == "Pressure")
@@ -164,7 +176,10 @@ def test_deleting_couple_preserves_other_loads_step_and_camera(workbench_with_vt
         for _, _, item in viewer.geometry.scene.base_meshes
     }
     assert viewer.renderer._overlay_actors
-    assert any(isinstance(item, CouplingLoad) for item in viewer.loads.build(viewer.geometry, second_case).items)
+    assert any(
+        isinstance(item, CouplingLoad)
+        for item in viewer.loads.build(viewer.geometry, second_case).items
+    )
     rendered = []
     draw_loads = viewer.renderer.draw_loads
 
@@ -183,12 +198,22 @@ def test_deleting_couple_preserves_other_loads_step_and_camera(workbench_with_vt
     assert pressure in problem.steps.step_values[second_case]
     assert viewer.step_combo.currentData() == second_case
     assert viewer.host.plotter.camera_position == camera
-    assert all(viewer.host.plotter.renderer.actors[name] is actor for name, actor in base_actors.items())
+    assert all(
+        viewer.host.plotter.renderer.actors[name] is actor
+        for name, actor in base_actors.items()
+    )
     items = rendered[-1].items
     assert not any(isinstance(item, CouplingLoad) for item in items)
-    assert any(isinstance(item, ArrowLoad) and pressure.name in item.label for item in items)
-    assert any(isinstance(item, MarkerLoad) and item.is_reference_point for item in items)
-    assert all(actor in viewer.host.plotter.renderer.actors.values() for actor in viewer.renderer._overlay_actors)
+    assert any(
+        isinstance(item, ArrowLoad) and pressure.name in item.label for item in items
+    )
+    assert any(
+        isinstance(item, MarkerLoad) and item.is_reference_point for item in items
+    )
+    assert all(
+        actor in viewer.host.plotter.renderer.actors.values()
+        for actor in viewer.renderer._overlay_actors
+    )
     assert set(window.loads_editor._node_editors) == set(problem.fea_components())
 
     # Exercise a full scene rebuild too: a bad legend location used to raise
@@ -199,7 +224,10 @@ def test_deleting_couple_preserves_other_loads_step_and_camera(workbench_with_vt
     assert viewer.host.plotter.camera_position == camera
     assert any(isinstance(item, ArrowLoad) for item in rendered[-1].items)
     assert viewer.renderer._overlay_actors
-    assert all(actor in viewer.host.plotter.renderer.actors.values() for actor in viewer.renderer._overlay_actors)
+    assert all(
+        actor in viewer.host.plotter.renderer.actors.values()
+        for actor in viewer.renderer._overlay_actors
+    )
 
 
 def test_load_edit_preserves_editor_and_tree_state(workbench_with_vtk):

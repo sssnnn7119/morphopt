@@ -1,15 +1,20 @@
 """Quickstart dialog startup and model-generation smoke tests."""
 
+import morphopt
 import pytest
+from morphopt.constants import CONSTANT
+from morphopt.ui.application import ProblemLibrary
+from morphopt.ui.application.quickstart import (
+    QuickstartObjective,
+    QuickstartOptions,
+    build_quickstart,
+)
+from morphopt.ui.application.validation import DefinitionValidation
+from morphopt.ui.model.chamberlayout import ChamberLayer
+from morphopt.ui.widgets.quickstart import QuickstartDialog
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QDialog
-
-from morphopt.constants import CONSTANT
-from morphopt.ui.application import ProblemLibrary
-from morphopt.ui.application.quickstart import QuickstartOptions
-from morphopt.ui.model.chamberlayout import ChamberLayer
-from morphopt.ui.widgets.quickstart import QuickstartDialog
 
 
 @pytest.fixture
@@ -56,7 +61,9 @@ def test_create_button_commits_a_pending_length_edit(dialog):
     QTest.keyClicks(edit, "145.5")
     QTest.mouseClick(dialog.create_button, Qt.MouseButton.LeftButton)
     assert dialog.result() == QDialog.DialogCode.Accepted, dialog.error.text()
-    assert QuickstartOptions.from_problem(dialog.problem).total_length == pytest.approx(145.5)
+    assert QuickstartOptions.from_problem(dialog.problem).total_length == pytest.approx(
+        145.5
+    )
 
 
 @pytest.mark.parametrize("field,text", [("mu", "0.75"), ("mesh_size", "1.3")])
@@ -86,7 +93,9 @@ def test_create_button_commits_a_pending_objective_pressure(dialog):
 
 def test_total_length_scales_layers_and_individual_layers_update_the_total(dialog):
     layers = dialog.layers_editor
-    layers.set_layers([ChamberLayer(length=30), ChamberLayer(length=50, phase_degrees=45)])
+    layers.set_layers(
+        [ChamberLayer(length=30), ChamberLayer(length=50, phase_degrees=45)]
+    )
     layers.changed.emit()
     channel_editor = layers.table.cellWidget(1, 7)
     dialog.fields["total_length"].setValue(160)
@@ -180,3 +189,39 @@ def test_quickstart_builds_fields_and_generates_shape_problem():
 
     assert dialog.result() == QDialog.DialogCode.Accepted, dialog.error.text()
     assert dialog.problem is not None
+
+
+@pytest.mark.parametrize(
+    ("method", "goals"),
+    [
+        ("shapeopt", ["bend"]),
+        ("shapeopt", ["extend", "twist"]),
+        ("shapeopt", ["workspace_plane"]),
+        ("shapeopt", ["contact", "bend", "workspace_plane"]),
+        ("simp", ["stiffness", "bend"]),
+    ],
+)
+def test_wizard_saved_task_can_be_reopened_and_checked(method, goals, tmp_path):
+    options = QuickstartOptions.for_method(method)
+    options.objectives = [
+        QuickstartObjective(
+            kind=goal, pressures_kpa={1: 61.2, 2: 0.0}, workspace_channels=[1, 2]
+        )
+        for goal in goals
+    ]
+    problem = build_quickstart(options)
+    path = ProblemLibrary.save(problem, tmp_path / "wizard.morph")
+    restored = ProblemLibrary.load(path)
+    assert QuickstartOptions.from_problem(restored) == options
+    assert not DefinitionValidation(restored).collect()
+    if "contact" in goals:
+        variables = restored.objective.objective_function["variables"]
+        assert any(
+            "assemble_rgc_force" in variable["source"]
+            for variable in variables.values()
+        )
+        assert any(variable["loads"] for variable in variables.values())
+    else:
+        assert restored.objective.objective_terms
+        assert restored.objective.objective_function is None
+    morphopt.check(path)

@@ -1,18 +1,20 @@
 """Structured lists and named case parameters preserve their kernel ordering."""
 
-import pytest
-from PySide6.QtWidgets import QApplication
+import json
 
+import morphopt
+import pytest
 from morphopt.ui.application import ProblemLibrary, ProblemSession
 from morphopt.ui.application.editing import LoadCaseSession
 from morphopt.ui.application.validation import DefinitionValidation
 from morphopt.ui.i18n import LocalizationManager, tr
 from morphopt.ui.model import registry as R
 from morphopt.ui.model.fields import field_defaults
-from morphopt.ui.model.problem import FEAComponentNode, HelperVariableNode, InstanceNode, LoadCaseNode
+from morphopt.ui.model.problem import FEAComponentNode, InstanceNode, LoadCaseNode
 from morphopt.ui.widgets.load_cases import LoadCaseEditor
 from morphopt.ui.widgets.param_form import ParamForm
 from morphopt.ui.widgets.sequence_input import SequenceInput
+from PySide6.QtWidgets import QApplication
 
 
 @pytest.fixture(scope="module")
@@ -22,7 +24,12 @@ def app():
 
 VECTOR_FIELDS = [
     field
-    for catalog in (R.SURFACE_TYPES, R.LOAD_TYPES, R.MATERIAL_TYPES, R.SURFACE_SYMMETRY_CONSTRAINTS)
+    for catalog in (
+        R.SURFACE_TYPES,
+        R.LOAD_TYPES,
+        R.MATERIAL_TYPES,
+        R.SURFACE_SYMMETRY_CONSTRAINTS,
+    )
     for node in catalog.values()
     for field in node.fields
     if field.type.startswith("vec") and not field.hidden
@@ -37,20 +44,22 @@ def test_every_vector_field_uses_individual_inputs(app, field):
     assert len(control.edits) == len(field.new_default())
     assert all(edit.accessibleName() for edit in control.edits)
     if field.components:
-        assert [edit.accessibleName() for edit in control.edits] == [tr(key) for key in field.components]
+        assert [edit.accessibleName() for edit in control.edits] == [
+            tr(key) for key in field.components
+        ]
     form.close()
 
 
-def test_vector_edits_preserve_order_constants_and_external_refresh(app):
+def test_vector_edits_preserve_order_and_external_refresh(app):
     field = R.SURFACE_SYMMETRY_CONSTRAINTS["BspRelation"].fields[0]
     params = {"pose": [1, 2, 3, 4, 5, 6]}
-    form = ParamForm(params, [field], helper_names=["offset"])
+    form = ParamForm(params, [field])
     control = form.controls["pose"]
     changes = []
     form.changed.connect(changes.append)
-    control.edits[2].setText("offset")
+    control.edits[2].setText("2.75")
     control.edits[2].editingFinished.emit()
-    assert params["pose"] == [1.0, 2.0, "offset", 4.0, 5.0, 6.0]
+    assert params["pose"] == [1.0, 2.0, 2.75, 4.0, 5.0, 6.0]
     assert changes == ["pose"]
     params["pose"] = [6, 5, 4, 3, 2, 1]
     form.refresh_values()
@@ -59,45 +68,32 @@ def test_vector_edits_preserve_order_constants_and_external_refresh(app):
     form.close()
 
 
-def test_whole_vector_constant_remains_a_reference_until_explicitly_changed(app):
-    field = InstanceNode.fields[0]
-    params = {field.key: "ORIGIN"}
-    form = ParamForm(params, [field], helper_names=["ORIGIN"])
+def test_variable_length_material_list_supports_add_edit_remove(app):
+    field = next(
+        f for f in R.MATERIAL_TYPES["HomogeneousMaterial"].fields if f.key == "alpha"
+    )
+    params = {field.key: []}
+    form = ParamForm(params, [field])
     control = form.controls[field.key]
-    assert control.value() == "ORIGIN"
-    assert not control.body.isEnabled()
-    assert params[field.key] == "ORIGIN"
-    control.reference.setCurrentIndex(0)
-    assert params[field.key] == [0.0, 0.0, 0.0]
-    assert control.body.isEnabled()
+    control.add_button.click()
+    control.edits[0].setText("3.5")
+    control.edits[0].editingFinished.emit()
+    control.add_button.click()
+    assert params[field.key][0] == 3.5
+    control._remove(1)
+    assert params[field.key] == [3.5]
+    control._remove(0)
+    assert params[field.key] == []
     form.close()
-
-
-def test_variable_length_material_and_face_lists_support_add_edit_remove(app):
-    for field, expected in (
-        (next(f for f in R.MATERIAL_TYPES["HomogeneousMaterial"].fields if f.key == "alpha"), 3.5),
-        (next(f for f in R.SURFACE_TYPES["brep_surface"].fields if f.key == "design_faces"), "face_7"),
-    ):
-        params = {field.key: []}
-        form = ParamForm(params, [field])
-        control = form.controls[field.key]
-        control.add_button.click()
-        control.edits[0].setText(str(expected))
-        control.edits[0].editingFinished.emit()
-        control.add_button.click()
-        assert params[field.key][0] == expected
-        control._remove(1)
-        assert params[field.key] == [expected]
-        control._remove(0)
-        assert params[field.key] == []
-        form.close()
 
 
 @pytest.fixture
 def case_problem():
     problem = ProblemLibrary.create("shapeopt")
     ground = FEAComponentNode.create("SpringToGround", name="ground", rp_name="RP_1")
-    between = FEAComponentNode.create("SpringBetweenRPs", name="link", rp_name1="RP_1", rp_name2="RP_1")
+    between = FEAComponentNode.create(
+        "SpringBetweenRPs", name="link", rp_name1="RP_1", rp_name2="RP_1"
+    )
     for load in (ground, between):
         problem.loads.add_component(load)
     problem.steps.step_values = {
@@ -116,14 +112,20 @@ def case_editor(problem):
     actions = DefinitionActions()
     actions.set_problem(problem)
     editor = LoadCaseEditor(actions)
-    actions.selectionRequested.connect(lambda node: editor.edit_node(
-        problem.steps, problem, node if isinstance(node, LoadCaseNode) else None,
-    ))
+    actions.selectionRequested.connect(
+        lambda node: editor.edit_node(
+            problem.steps,
+            problem,
+            node if isinstance(node, LoadCaseNode) else None,
+        )
+    )
     editor.edit_node(problem.steps, problem)
     return editor, actions
 
 
-def test_case_interfaces_edit_named_values_and_reuse_common_cards(app, case_problem, tmp_path):
+def test_case_interfaces_edit_named_values_and_reuse_common_cards(
+    app, case_problem, tmp_path
+):
     problem, ground, between = case_problem
     editor, actions = case_editor(problem)
     rest = LoadCaseNode(problem, "rest")
@@ -152,7 +154,9 @@ def test_case_interfaces_edit_named_values_and_reuse_common_cards(app, case_prob
     assert active.name == "pressurized"
     path = ProblemLibrary.save(problem, tmp_path / "cases.morph")
     restored = ProblemLibrary.load(path, issues=[])
-    restored_ground = next(load for load in restored.amplitude_components() if load.name == ground.name)
+    restored_ground = next(
+        load for load in restored.amplitude_components() if load.name == ground.name
+    )
     assert restored.steps.step_values["rest"][restored_ground] == [2, 0.5, 1, 7.5, 3]
     assert "SpringToGround" in ProblemSession(restored).source()
     editor.close()
@@ -175,23 +179,28 @@ def test_case_interface_actions_can_delete_the_last_case(app, case_problem):
     editor.close()
 
 
-def test_case_parameters_accept_registered_constants_only(case_problem):
+def test_case_parameters_accept_numeric_values_only(case_problem):
     problem, ground, _ = case_problem
-    problem.helper_variables.append(HelperVariableNode(name="spring_k", params={"value": "10.0"}))
     session = LoadCaseSession(problem.steps, problem)
-    assert session.set_parameter("rest", ground, "stiffness", "spring_k")
+    assert session.set_parameter("rest", ground, "stiffness", 10.0)
     assert not session.set_parameter("rest", ground, "anchor_x", "unknown")
-    assert problem.steps.step_values["rest"][ground] == ["spring_k", 0.5, 1, 2, 3]
+    assert problem.steps.step_values["rest"][ground] == [10.0, 0.5, 1, 2, 3]
 
 
 @pytest.mark.parametrize("delete_objectives", [False, True])
-def test_case_interface_delete_keeps_reference_cleanup_choices(app, case_problem, monkeypatch, delete_objectives):
+def test_case_interface_delete_keeps_reference_cleanup_choices(
+    app, case_problem, monkeypatch, delete_objectives
+):
     from PySide6.QtWidgets import QMessageBox
 
     problem, ground, _ = case_problem
     editor, actions = case_editor(problem)
     terms = list(problem.objective.objective_terms)
-    reply = QMessageBox.StandardButton.Yes if delete_objectives else QMessageBox.StandardButton.No
+    reply = (
+        QMessageBox.StandardButton.Yes
+        if delete_objectives
+        else QMessageBox.StandardButton.No
+    )
     monkeypatch.setattr(QMessageBox, "exec", lambda self: reply)
     actions.remove_load_case(LoadCaseNode(problem, "rest"))
     assert "rest" not in problem.steps.step_values
@@ -205,7 +214,7 @@ def test_case_interface_delete_keeps_reference_cleanup_choices(app, case_problem
 
 
 def test_invalid_load_values_mark_their_own_case_interface(app, case_problem):
-    from morphopt.ui.widgets.model_tree import ModelTree, _ERROR_ROLE
+    from morphopt.ui.widgets.model_tree import _ERROR_ROLE, ModelTree
 
     problem, ground, _ = case_problem
     problem.steps.step_values["rest"][ground][0] = "undefined_stiffness"
@@ -225,22 +234,18 @@ def test_load_scalar_metadata_and_translations_cover_every_parameter():
         for node in R.LOAD_TYPES.values():
             assert len(node.value_fields) == node.num_values
             assert all(field.label_key in messages for field in node.value_fields)
-        assert all(key in messages for field in VECTOR_FIELDS for key in field.components)
-
-
-def test_named_design_faces_are_valid_string_list_values():
-    problem = ProblemLibrary.create("shapeopt")
-    field = next(f for f in R.SURFACE_TYPES["brep_surface"].fields if f.key == "design_faces")
-    validation = DefinitionValidation(problem)
-    validation.field(problem, field, ["face_0", "face_7"])
-    assert not validation.errors
+        assert all(
+            key in messages for field in VECTOR_FIELDS for key in field.components
+        )
 
 
 def test_quickstart_channels_have_one_input_per_cavity(app):
     from morphopt.ui.model.chamberlayout import ChamberLayer
     from morphopt.ui.widgets.quickstart import ChamberLayersEditor
 
-    editor = ChamberLayersEditor([ChamberLayer(chambers=3, pressure_channels=[1, 1, 2])])
+    editor = ChamberLayersEditor(
+        [ChamberLayer(chambers=3, pressure_channels=[1, 1, 2])]
+    )
     channels = editor.table.cellWidget(0, 7)
     assert isinstance(channels, SequenceInput)
     assert len(channels.edits) == 3
@@ -253,10 +258,12 @@ def test_quickstart_channels_have_one_input_per_cavity(app):
     editor.close()
 
 
-def test_joint_case_defaults_and_script_roundtrip(tmp_path):
+def test_joint_case_defaults_and_native_roundtrip(tmp_path):
     problem = ProblemLibrary.create("shapeopt")
     tip = FEAComponentNode.create("ReferencePoint", name="tip", rp_location=[1, 0, 0])
-    hinge = FEAComponentNode.create("SingleDoFJoint", name="hinge", rp_name1="RP_tip", rp_name2="tip")
+    hinge = FEAComponentNode.create(
+        "SingleDoFJoint", name="hinge", rp_name1="RP_tip", rp_name2="tip"
+    )
     for node in (tip, hinge):
         problem.loads.add_component(node)
     ProblemSession(problem).synchronize()
@@ -265,8 +272,33 @@ def test_joint_case_defaults_and_script_roundtrip(tmp_path):
     case.set_field("hinge.connection_x", 3)
     path = ProblemLibrary.save(problem, tmp_path / "hinge.morph")
     restored = ProblemLibrary.load(path, issues=[])
-    source = ProblemSession(restored).source()
-    assert "self.SingleDoFJoint(rp_name1='RP_tip', rp_name2='tip')" in source
-    assert f"self.set_step_params({case.name!r}, 'hinge', [1.0, 3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])" in source
+    task = json.loads(ProblemSession(restored).source())
+    sections = {entry["kind"]: entry for entry in task["root"]["children"]}
+    parameters = next(
+        entry["params"]
+        for entry in sections["loads"]["children"]
+        if entry["name"] == "hinge"
+    )
+    assert (parameters["type"], parameters["rp_name1"], parameters["rp_name2"]) == (
+        "SingleDoFJoint",
+        "RP_tip",
+        "tip",
+    )
+    assert sections["steps"]["params"]["step_values"][case.name]["hinge"] == [
+        1.0,
+        3,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ]
+    morphopt.check(path)
     case.set_field("hinge.free_rz", 0)
-    assert tr("ui.validation.joint_direction", name="hinge") in DefinitionValidation(problem).collect()[id(case.values)]
+    assert (
+        tr("ui.validation.joint_direction", name="hinge")
+        in DefinitionValidation(problem).collect()[id(case.values)]
+    )

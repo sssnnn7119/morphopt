@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import ast
+import io
+import json
+import threading
 from pathlib import Path
 
 import pytest
-
+from morphopt.constants import CONSTANT
+from morphopt.ui import launcher
 from morphopt.ui.application import (
     EditorKind,
     OptimizationRunSession,
@@ -14,12 +18,10 @@ from morphopt.ui.application import (
     RunMode,
     route_editor,
 )
-from morphopt.ui import launcher
-from morphopt.ui.model.problem import InstanceNode, MaterialNode
 from morphopt.ui.application.fields import fields_for_node
-from morphopt.ui.application.runs import RunSourceKind
 from morphopt.ui.application.results import ResultLogReader
-from morphopt.constants import CONSTANT
+from morphopt.ui.application.runs import RunSourceKind
+from morphopt.ui.model.problem import InstanceNode, MaterialNode
 
 
 def test_result_logs_are_available_without_completed_iterations(tmp_path):
@@ -34,12 +36,17 @@ def test_result_logs_are_available_without_completed_iterations(tmp_path):
     assert results.log_files == ()
 
 
-@pytest.mark.parametrize("chunks", [
-    [b"first\r\nsecond\r\n"],
-    [b"first\r", b"\nsecond\r", b"\n"],
-    [b"first\nsecond\n"],
-])
-def test_result_log_reader_normalizes_line_endings_across_poll_boundaries(tmp_path, chunks):
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [b"first\r\nsecond\r\n"],
+        [b"first\r", b"\nsecond\r", b"\n"],
+        [b"first\nsecond\n"],
+    ],
+)
+def test_result_log_reader_normalizes_line_endings_across_poll_boundaries(
+    tmp_path, chunks
+):
     path = tmp_path / "morphopt.log"
     reader = ResultLogReader()
     received = []
@@ -71,7 +78,9 @@ def test_result_log_reader_handles_appends_partial_utf8_and_new_runs(tmp_path):
     assert reader.read(other) == (True, "FEA\n")
 
 
-def test_result_log_reader_bounds_large_initial_and_appended_logs(tmp_path, monkeypatch):
+def test_result_log_reader_bounds_large_initial_and_appended_logs(
+    tmp_path, monkeypatch
+):
     monkeypatch.setattr(CONSTANT.UI.OBSERVER, "LOG_READ_MAXIMUM_BYTES", 64)
     path = tmp_path / "large.log"
     path.write_text("discard\n" * 100 + "latest\n", encoding="utf-8")
@@ -85,38 +94,22 @@ def test_result_log_reader_bounds_large_initial_and_appended_logs(tmp_path, monk
     assert replace and text.endswith("newest\n") and len(text) <= 64
 
 
-def test_domain_packages_expose_only_concrete_components() -> None:
-    import morphopt.shapeopt as shapeopt
-    import morphopt.simp as simp
-
-    assert set(shapeopt.__all__) == {
-        "BoundaryPart", "UpdaterBoundaryPart", "BaseSurfaceConstraints",
-        "SurfaceRelationConstraint", "BspSurfaceRelationConstraint",
-        "CPGEOSurfaceRelationConstraint", "strategies",
-    }
-    assert simp.__all__ == ["SIMP_BSPFieldMaterials", "UpdaterSIMPMaterial"]
-    assert not hasattr(shapeopt, "Params")
-    assert not hasattr(shapeopt, "ObjectiveFunction")
-    assert not hasattr(simp, "Solver")
-    assert not hasattr(simp, "SIMPSolver")
-
-
 @pytest.mark.parametrize("method", ["shapeopt", "simp"])
-def test_quickstart_models_generate_compilable_source_without_a_scheme(method) -> None:
+def test_quickstart_models_serialize_a_complete_native_task(method) -> None:
     problem = ProblemLibrary.create(method)
-    assert not hasattr(problem, "scheme")
-    assert "scheme" not in problem.to_dict()
-    source = ProblemSession(problem).source()
-    compile(source, f"<{method}>", "exec")
-
-
-@pytest.mark.parametrize("method", ["shapeopt", "simp"])
-def test_quickstart_models_use_shared_core_classes(method) -> None:
-    source = ProblemSession(ProblemLibrary.create(method)).source()
-    assert "class ObjectiveFunction(morphopt.ObjectiveFunction):" in source
-    assert "class Params(morphopt.Params):" in source
-    assert "class Solver(morphopt.Solver):" in source
-    assert "class Updater(morphopt.Updaters):" in source
+    task = json.loads(ProblemSession(problem).source())
+    assert task == problem.to_dict()
+    assert "scheme" not in task
+    assert "device" not in task
+    assert [node["kind"] for node in task["root"]["children"]] == [
+        "geometry",
+        "loads",
+        "steps",
+        "materials",
+        "objective",
+        "solver",
+        "updater",
+    ]
 
 
 def test_shape_starter_can_combine_a_simp_material_and_updater() -> None:
@@ -132,22 +125,21 @@ def test_shape_starter_can_combine_a_simp_material_and_updater() -> None:
     volume = next(item for item in config["constraints"] if item["type"] == "VolFrac")
     volume["params"]["elementname"] = "C3D4"
 
-    source = ProblemSession(problem).source()
-
-    assert "morphopt.SIMP_BSPFieldMaterials" in source
-    assert "morphopt.UpdaterSIMPMaterial" in source
-    assert "morphopt.simp." not in source
-    assert "morphopt.shapeopt." not in source
-    compile(source, "<shape-plus-simp>", "exec")
+    task = json.loads(ProblemSession(problem).source())
+    nodes = {node["kind"]: node for node in task["root"]["children"]}
+    assert density.to_dict() in nodes["materials"]["children"]
+    saved_config = nodes["updater"]["params"]["materials"][0]
+    assert saved_config["material_name"] == density.name
+    assert volume in saved_config["constraints"]
 
 
 def test_simp_material_has_no_internal_mapping_code_slot() -> None:
     problem = ProblemLibrary.create("simp")
     material = problem.material_nodes()[0]
 
-    _fields, code_slots, _choices = fields_for_node(material, problem)
+    fields, _choices = fields_for_node(material, problem)
 
-    assert "_map_bsp_designfield" not in code_slots
+    assert "_map_bsp_designfield" not in {field.key for field in fields}
     assert "_map_bsp_designfield" not in material.to_dict()["params"]
 
 
@@ -293,68 +285,120 @@ def test_editor_routes_are_independent_from_widgets() -> None:
     assert route_editor(None).kind is EditorKind.PROPERTIES
 
 
-def test_result_session_reads_named_cases_in_recorded_order(deformation_archive, iteration_model) -> None:
-    import pyvista as pv
-    from types import SimpleNamespace
-    from morphopt.postprocess import cpu_torch_defaults
-    from morphopt.postprocess.snapshots import save_snapshot
-
-    _, controller, result = iteration_model
-    cases = {"actuation": result, "baseline": result}
-    with cpu_torch_defaults():
-        save_snapshot(deformation_archive.log_folder, 1, pv.MultiBlock(),
-                      SimpleNamespace(fe=controller, fe_results=cases))
+def test_result_session_reads_named_cases_in_recorded_order(design_archive) -> None:
+    index = design_archive.log_folder / "views/iteration_000001/load_cases.json"
+    original = json.loads(index.read_text())
+    index.write_text(json.dumps(dict(reversed(original.items()))))
     session = ResultSession()
-    session.load_iteration(str(deformation_archive.folder), 1)
-    assert session.deformation_cases() == ("actuation", "baseline")
-    session.load_iteration(str(deformation_archive.folder), 2)
-    assert session.deformation_cases() == ("case",)
+    session.load_iteration(str(design_archive.folder), 1)
+    assert session.deformation_cases() == ("load_case_2", "load_case_1")
+    assert session.deformation_mesh("load_case_2", 1).point_data["U"].shape[1] == 3
+    session.load_iteration(str(design_archive.folder), 2)
+    assert session.deformation_cases() == ("load_case_1", "load_case_2")
 
 
-def test_run_session_owns_fresh_process_state(
-    tmp_path: Path, monkeypatch
-) -> None:
-    class Process:
-        stdout = None
-
-        @staticmethod
-        def poll():
-            return None
-
-    process = Process()
+def test_run_session_owns_fresh_process_state(tmp_path: Path, monkeypatch) -> None:
     result = tmp_path / "results" / "shapeopt_untitled_T1"
     result.mkdir(parents=True)
     problem = ProblemLibrary.create("shapeopt")
 
-    monkeypatch.setattr(launcher, "run_job", lambda _problem: ("job.py", process))
-    monkeypatch.setattr(launcher, "run_root_for", lambda _problem: str(result.parent))
+    class Process:
+        stdout = io.BytesIO(f"Result: {result}\n".encode())
+
+    process = Process()
+    launches = []
+    monkeypatch.setattr(launcher, "UI_RUN_DIR", str(tmp_path))
     monkeypatch.setattr(
-        launcher, "latest_result_dir", lambda _root, _label: str(result)
+        launcher,
+        "_start_headless_process",
+        lambda *args: launches.append(args) or process,
+    )
+    monkeypatch.setattr(launcher, "stop_job", lambda proc: None)
+    monkeypatch.setattr(
+        launcher,
+        "latest_result_dir",
+        lambda *_: pytest.fail("native runs report their own result path"),
     )
 
     session = OptimizationRunSession()
-    assert session.start_definition(problem) is process
+    assert session.start_definition(problem, iterations=4) is process
     assert session.active
     assert session.mode is RunMode.FRESH
+    assert session.discover_folder() is None
+    ((command, cwd),) = launches
+    assert cwd == str(tmp_path)
+    assert command[1] == "run"
+    task = Path(command[2])
+    assert task.suffix == ".morph"
+    assert json.loads(task.read_text(encoding="utf-8")) == problem.to_dict()
+    assert command[command.index("--iterations") + 1] == "4"
+    assert command[command.index("--device") + 1] == problem.device
+    output = threading.Event()
+    session.stream_output(lambda *_: output.set())
+    assert output.wait(timeout=5)
     assert session.discover_folder() == str(result.resolve())
+    session.stop()
+    assert not task.exists()
+    session.adopt(str(tmp_path))
+    assert session.discover_folder() == str(tmp_path.resolve())
+    session.clear_result()
+    assert session.discover_folder() is None
 
 
-@pytest.mark.parametrize('saved', ['no_folder', 'no_history', 'no_restart_script'])
-def test_stopping_without_a_saved_restart_does_not_enable_continuation(tmp_path, monkeypatch, saved):
+def test_resume_keeps_the_original_when_requested_and_starts_after_the_chosen_step(
+    tmp_path, monkeypatch
+):
+    launches = []
+    monkeypatch.setattr(
+        launcher,
+        "_start_headless_process",
+        lambda *args: launches.append(args) or object(),
+    )
+    session = OptimizationRunSession()
+    session.start_continue(
+        str(tmp_path),
+        3,
+        device="cuda:1",
+        solver_devices=["cpu", "cuda:0"],
+        iterations=5,
+        keep_original=True,
+    )
+    ((command, cwd),) = launches
+    assert cwd == str(tmp_path.parent)
+    assert command[1:] == [
+        "resume",
+        str(tmp_path),
+        "--device",
+        "cuda:1",
+        "--solver-devices",
+        "cpu,cuda:0",
+        "--iterations",
+        "5",
+        "--start-step",
+        "4",
+        "--keep-original",
+    ]
+    assert session.folder is None
+
+
+@pytest.mark.parametrize("saved", ["no_folder", "no_history", "no_restart_script"])
+def test_stopping_without_a_saved_restart_does_not_enable_continuation(
+    tmp_path, monkeypatch, saved
+):
     session = OptimizationRunSession()
     session.process = object()
-    if saved != 'no_folder':
+    if saved != "no_folder":
         session.folder = str(tmp_path)
-        if saved == 'no_history':
-            scripts = tmp_path / 'scripts'
+        if saved == "no_history":
+            scripts = tmp_path / "scripts"
             scripts.mkdir()
-            (scripts / 'MAIN_SCRIPT_FOR_RESTART.py').touch()
+            (scripts / "MAIN_SCRIPT_FOR_RESTART.morph").touch()
         else:
-            log = tmp_path / 'log'
+            log = tmp_path / "log"
             log.mkdir()
-            (log / 'history_record.csv').write_text('iteration,objective\n1,1.0\n')
+            (log / "history_record.csv").write_text("iteration,objective\n1,1.0\n")
     stopped = []
-    monkeypatch.setattr(launcher, 'stop_job', stopped.append)
+    monkeypatch.setattr(launcher, "stop_job", stopped.append)
     process = session.process
     session.stop()
     assert stopped == [process]
@@ -365,19 +409,19 @@ def test_stopping_without_a_saved_restart_does_not_enable_continuation(tmp_path,
 
 
 def test_stop_discovers_a_result_created_during_shutdown(tmp_path, monkeypatch):
-    scripts = tmp_path / 'scripts'
+    scripts = tmp_path / "scripts"
     scripts.mkdir()
-    (scripts / 'MAIN_SCRIPT_FOR_RESTART.py').touch()
-    log = tmp_path / 'log'
+    (scripts / "MAIN_SCRIPT_FOR_RESTART.morph").touch()
+    log = tmp_path / "log"
     log.mkdir()
-    (log / 'history_record.csv').write_text('iteration,objective\n1,1.0\n')
+    (log / "history_record.csv").write_text("iteration,objective\n1,1.0\n")
     session = OptimizationRunSession()
     session.process = object()
     session.mode = RunMode.FRESH
     # Before shutdown the worker has not made its result visible yet.
     candidates = iter([None, str(tmp_path)])
-    monkeypatch.setattr(launcher, 'latest_result_dir', lambda *_args: next(candidates))
-    monkeypatch.setattr(launcher, 'stop_job', lambda _process: None)
+    monkeypatch.setattr(launcher, "latest_result_dir", lambda *_args: next(candidates))
+    monkeypatch.setattr(launcher, "stop_job", lambda _process: None)
     session.stop()
     assert session.folder == str(tmp_path)
     assert session.last_iteration == 1
@@ -386,11 +430,12 @@ def test_stop_discovers_a_result_created_during_shutdown(tmp_path, monkeypatch):
 
 
 def test_lower_ui_layers_do_not_import_qt_or_widgets() -> None:
-    ui_root = Path(__file__).resolve().parents[2] / "src" / "morphopt" / "ui"
+    ui_root = Path(__file__).resolve().parents[2] / "python" / "morphopt" / "ui"
     files = [
         *sorted((ui_root / "application").glob("*.py")),
         *sorted((ui_root / "model").glob("*.py")),
     ]
+    assert files
     forbidden = ("PySide6", "morphopt.ui.widgets")
 
     for path in files:
@@ -402,7 +447,5 @@ def test_lower_ui_layers_do_not_import_qt_or_widgets() -> None:
             elif isinstance(node, ast.ImportFrom) and node.module:
                 modules.append(node.module)
         assert not any(
-            module.startswith(prefix)
-            for module in modules
-            for prefix in forbidden
+            module.startswith(prefix) for module in modules for prefix in forbidden
         ), path
