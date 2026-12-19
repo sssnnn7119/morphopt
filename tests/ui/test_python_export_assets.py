@@ -141,13 +141,13 @@ def test_objective_scripts_follow_the_bundle_and_archive(tmp_path, monkeypatch):
         / "03_bending_actuator_python.morph"
     )
     model = ProblemLibrary.load(example)
-    source = model.objective.objective_function["variables"]["positive_ry"]["file"]
+    source = model.objective.objective_function["variables"]["objective"]["file"]
     script = Path(ProblemLibrary.export_python_bundle(model, tmp_path / "portable"))
     folder = script.parent.rename(tmp_path / "moved bundle")
     task = folder / script.with_suffix(".morph").name
     definition = json.loads(task.read_text())
     assert source not in str(definition)
-    assert (folder / "morphopt_assets" / "positive_ry.py").read_bytes() == Path(
+    assert (folder / "morphopt_assets" / "bending_objective.py").read_bytes() == Path(
         source
     ).read_bytes()
     model = ProblemLibrary.load(task)
@@ -180,7 +180,7 @@ def test_objective_scripts_follow_the_bundle_and_archive(tmp_path, monkeypatch):
     assert first.iteration == 1
     root = Path(first.folder)
     assert root.name.startswith(model.label + "_T")
-    assert (root / "scripts/morphopt_assets/positive_ry.py").is_file()
+    assert (root / "scripts/morphopt_assets/bending_objective.py").is_file()
     assert (root / "log/views/iteration_000001.vtm").is_file()
     assert launcher.parse_run_options(first.folder) == ("cpu", ["cpu"])
     shutil.move(folder, tmp_path / "new location")

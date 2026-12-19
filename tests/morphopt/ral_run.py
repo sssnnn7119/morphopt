@@ -1,4 +1,4 @@
-"""Run an unmodified RAL task on CPU and verify its persisted solution independently."""
+"""Run a full-resolution example on CPU and verify its saved solution independently."""
 
 import csv
 import json
@@ -24,6 +24,20 @@ def check_objective(settings: dict, row: dict, motion: dict) -> None:
         None. Raises on missing metrics or inconsistent values.
     """
     metrics = json.loads(row["metrics"])
+    if "objective_function" in settings:
+        # The bundled bending example expresses the two signed rotations directly.
+        assert (
+            settings["objective_function"]["expression"] == "-positive_ry + negative_ry"
+        )
+        positive = motion["load_case_1", "RP_1"][4]
+        negative = motion["load_case_2", "RP_1"][4]
+        np.testing.assert_allclose(
+            [metrics["objective_0"], metrics["objective_1"], float(row["objective"])],
+            [-positive, negative, -positive + negative],
+            rtol=1e-10,
+            atol=1e-15,
+        )
+        return
 
     def displacement(term):
         axis = ("ux", "uy", "uz", "rx", "ry", "rz").index(term["component"])

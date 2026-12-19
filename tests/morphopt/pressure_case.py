@@ -93,9 +93,23 @@ def verify(folder: Path) -> None:
     objective = next(
         node for node in task["root"]["children"] if node["kind"] == "objective"
     )
-    objective["params"]["objective_function"]["expression"] = (
-        "negative_ry - positive_ry - positive_ry + negative_ry"
-    )
+    function = objective["params"]["objective_function"]
+    # Combine a Python response with the built-in negative-pressure rotation.
+    function["variables"]["positive_ry"] = {
+        "type": "python",
+        "function": "positive_ry",
+        "steps": ["load_case_1"],
+        "loads": [],
+        "source": """def positive_ry(states):
+    state = states["load_case_1"]
+    assembly = state.apply()
+    begin, _ = assembly.get_rgc_slice("RP_1")
+    return assembly.gc_to_rgc(state.gc)[begin + 4]
+""",
+    }
+    mixed = folder / "mixed.morph"
+    mixed.write_text(json.dumps(task))
+    function["expression"] = "negative_ry - positive_ry - positive_ry + negative_ry"
     (folder / "repeated.morph").write_text(json.dumps(task))
     model, results = solve(1.0, loads)
     model.save_model(folder / "femodel_1.tfea")
@@ -121,7 +135,8 @@ def verify(folder: Path) -> None:
         differences.append(str(difference.item()))
     subprocess.run(
         [
-            *sys.argv[1:4],
+            *sys.argv[1:3],
+            str(mixed),
             str(folder),
             str(target.item()),
             *differences,

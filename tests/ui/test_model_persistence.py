@@ -217,7 +217,10 @@ def test_file_import_filters_objective_terms_and_supplies_term_defaults(tmp_path
     "example", sorted((Path(__file__).resolve().parents[2] / "example").glob("*.morph"))
 )
 def test_native_examples_open_in_ui_and_check_after_save(example, tmp_path):
-    problem = ProblemLibrary.load(example)
+    issues = []
+    problem = ProblemLibrary.load(example, issues=issues)
+    assert not issues
+    assert not DefinitionValidation(problem).collect()
     document = json.loads(ProblemSession(problem).source())
     assert document == problem.to_dict()
     saved = ProblemLibrary.save(problem, tmp_path / example.name)

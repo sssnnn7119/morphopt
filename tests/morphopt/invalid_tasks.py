@@ -38,43 +38,43 @@ if __name__ == "__main__":
     task = json.loads(example.read_text(encoding="utf-8"))
     nodes = {node["kind"]: node for node in task["root"]["children"]}
     objective = nodes["objective"]["params"]["objective_function"]
-    positive = objective["variables"]["positive_ry"]
-    script = example.parent / positive["file"]
+    variable = objective["variables"]["objective"]
+    script = example.parent / variable["file"]
     check(task, "Missing Python file")
-    positive["file"] = str(script.resolve())
+    variable["file"] = str(script.resolve())
     check(task)
-    positive["source"] = script.read_text(encoding="utf-8")
+    variable["source"] = script.read_text(encoding="utf-8")
     check(task, "exactly one of file or source")
-    del positive["file"]
-    source = positive.pop("source")
+    del variable["file"]
+    source = variable.pop("source")
     check(task, "exactly one of file or source")
-    positive["source"] = 'raise RuntimeError("must not execute")\n' + source
+    variable["source"] = 'raise RuntimeError("must not execute")\n' + source
     check(task)
-    positive["source"] = "def positive_ry(states)"
+    variable["source"] = "def objective(states)"
     check(task, "SyntaxError")
-    positive["source"] = "def another(states): return 0"
+    variable["source"] = "def another(states): return 0"
     check(task, "Missing Python function")
-    positive["source"] = "def positive_ry(states): return states"
-    positive["loads"] = ["pressure_1"]
+    variable["source"] = "def objective(states): return states"
+    variable["loads"] = ["pressure_1"]
     check(task, "[load, index]")
-    positive["loads"] = [["pressure_1", 1]]
+    variable["loads"] = [["pressure_1", 1]]
     check(task, "Invalid load parameter")
-    positive["loads"] = [["pressure_1", 0], ["pressure_1", 0]]
+    variable["loads"] = [["pressure_1", 0], ["pressure_1", 0]]
     check(task, "Repeated load parameter")
-    positive["loads"] = [["pressure_1", 0]]
+    variable["loads"] = [["pressure_1", 0]]
     check(task)
-    positive["steps"] = ["typo"]
+    variable["steps"] = ["typo"]
     check(task, "Unknown objective step")
-    objective["variables"]["positive_ry"] = {
+    objective["variables"]["objective"] = {
         "type": "displacement",
         "step": "load_case_1",
         "reference_point": "RP_1",
         "component": "ry",
     }
     check(task)
-    objective["expression"] = "negative_ry - missing"
+    objective["expression"] = "objective - missing"
     check(task, "Unknown objective variable")
-    objective["expression"] = "negative_ry - positive_ry"
+    objective["expression"] = "objective"
     solver = nodes["solver"]["params"]
     solver["task_step_list"] = [["load_case_1"], ["load_case_1"]]
     check(task, "repeated solver step")

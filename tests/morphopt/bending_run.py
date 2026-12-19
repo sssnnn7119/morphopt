@@ -135,10 +135,9 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
             float(row["objective"]), angles[1] - angles[0], atol=1e-10
         )
         metrics = json.loads(row["metrics"])
-        assert list(metrics) == ["objective_0", "objective_1"]
-        np.testing.assert_allclose(
-            list(metrics.values()), [-angles[0], angles[1]], atol=1e-10
-        )
+        terms = [angles[1] - angles[0]] if python_asset else [-angles[0], angles[1]]
+        assert list(metrics) == [f"objective_{i}" for i in range(len(terms))]
+        np.testing.assert_allclose(list(metrics.values()), terms, atol=1e-10)
         assert (log / "params" / f"{i}.jpg").read_bytes().startswith(b"\xff\xd8")
         state = json.loads(
             (updater / "update_strategy" / f"adaptive_weights_{i}.json").read_text()
@@ -170,8 +169,10 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
                 assert movement.max() > 1e-6
 
 
-def run(binary: str, source: Path, folder: Path, cuda_device: str | None = None) -> None:
-    """Run a native solve without Python or exercise mixed objective recovery.
+def run(
+    binary: str, source: Path, folder: Path, cuda_device: str | None = None
+) -> None:
+    """Run a native solve without Python or exercise Python objective recovery.
 
     Args:
         binary (str): Built executable.
@@ -190,11 +191,9 @@ def run(binary: str, source: Path, folder: Path, cuda_device: str | None = None)
         if item["kind"] == "surface":
             item["params"]["seed_size"] = 2
     nodes["updater"]["params"]["geometry"][0]["max_step_iter"] = 10
-    variable = nodes["objective"]["params"]["objective_function"]["variables"][
-        "positive_ry"
-    ]
+    variables = nodes["objective"]["params"]["objective_function"]["variables"]
     path = folder / "bending.morph"
-    native = variable["type"] == "displacement"
+    native = "objective" not in variables
     command = [
         binary,
         "run",
@@ -216,9 +215,13 @@ def run(binary: str, source: Path, folder: Path, cuda_device: str | None = None)
         if cuda_device:
             log = (root / "log/torchfea.log").read_text()
             for worker in (1, 2):
-                assert f"worker={worker} device={cuda_device}] finished converged=yes" in log
+                assert (
+                    f"worker={worker} device={cuda_device}] finished converged=yes"
+                    in log
+                )
         verify(root, 1)
         return
+    variable = variables["objective"]
     marker = folder / "fail_once"
     pids = folder / "python_pids"
     script = folder / "functions" / variable["file"]

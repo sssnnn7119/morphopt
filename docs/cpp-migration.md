@@ -32,7 +32,7 @@
 | [`python/morphopt/ui/`](../python/morphopt/ui/) | 用 PySide6 编辑任务、预览几何、启动优化和管理续算 |
 | [`python/morphopt/postprocess/`](../python/morphopt/postprocess/) | 读取结果目录、显示物理场、导出几何和历史动画 |
 
-C++ 直接调用 CPGEO 的 C 接口和 TorchFEA 的 C++ 内核、CAD 及灵敏度模块。形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。NPZ 使用 libzip 读写，VTK 原生库负责视图和预览。命令行检查无需 GPU。
+C++ 直接调用 CPGEO 的 C 接口和 TorchFEA 的 C++ 内核、CAD 及灵敏度模块。形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。NPZ 读写使用本仓库 [thirdparty/](../thirdparty/) 中静态编译的 libzip 和 zlib，VTK 原生库负责视图和预览。命令行检查无需 GPU。
 
 几何集合可注册多个部件，每个部件可定义多个实例。固定部件包括 CAD 历史、结构化六面体盒和 INP 网格。CAD 边界采用三角面网格，单元的二次插值由 TorchFEA 在初始化时展开。日志按实例记录展开后的节点数。界面选区仍引用原始部件上的命名节点集和面集。
 
@@ -48,15 +48,17 @@ C++ 直接调用 CPGEO 的 C 接口和 TorchFEA 的 C++ 内核、CAD 及灵敏�
 
 ### 原始 UI 任务
 
+五个算例各有原生任务、使用 Python 目标函数的任务和独立的 C++ 定义。用 UI 或命令行打开 `*_python.morph` 即可调用对应脚本中的 `objective(states)`。运行 `cmake --build build --target examples -j 4` 可构建表中的五个 C++ 程序。
+
 `TaskParser` 在输入层处理两种目标节点。`objective_terms` 使用带权位移和工作空间项，`metrics_terms` 记录附加位移，`jacobian_needed` 指定额外载荷。`objective_function` 使用标量变量表达式，支持通过脚本文件或内嵌源码定义 Python 变量。两者都向内核提供一个标量目标。
 
 | 任务 | 优化量 | 对应实现 |
 |---|---|---|
-| 01_extension_actuator | 双工况轴向位移差 | 旋转和镜像对称的 CPGEO 控制点 |
-| 02_twist_actuator | 双工况绕 Z 轴转角差 | 旋转对称的 CPGEO 控制点 |
-| 03_bending_actuator | 双工况绕 Y 轴转角差 | 镜像对称的 CPGEO 控制点 |
-| 04_workspace3T | 三输入位姿工作空间取负 | 24 个工况、三路压力导数与 `ux, uz, ry` 边界积分 |
-| 05_gripper | 夹爪末端 Y 向位移 | CAD 布尔运算、参考点导向、弹簧、自接触、SIMP 材料场和体积分数约束 |
+| [01_extension_actuator](../example/01_extension_actuator.morph) · [`extension_cpp`](../example/01_extension_actuator.cpp) | 双工况轴向位移差 | 旋转和镜像对称的 CPGEO 控制点 |
+| [02_twist_actuator](../example/02_twist_actuator.morph) · [`twist_cpp`](../example/02_twist_actuator.cpp) | 双工况绕 Z 轴转角差 | 旋转对称的 CPGEO 控制点 |
+| [03_bending_actuator](../example/03_bending_actuator.morph) · [`bending_cpp`](../example/03_bending_actuator.cpp) | 双工况绕 Y 轴转角差 | 镜像对称的 CPGEO 控制点 |
+| [04_workspace3T](../example/04_workspace3T.morph) · [`workspace3T_cpp`](../example/04_workspace3T.cpp) | 三输入位姿工作空间取负 | 24 个工况、三路压力导数与 `ux, uz, ry` 边界积分 |
+| [05_gripper](../example/05_gripper.morph) · [`gripper_cpp`](../example/05_gripper.cpp) | 夹爪末端 Y 向位移 | CAD 布尔运算、参考点导向、弹簧、自接触、SIMP 材料场和体积分数约束 |
 
 `.morph` 中的求解器通过 `task_step_list` 定义工况链。任务文件不配置设备或工作线程数。每次 `run` 和 `resume` 都用 `--device` 指定形状和材料更新的主设备。`--solver-devices` 按顺序为每个 TorchFEA 工作线程指定设备，省略时在主设备上使用一个工作线程。启动时的分配写入 `log/morphopt.log`。
 
@@ -154,10 +156,10 @@ return parser.parse(std::move(objective));
 
 | 变量 | 字段 | 本例取值 |
 |---|---|---|
-| `python` | `steps`、`loads`、`function` 以及 `file` 或 `source` | [positive_ry.py](../example/positive_ry.py) 中的 `positive_ry` 读取正压工况下 `RP_1` 的 `ry` |
+| `python` | `steps`、`loads`、`function` 以及 `file` 或 `source` | [bending_objective.py](../example/bending_objective.py) 中的 `objective` 计算两个工况下 `RP_1` 的 `ry` 之差 |
 | `displacement` | `step`、`reference_point`、`component` | `negative_ry` 读取负压工况下同一参考点的 `ry` |
 
-`expression` 为 `-positive_ry + negative_ry`，按表达式顺序把带符号的两项记为 `objective_0` 和 `objective_1`。原生示例中两个工况都使用内置位移变量。自定义示例仅将 `positive_ry` 替换为函数。分量顺序为 `ux, uy, uz, rx, ry, rz`。
+原生弯曲任务的 `expression` 为 `-positive_ry + negative_ry`，按表达式顺序把带符号的两项记为 `objective_0` 和 `objective_1`。五个 Python 任务的 `expression` 均为 `objective`，函数直接返回要最小化的标量，历史记录将其记为 `objective_0`。分量顺序为 `ux, uy, uz, rx, ry, rz`。
 
 - `file` 和 `source` 必须二选一。解析任务时，`TaskParser` 以 `.morph` 所在目录为基准解析 `file` 的相对路径，按 UTF-8 读取脚本。归档时，外部脚本直接复制，内嵌源码写入独立的 `.py` 文件。
 - `function` 指定脚本中的顶层函数名。`check` 只解析语法、检查函数名和编译源码。启动优化前的检查使用短时进程。首次计算混合目标时启动一个常驻 Python 子进程，后续迭代复用解释器和已导入的库。优化退出时回收子进程。通过 `MORPHOPT_PYTHON` 指定解释器，默认使用 `python3`。

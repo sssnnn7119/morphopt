@@ -22,7 +22,7 @@ MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlin
 
 ### Python launcher
 
-The MorphOpt package installs the desktop app (`morphopt-ui`), command line (`morphopt`) and Python launcher together. All three use the same C++ executable. Use Linux, Python 3.12 or newer and a PyTorch 2.9.1 build matching the executable. The system must provide compatible native VTK, libzip and reentrant Qhull libraries.
+The MorphOpt package installs the desktop app (`morphopt-ui`), command line (`morphopt`) and Python launcher together. All three use the same C++ executable. Use Linux, Python 3.12 or newer and a PyTorch 2.9.1 build matching the executable. The system must provide compatible native VTK and reentrant Qhull libraries.
 
 Use `python -m pip install morphopt` for a published release. To run this checkout, prepare the [native dependencies](#build-from-source) and install from the repository root.
 
@@ -135,23 +135,29 @@ This example updates only the control points. The shape updater uses the physica
 
 ## Examples
 
-All three examples use the same model and signed rotation difference. Each run generates its own volume mesh with a small random variation in element size. Use the same saved equilibrium when comparing gradients.
+Each [example](example/) includes a native task, a task with a Python objective and a standalone C++ definition. Open either `.morph` file in the UI or run it from the command line. To customize the Python objective, edit the corresponding `*_objective.py`. The kernel calls `objective(states)` during sensitivity analysis.
 
-| Example | Objective definition | Python at runtime |
-| --- | --- | --- |
-| [Native task](example/03_bending_actuator.morph) | Two built-in `displacement` variables | No |
-| [Task with a Python variable](example/03_bending_actuator_python.morph) | Python computes `positive_ry`. The built-in variable supplies `negative_ry`. | Yes |
-| [C++ task](example/03_bending_actuator.cpp) | A C++ callback reads both TorchFEA states | No |
+| Example | Objective | Native task | Python objective | C++ source | Build target |
+| --- | --- | --- | --- | --- | --- |
+| 01 Extension | Maximize the difference in tip displacement along Z | [`.morph`](example/01_extension_actuator.morph) | [`.morph`](example/01_extension_actuator_python.morph) · [`extension_objective.py`](example/extension_objective.py) | [`.cpp`](example/01_extension_actuator.cpp) | `extension_cpp` |
+| 02 Twist | Maximize the difference in tip rotation about Z | [`.morph`](example/02_twist_actuator.morph) | [`.morph`](example/02_twist_actuator_python.morph) · [`twist_objective.py`](example/twist_objective.py) | [`.cpp`](example/02_twist_actuator.cpp) | `twist_cpp` |
+| 03 Bending | Maximize the difference in tip rotation about Y | [`.morph`](example/03_bending_actuator.morph) | [`.morph`](example/03_bending_actuator_python.morph) · [`bending_objective.py`](example/bending_objective.py) | [`.cpp`](example/03_bending_actuator.cpp) | `bending_cpp` |
+| 04 Three-input workspace | Maximize the tip pose workspace over 24 pressure cases | [`.morph`](example/04_workspace3T.morph) | [`.morph`](example/04_workspace3T_python.morph) · [`workspace_objective.py`](example/workspace_objective.py) | [`.cpp`](example/04_workspace3T.cpp) | `workspace3T_cpp` |
+| 05 Gripper | Minimize jaw displacement along Y with a 40% volume fraction | [`.morph`](example/05_gripper.morph) | [`.morph`](example/05_gripper_python.morph) · [`gripper_objective.py`](example/gripper_objective.py) | [`.cpp`](example/05_gripper.cpp) | `gripper_cpp` |
 
-### Run the C++ example
+The Python workspace objective uses 24 load cases and Jacobian columns for three pressures. If you change the pressure range or quadrature order, update both the sampled cases in the task and the integration weights in the script. Shape optimization uses a small random variation in volume mesh size. Use the same saved equilibrium when comparing gradients.
+
+### Run the C++ examples
+
+Build all five programs with `examples`, or replace it with an individual target such as `bending_cpp`.
 
 ```sh
-cmake --build build --target bending_cpp -j 4
+cmake --build build --target examples -j 4
 ./build/bending_cpp check
 ./build/bending_cpp run --device cpu --iterations 1
 ```
 
-The example defines the model in `define_task()`. Running `./build/bending_cpp` **without arguments requires two GPUs**. Its `main()` executes the following code.
+With no arguments, the first four programs use two GPUs and the gripper uses one. The default entry point in `bending_cpp` runs the following code.
 
 ```cpp
 auto controller = define_task();
@@ -161,7 +167,7 @@ controller.optimize("cuda:0", 100);
 
 The second argument limits this run to 100 outer updates. Omit it for an unlimited run. Rebuild `bending_cpp` after editing the example. Applications with their own `main()` can link directly to the `morphopt_kernel` CMake target.
 
-### Add a Python variable
+### Define an objective in Python
 
 Use a Python environment with PyTorch, TorchFEA and NumPy. The TorchFEA Python package on the `develop` branch uses Python 3.12 or newer, PyTorch 2.9.1 and NumPy 2 or newer. The Python launcher uses its own interpreter for callbacks. The standalone executable looks for `python3` on `PATH`. Set `MORPHOPT_PYTHON` to override either default.
 
@@ -171,15 +177,20 @@ export MORPHOPT_PYTHON="$(command -v python3)"
 ./build/morphopt run example/03_bending_actuator_python.morph --device cpu --iterations 1
 ```
 
-Edit [positive_ry.py](example/positive_ry.py) to change the positive-pressure response. The [example task](example/03_bending_actuator_python.morph) defines `positive_ry` under `params.objective_function.variables` and combines it with the built-in rotation in `-positive_ry + negative_ry`.
+The [bending task](example/03_bending_actuator_python.morph) declares one Python variable in `params.objective_function`. The expression uses the scalar returned by [bending_objective.py](example/bending_objective.py) directly. The function subtracts the positive-pressure tip rotation from the negative-pressure rotation.
 
 ```json
 {
-  "type": "python",
-  "file": "positive_ry.py",
-  "function": "positive_ry",
-  "steps": ["load_case_1"],
-  "loads": []
+  "variables": {
+    "objective": {
+      "type": "python",
+      "function": "objective",
+      "steps": ["load_case_1", "load_case_2"],
+      "loads": [],
+      "file": "bending_objective.py"
+    }
+  },
+  "expression": "objective"
 }
 ```
 
@@ -229,7 +240,7 @@ cd MorphOpt
 
 ### Build the native dependencies and executable
 
-Use Linux, CMake 3.20 or newer, a C++20 compiler with `std::format`, and a C compiler for TorchFEA's dependencies. Install the development files for LibTorch, libzip, reentrant Qhull and VTK 9.4 or newer. TorchFEA includes nlohmann/json. The bending example also needs Gmsh 4.15 at runtime and OpenGL support for offscreen rendering. For CUDA, use a CUDA-enabled LibTorch build and a compatible driver.
+Use Linux, CMake 3.20 or newer, a C compiler and a C++20 compiler with `std::format`. Install the development files for LibTorch, reentrant Qhull and VTK 9.4 or newer. MorphOpt builds and statically links libzip and zlib from [thirdparty/](thirdparty/) for NPZ archives. TorchFEA includes nlohmann/json. The bending example also needs Gmsh 4.15 at runtime and OpenGL support for offscreen rendering. For CUDA, use a CUDA-enabled LibTorch build and a compatible driver.
 
 Set `LIBTORCH_ROOT` to your SDK directory. Build TorchFEA and MorphOpt with the same LibTorch distribution and compatible C++ ABIs.
 
@@ -279,11 +290,10 @@ ctest --test-dir build -L morphopt -LE ral --output-on-failure
 python -m pytest tests/python tests/ui
 ```
 
-To include Python callbacks and archive checks, install CPGEO and PyVista in the Python environment described above. If you have the [five external research tasks](docs/cpp-migration.md#原始-ui-任务), point `MORPHOPT_TASK_DIR` at their directory. Otherwise, omit that option.
+To include Python callbacks and archive checks, install CPGEO and PyVista in the Python environment described above. The full-resolution tests use the five tasks in [example/](example/) by default. To test another set of files with the same names, pass `-DMORPHOPT_TASK_DIR=/path/to/optimization` when configuring CMake.
 
 ```sh
-cmake -S . -B build -DMORPHOPT_TEST_PYTHON="$(command -v python3)" \
-    -DMORPHOPT_TASK_DIR=/path/to/optimization
+cmake -S . -B build -DMORPHOPT_TEST_PYTHON="$(command -v python3)"
 cmake --build build -j 4
 ctest --test-dir build -L morphopt -j 4 --output-on-failure
 ```

@@ -22,7 +22,7 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 
 ### Python 启动器
 
-安装 MorphOpt 会同时提供桌面界面 `morphopt-ui`、命令行 `morphopt` 和 Python 启动器。三者共用同一个 C++ 可执行文件。请使用 Linux、Python 3.12 及以上版本和与可执行文件匹配的 PyTorch 2.9.1。系统还需提供兼容的 VTK、libzip 和可重入版 Qhull 动态库。
+安装 MorphOpt 会同时提供桌面界面 `morphopt-ui`、命令行 `morphopt` 和 Python 启动器。三者共用同一个 C++ 可执行文件。请使用 Linux、Python 3.12 及以上版本和与可执行文件匹配的 PyTorch 2.9.1。系统还需提供兼容的 VTK 和可重入版 Qhull 动态库。
 
 从软件源安装已发布的版本时，运行 `python -m pip install morphopt`。要使用当前仓库中的开发版，请先按[源码构建说明](#从源码构建)准备原生依赖，再在仓库根目录运行以下命令。
 
@@ -135,23 +135,29 @@ MorphOpt 最小化这个表达式。目标值越小，带符号的转角差 `pos
 
 ## 示例
 
-三个示例使用相同的模型和转角差目标。每次运行都会独立划分体网格，单元尺寸存在小幅随机扰动。精确比较梯度时，请使用同一份平衡状态存档。
+每个[算例](example/)都提供原生任务、使用 Python 目标函数的任务和独立的 C++ 定义。用 UI 或命令行运行 `.morph` 文件。要修改 Python 目标函数，编辑对应的 `*_objective.py`，由内核在灵敏度分析时调用 `objective(states)`。
 
-| 示例 | 目标定义 | 运行时需要 Python |
-| --- | --- | --- |
-| [原生任务](example/03_bending_actuator.morph) | 两个内置 `displacement` 变量 | 否 |
-| [含 Python 变量的任务](example/03_bending_actuator_python.morph) | Python 计算 `positive_ry`，内置变量提供 `negative_ry` | 是 |
-| [C++ 任务](example/03_bending_actuator.cpp) | C++ 回调读取两个 TorchFEA 工况的状态 | 否 |
+| 算例 | 优化目标 | 原生任务 | Python 目标函数 | C++ 源码 | 构建目标 |
+| --- | --- | --- | --- | --- | --- |
+| 01 伸长驱动器 | 最大化两工况的末端 Z 向位移差 | [`.morph`](example/01_extension_actuator.morph) | [`.morph`](example/01_extension_actuator_python.morph) · [`extension_objective.py`](example/extension_objective.py) | [`.cpp`](example/01_extension_actuator.cpp) | `extension_cpp` |
+| 02 扭转驱动器 | 最大化两工况的末端绕 Z 轴转角差 | [`.morph`](example/02_twist_actuator.morph) | [`.morph`](example/02_twist_actuator_python.morph) · [`twist_objective.py`](example/twist_objective.py) | [`.cpp`](example/02_twist_actuator.cpp) | `twist_cpp` |
+| 03 弯曲驱动器 | 最大化两工况的末端绕 Y 轴转角差 | [`.morph`](example/03_bending_actuator.morph) | [`.morph`](example/03_bending_actuator_python.morph) · [`bending_objective.py`](example/bending_objective.py) | [`.cpp`](example/03_bending_actuator.cpp) | `bending_cpp` |
+| 04 三输入工作空间 | 通过 24 个压力工况最大化末端位姿工作空间 | [`.morph`](example/04_workspace3T.morph) | [`.morph`](example/04_workspace3T_python.morph) · [`workspace_objective.py`](example/workspace_objective.py) | [`.cpp`](example/04_workspace3T.cpp) | `workspace3T_cpp` |
+| 05 柔性夹爪 | 在体积分数为 40% 时最小化夹爪末端 Y 向位移 | [`.morph`](example/05_gripper.morph) | [`.morph`](example/05_gripper_python.morph) · [`gripper_objective.py`](example/gripper_objective.py) | [`.cpp`](example/05_gripper.cpp) | `gripper_cpp` |
+
+Python 版工作空间目标使用 24 个工况和三路压力的雅可比列。若调整压力范围或积分阶数，请同步修改任务中的采样工况和脚本的积分权重。形状优化每次运行时，体网格单元尺寸有小幅随机扰动。精确比较梯度时请使用同一份平衡状态存档。
 
 ### 运行 C++ 算例
 
+用 `examples` 一次构建全部五个程序，也可以单独构建表中的任一目标，例如 `bending_cpp`。
+
 ```sh
-cmake --build build --target bending_cpp -j 4
+cmake --build build --target examples -j 4
 ./build/bending_cpp check
 ./build/bending_cpp run --device cpu --iterations 1
 ```
 
-算例在 `define_task()` 中定义模型。**不带参数直接运行 `./build/bending_cpp` 需要两张 GPU**。此时文件末尾的 `main()` 执行以下代码。
+直接无参数启动时，前四个程序使用两张 GPU，夹爪程序使用一张 GPU。以下是 `bending_cpp` 的默认启动方式。
 
 ```cpp
 auto controller = define_task();
@@ -161,7 +167,7 @@ controller.optimize("cuda:0", 100);
 
 第二个参数将本次外层优化限制为 100 步。省略它即可持续优化。修改算例后重新编译 `bending_cpp`。自行编写 `main()` 时，可以直接链接 CMake 目标 `morphopt_kernel`。
 
-### 添加 Python 变量
+### 用 Python 定义目标函数
 
 在 Python 环境中安装 PyTorch、TorchFEA 和 NumPy。TorchFEA 的 `develop` 分支提供的 Python 包使用 Python 3.12 及以上版本、PyTorch 2.9.1 和 NumPy 2 及以上版本。Python 启动器默认用当前解释器执行回调，独立可执行文件默认从 `PATH` 查找 `python3`。两种方式都可以用 `MORPHOPT_PYTHON` 指定解释器。
 
@@ -171,15 +177,20 @@ export MORPHOPT_PYTHON="$(command -v python3)"
 ./build/morphopt run example/03_bending_actuator_python.morph --device cpu --iterations 1
 ```
 
-修改 [positive_ry.py](example/positive_ry.py) 即可自定义正压工况的响应。[示例任务](example/03_bending_actuator_python.morph)在 `params.objective_function.variables` 中按以下方式定义 `positive_ry`，再用 `-positive_ry + negative_ry` 将它与内置转角变量组合。
+在[弯曲任务](example/03_bending_actuator_python.morph)的 `params.objective_function` 中声明一个 Python 变量。`expression` 直接使用 [bending_objective.py](example/bending_objective.py) 返回的标量，函数内计算负压工况的末端转角减去正压工况的末端转角。
 
 ```json
 {
-  "type": "python",
-  "file": "positive_ry.py",
-  "function": "positive_ry",
-  "steps": ["load_case_1"],
-  "loads": []
+  "variables": {
+    "objective": {
+      "type": "python",
+      "function": "objective",
+      "steps": ["load_case_1", "load_case_2"],
+      "loads": [],
+      "file": "bending_objective.py"
+    }
+  },
+  "expression": "objective"
 }
 ```
 
@@ -229,7 +240,7 @@ cd MorphOpt
 
 ### 构建原生依赖与可执行文件
 
-在 Linux 下准备 CMake 3.20 及以上版本、支持 `std::format` 的 C++20 编译器，以及编译 TorchFEA 依赖所需的 C 编译器。安装 LibTorch、libzip、可重入版 Qhull 和 VTK 9.4 及以上版本的开发文件。TorchFEA 已包含 nlohmann/json。运行弯曲算例还需要 Gmsh 4.15 和支持离屏渲染的 OpenGL 环境。使用 CUDA 时需准备支持 CUDA 的 LibTorch 和相应的显卡驱动。
+在 Linux 下准备 CMake 3.20 及以上版本、C 编译器和支持 `std::format` 的 C++20 编译器。安装 LibTorch、可重入版 Qhull 和 VTK 9.4 及以上版本的开发文件。MorphOpt 从 [thirdparty/](thirdparty/) 编译并静态链接读写 NPZ 所需的 libzip 和 zlib。TorchFEA 已包含 nlohmann/json。运行弯曲算例还需要 Gmsh 4.15 和支持离屏渲染的 OpenGL 环境。使用 CUDA 时需准备支持 CUDA 的 LibTorch 和相应的显卡驱动。
 
 将 `LIBTORCH_ROOT` 设为本机 SDK 目录。TorchFEA 和 MorphOpt 应使用同一套 LibTorch，并确保 C++ ABI 一致。
 
@@ -279,11 +290,10 @@ ctest --test-dir build -L morphopt -LE ral --output-on-failure
 python -m pytest tests/python tests/ui
 ```
 
-测试 Python 回调和归档回读时，请在上面的 Python 环境中额外安装 CPGEO 和 PyVista。如果本地有[五个论文算例](docs/cpp-migration.md#原始-ui-任务)，请将 `MORPHOPT_TASK_DIR` 设为这些外部 `.morph` 文件所在的目录。没有这些文件时，省略该选项即可。
+测试 Python 回调和归档回读时，请在上面的 Python 环境中额外安装 CPGEO 和 PyVista。完整算例测试默认读取 [example/](example/) 下的五份任务。如需测试另一组同名文件，可以在 CMake 配置时指定 `-DMORPHOPT_TASK_DIR=/path/to/optimization`。
 
 ```sh
-cmake -S . -B build -DMORPHOPT_TEST_PYTHON="$(command -v python3)" \
-    -DMORPHOPT_TASK_DIR=/path/to/optimization
+cmake -S . -B build -DMORPHOPT_TEST_PYTHON="$(command -v python3)"
 cmake --build build -j 4
 ctest --test-dir build -L morphopt -j 4 --output-on-failure
 ```

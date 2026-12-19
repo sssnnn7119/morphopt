@@ -26,14 +26,19 @@ def test_expression_roundtrip_with_renamed_variable(app, suffix, tmp_path):
     editor = ObjectiveEditor()
     editor.set_problem(problem)
     assert editor.mode.currentIndex() == 1
-    assert editor.variables.expression.text() == "-positive_ry + negative_ry"
+    expected = "objective" if suffix else "-positive_ry + negative_ry"
+    assert editor.variables.expression.text() == expected
     card = editor.variables._cards.itemAt(0).widget()
     name = card.findChild(QLineEdit)
     name.setText("positive")
     name.editingFinished.emit()
     function = problem.objective.objective_function
-    assert function["expression"] == "-positive + negative_ry"
-    assert list(function["variables"]) == ["positive", "negative_ry"]
+    assert function["expression"] == (
+        "positive" if suffix else "-positive + negative_ry"
+    )
+    assert list(function["variables"]) == (
+        ["positive"] if suffix else ["positive", "negative_ry"]
+    )
     path = ProblemLibrary.save(problem, tmp_path / "renamed.morph")
     assert ProblemLibrary.load(path).objective.objective_function == function
     assert not DefinitionValidation(problem).collect()
@@ -43,20 +48,30 @@ def test_expression_roundtrip_with_renamed_variable(app, suffix, tmp_path):
 
 def test_python_file_to_inline_with_jacobian_and_case_rename(app, tmp_path):
     problem = ProblemLibrary.load(EXAMPLES / "03_bending_actuator_python.morph")
+    function = problem.objective.objective_function
+    variable = function["variables"]["objective"]
+    # Keep an independent term when the Python variable is removed with its case.
+    function["variables"]["negative_ry"] = {
+        "type": "displacement",
+        "step": "load_case_2",
+        "reference_point": "RP_1",
+        "component": "ry",
+    }
+    function["expression"] = "objective + negative_ry"
     editor = ObjectiveEditor()
     editor.set_problem(problem)
-    function = problem.objective.objective_function
-    variable = function["variables"]["positive_ry"]
     editor.variables._embed_script(variable)
     assert "file" not in variable
     card = editor.variables._cards.itemAt(0).widget()
     source = card.findChild(CodeEditor)
-    assert "def positive_ry" in source.body()
+    assert "def objective" in source.body()
     source.set_body(
         "raise AssertionError('must not run during check')\n" + source.body()
     )
     cases, loads = card.findChildren(JacobianLoadSelector)
     loads._checks["pressure_1[0]"].setChecked(True)
+    cases._checks["load_case_2"].setChecked(False)
+    assert variable["steps"] == ["load_case_1"]
     cases._checks["load_case_2"].setChecked(True)
     assert variable["loads"] == [["pressure_1", 0]]
     assert variable["steps"] == ["load_case_1", "load_case_2"]
@@ -111,12 +126,12 @@ def test_script_editor_and_mode_switch(app, monkeypatch, tmp_path):
         {"loads": [["pressure_1", 1]]},
         {"steps": []},
         {"function": "unknown"},
-        {"source": "def positive_ry(states):\n    ("},
+        {"source": "def objective(states):\n    ("},
     ],
 )
 def test_invalid_callback_is_highlighted(bad):
     problem = ProblemLibrary.load(EXAMPLES / "03_bending_actuator_python.morph")
-    variable = problem.objective.objective_function["variables"]["positive_ry"]
+    variable = problem.objective.objective_function["variables"]["objective"]
     variable["source"] = Path(variable.pop("file")).read_text()
     variable.update(bad)
     assert id(problem.objective) in DefinitionValidation(problem).collect()

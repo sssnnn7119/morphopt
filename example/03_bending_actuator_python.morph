@@ -204,23 +204,18 @@
         "params": {
           "objective_function": {
             "variables": {
-              "positive_ry": {
+              "objective": {
                 "type": "python",
-                "function": "positive_ry",
+                "function": "objective",
                 "steps": [
-                  "load_case_1"
+                  "load_case_1",
+                  "load_case_2"
                 ],
                 "loads": [],
-                "file": "positive_ry.py"
-              },
-              "negative_ry": {
-                "type": "displacement",
-                "step": "load_case_2",
-                "reference_point": "RP_1",
-                "component": "ry"
+                "file": "bending_objective.py"
               }
             },
-            "expression": "-positive_ry + negative_ry"
+            "expression": "objective"
           }
         },
         "children": []

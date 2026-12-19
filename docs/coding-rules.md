@@ -87,7 +87,7 @@ namespace morphopt
 |---|---|
 | `src/include/`、`src/kernel/` | 内核头文件与实现文件按相同的相对路径和文件名一一对应 |
 | `src/cli/` | 命令行入口、命令接口及其实现 |
-| `example/` | 可独立读取的 `.morph` 任务 |
+| `example/` | 可直接打开的 `.morph` 任务、同名的独立 C++ 算例和自定义变量脚本 |
 | `tests/unit/` | 按 `src/kernel/` 的相对路径组织独立组件测试 |
 | `tests/morphopt/` | 命令行、跨组件求解、归档和续算测试 |
 

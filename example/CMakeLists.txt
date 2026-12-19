@@ -1,0 +1,16 @@
+set(example_names extension twist bending workspace3T gripper)
+set(example_tasks 01_extension_actuator 02_twist_actuator 03_bending_actuator 04_workspace3T 05_gripper)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+
+add_custom_target(examples)
+foreach(name task IN ZIP_LISTS example_names example_tasks)
+    add_executable(${name}_cpp EXCLUDE_FROM_ALL ${task}.cpp)
+    target_link_libraries(${name}_cpp PRIVATE morphopt_cli)
+    add_dependencies(examples ${name}_cpp)
+endforeach()
+
+if(BUILD_TESTING)
+    set_property(TARGET examples PROPERTY EXCLUDE_FROM_ALL FALSE)
+    set(example_names "${example_names}" PARENT_SCOPE)
+    set(example_tasks "${example_tasks}" PARENT_SCOPE)
+endif()

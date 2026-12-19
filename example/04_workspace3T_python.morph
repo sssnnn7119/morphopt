@@ -1,0 +1,671 @@
+{
+  "label": "04_workspace3T_python",
+  "result_folder": "outputs/04_workspace3T_python",
+  "root": {
+    "kind": "problem",
+    "name": "04_workspace3T",
+    "params": {},
+    "children": [
+      {
+        "kind": "geometry",
+        "name": "Geometry",
+        "params": {},
+        "children": [
+          {
+            "kind": "part",
+            "name": "body",
+            "params": {
+              "type": "BoundaryPart",
+              "fea_seed_size": 1.0,
+              "mesh_order": 1,
+              "exterior_surface": "surface_0_All"
+            },
+            "children": [
+              {
+                "kind": "instance",
+                "name": "body-1",
+                "params": {
+                  "translation": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                },
+                "children": []
+              },
+              {
+                "kind": "surface",
+                "name": "",
+                "params": {
+                  "type": "cpgeo_cylinder",
+                  "is_updatable": true,
+                  "r0": 8.0,
+                  "length": 80.0,
+                  "seed_size": 1.0,
+                  "fix_end_caps": true,
+                  "init_location": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "perturbation_L": 10.0
+                },
+                "children": []
+              },
+              {
+                "kind": "surface",
+                "name": "",
+                "params": {
+                  "type": "cpgeo_cylinder",
+                  "is_updatable": true,
+                  "r0": 4.0,
+                  "length": 20.0,
+                  "seed_size": 1.0,
+                  "fix_end_caps": false,
+                  "init_location": [
+                    0.0,
+                    0.0,
+                    5.0
+                  ],
+                  "perturbation_L": -1.0
+                },
+                "children": []
+              },
+              {
+                "kind": "surface",
+                "name": "",
+                "params": {
+                  "type": "cpgeo_cylinder",
+                  "is_updatable": true,
+                  "r0": 4.0,
+                  "length": 20.0,
+                  "seed_size": 1.0,
+                  "fix_end_caps": false,
+                  "init_location": [
+                    0.0,
+                    0.0,
+                    30.0
+                  ],
+                  "perturbation_L": -1.0
+                },
+                "children": []
+              },
+              {
+                "kind": "surface",
+                "name": "",
+                "params": {
+                  "type": "cpgeo_cylinder",
+                  "is_updatable": true,
+                  "r0": 4.0,
+                  "length": 20.0,
+                  "seed_size": 1.0,
+                  "fix_end_caps": false,
+                  "init_location": [
+                    0.0,
+                    0.0,
+                    55.0
+                  ],
+                  "perturbation_L": -1.0
+                },
+                "children": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "kind": "loads",
+        "name": "Loads",
+        "params": {},
+        "children": [
+          {
+            "kind": "fea_component",
+            "name": "pressure_1",
+            "params": {
+              "type": "Pressure",
+              "instance_name": "body-1",
+              "surface_name": "surface_1_All"
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "pressure_2",
+            "params": {
+              "type": "Pressure",
+              "instance_name": "body-1",
+              "surface_name": "surface_2_All"
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "pressure_3",
+            "params": {
+              "type": "Pressure",
+              "instance_name": "body-1",
+              "surface_name": "surface_3_All"
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "base_fixed",
+            "params": {
+              "type": "BoundaryCondition",
+              "instance_name": "body-1",
+              "set_nodes_name": "surface_0_Bottom",
+              "index_dof": [
+                0,
+                1,
+                2
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "RP_tip",
+            "params": {
+              "type": "ReferencePoint",
+              "rp_location": [
+                0.0,
+                0.0,
+                80.0
+              ]
+            },
+            "children": []
+          },
+          {
+            "kind": "fea_component",
+            "name": "tip_coupling",
+            "params": {
+              "type": "Couple",
+              "rp_name": "RP_tip",
+              "instance_name": "body-1",
+              "set_nodes_name": "surface_0_Head"
+            },
+            "children": []
+          }
+        ]
+      },
+      {
+        "kind": "steps",
+        "name": "Load steps",
+        "params": {
+          "step_values": {
+            "workspace_1_case_1": {
+              "pressure_1": [
+                0.0
+              ],
+              "pressure_2": [
+                0.01267949192431123
+              ],
+              "pressure_3": [
+                0.01267949192431123
+              ]
+            },
+            "workspace_1_case_2": {
+              "pressure_1": [
+                0.0
+              ],
+              "pressure_2": [
+                0.01267949192431123
+              ],
+              "pressure_3": [
+                0.04732050807568877
+              ]
+            },
+            "workspace_1_case_3": {
+              "pressure_1": [
+                0.0
+              ],
+              "pressure_2": [
+                0.04732050807568877
+              ],
+              "pressure_3": [
+                0.01267949192431123
+              ]
+            },
+            "workspace_1_case_4": {
+              "pressure_1": [
+                0.0
+              ],
+              "pressure_2": [
+                0.04732050807568877
+              ],
+              "pressure_3": [
+                0.04732050807568877
+              ]
+            },
+            "workspace_1_case_5": {
+              "pressure_1": [
+                0.06
+              ],
+              "pressure_2": [
+                0.01267949192431123
+              ],
+              "pressure_3": [
+                0.01267949192431123
+              ]
+            },
+            "workspace_1_case_6": {
+              "pressure_1": [
+                0.06
+              ],
+              "pressure_2": [
+                0.01267949192431123
+              ],
+              "pressure_3": [
+                0.04732050807568877
+              ]
+            },
+            "workspace_1_case_7": {
+              "pressure_1": [
+                0.06
+              ],
+              "pressure_2": [
+                0.04732050807568877
+              ],
+              "pressure_3": [
+                0.01267949192431123
+              ]
+            },
+            "workspace_1_case_8": {
+              "pressure_1": [
+                0.06
+              ],
+              "pressure_2": [
+                0.04732050807568877
+              ],
+              "pressure_3": [
+                0.04732050807568877
+              ]
+            },
+            "workspace_1_case_9": {
+              "pressure_1": [
+                0.01267949192431123
+              ],
+              "pressure_2": [
+                0.0
+              ],
+              "pressure_3": [
+                0.01267949192431123
+              ]
+            },
+            "workspace_1_case_10": {
+              "pressure_1": [
+                0.04732050807568877
+              ],
+              "pressure_2": [
+                0.0
+              ],
+              "pressure_3": [
+                0.01267949192431123
+              ]
+            },
+            "workspace_1_case_11": {
+              "pressure_1": [
+                0.01267949192431123
+              ],
+              "pressure_2": [
+                0.0
+              ],
+              "pressure_3": [
+                0.04732050807568877
+              ]
+            },
+            "workspace_1_case_12": {
+              "pressure_1": [
+                0.04732050807568877
+              ],
+              "pressure_2": [
+                0.0
+              ],
+              "pressure_3": [
+                0.04732050807568877
+              ]
+            },
+            "workspace_1_case_13": {
+              "pressure_1": [
+                0.01267949192431123
+              ],
+              "pressure_2": [
+                0.06
+              ],
+              "pressure_3": [
+                0.01267949192431123
+              ]
+            },
+            "workspace_1_case_14": {
+              "pressure_1": [
+                0.04732050807568877
+              ],
+              "pressure_2": [
+                0.06
+              ],
+              "pressure_3": [
+                0.01267949192431123
+              ]
+            },
+            "workspace_1_case_15": {
+              "pressure_1": [
+                0.01267949192431123
+              ],
+              "pressure_2": [
+                0.06
+              ],
+              "pressure_3": [
+                0.04732050807568877
+              ]
+            },
+            "workspace_1_case_16": {
+              "pressure_1": [
+                0.04732050807568877
+              ],
+              "pressure_2": [
+                0.06
+              ],
+              "pressure_3": [
+                0.04732050807568877
+              ]
+            },
+            "workspace_1_case_17": {
+              "pressure_1": [
+                0.01267949192431123
+              ],
+              "pressure_2": [
+                0.01267949192431123
+              ],
+              "pressure_3": [
+                0.0
+              ]
+            },
+            "workspace_1_case_18": {
+              "pressure_1": [
+                0.01267949192431123
+              ],
+              "pressure_2": [
+                0.04732050807568877
+              ],
+              "pressure_3": [
+                0.0
+              ]
+            },
+            "workspace_1_case_19": {
+              "pressure_1": [
+                0.04732050807568877
+              ],
+              "pressure_2": [
+                0.01267949192431123
+              ],
+              "pressure_3": [
+                0.0
+              ]
+            },
+            "workspace_1_case_20": {
+              "pressure_1": [
+                0.04732050807568877
+              ],
+              "pressure_2": [
+                0.04732050807568877
+              ],
+              "pressure_3": [
+                0.0
+              ]
+            },
+            "workspace_1_case_21": {
+              "pressure_1": [
+                0.01267949192431123
+              ],
+              "pressure_2": [
+                0.01267949192431123
+              ],
+              "pressure_3": [
+                0.06
+              ]
+            },
+            "workspace_1_case_22": {
+              "pressure_1": [
+                0.01267949192431123
+              ],
+              "pressure_2": [
+                0.04732050807568877
+              ],
+              "pressure_3": [
+                0.06
+              ]
+            },
+            "workspace_1_case_23": {
+              "pressure_1": [
+                0.04732050807568877
+              ],
+              "pressure_2": [
+                0.01267949192431123
+              ],
+              "pressure_3": [
+                0.06
+              ]
+            },
+            "workspace_1_case_24": {
+              "pressure_1": [
+                0.04732050807568877
+              ],
+              "pressure_2": [
+                0.04732050807568877
+              ],
+              "pressure_3": [
+                0.06
+              ]
+            }
+          }
+        },
+        "children": []
+      },
+      {
+        "kind": "materials",
+        "name": "Materials",
+        "params": {},
+        "children": [
+          {
+            "kind": "material",
+            "name": "body_material",
+            "params": {
+              "type": "HomogeneousMaterial",
+              "part_name": "body",
+              "material_model": "NeoHookeanLnJ",
+              "mu": 0.482,
+              "kappa": 4.8,
+              "density": 1.08e-09,
+              "elementname": ""
+            },
+            "children": []
+          }
+        ]
+      },
+      {
+        "kind": "objective",
+        "name": "Objective Function",
+        "params": {
+          "objective_function": {
+            "variables": {
+              "objective": {
+                "type": "python",
+                "function": "objective",
+                "steps": [
+                  "workspace_1_case_1",
+                  "workspace_1_case_2",
+                  "workspace_1_case_3",
+                  "workspace_1_case_4",
+                  "workspace_1_case_5",
+                  "workspace_1_case_6",
+                  "workspace_1_case_7",
+                  "workspace_1_case_8",
+                  "workspace_1_case_9",
+                  "workspace_1_case_10",
+                  "workspace_1_case_11",
+                  "workspace_1_case_12",
+                  "workspace_1_case_13",
+                  "workspace_1_case_14",
+                  "workspace_1_case_15",
+                  "workspace_1_case_16",
+                  "workspace_1_case_17",
+                  "workspace_1_case_18",
+                  "workspace_1_case_19",
+                  "workspace_1_case_20",
+                  "workspace_1_case_21",
+                  "workspace_1_case_22",
+                  "workspace_1_case_23",
+                  "workspace_1_case_24"
+                ],
+                "loads": [
+                  [
+                    "pressure_1",
+                    0
+                  ],
+                  [
+                    "pressure_2",
+                    0
+                  ],
+                  [
+                    "pressure_3",
+                    0
+                  ]
+                ],
+                "file": "workspace_objective.py"
+              }
+            },
+            "expression": "objective"
+          }
+        },
+        "children": []
+      },
+      {
+        "kind": "solver",
+        "name": "Solver",
+        "params": {
+          "task_step_list": []
+        },
+        "children": []
+      },
+      {
+        "kind": "updater",
+        "name": "Updater",
+        "params": {
+          "geometry": [
+            {
+              "max_step_iter": 50,
+              "max_step_length": 0.2,
+              "update_strategy": {
+                "type": "AdaptiveShapeUpdate",
+                "params": {
+                  "max_solves": 3,
+                  "initial_tolerance": 0.05,
+                  "final_tolerance": 0.0,
+                  "tightening_increment": 0.0002,
+                  "violation_tolerance": 0.1,
+                  "weight_change_limit": 10.0
+                }
+              },
+              "objective_functions": [
+                {
+                  "type": "ShapeDerivative",
+                  "params": {}
+                }
+              ],
+              "constraints": [
+                {
+                  "type": "Fairness",
+                  "params": {
+                    "max_curvature": 1.0
+                  }
+                },
+                {
+                  "type": "Distance",
+                  "params": {
+                    "min_distance": [
+                      [
+                        2.5,
+                        2.5,
+                        2.5,
+                        2.5
+                      ],
+                      [
+                        2.5,
+                        2.5,
+                        2.5,
+                        2.5
+                      ],
+                      [
+                        2.5,
+                        2.5,
+                        2.5,
+                        2.5
+                      ],
+                      [
+                        2.5,
+                        2.5,
+                        2.5,
+                        2.5
+                      ]
+                    ]
+                  }
+                },
+                {
+                  "type": "Cylinder",
+                  "params": {
+                    "radius": 12.0,
+                    "height": 80.0,
+                    "bottom": 0.0
+                  }
+                }
+              ],
+              "symmetry_constraints": [
+                {
+                  "type": "CPGEOMirror",
+                  "params": {
+                    "plane": "xz",
+                    "offset": 0.0
+                  },
+                  "surface_index": 0
+                },
+                {
+                  "type": "CPGEOMirror",
+                  "params": {
+                    "plane": "xz",
+                    "offset": 0.0
+                  },
+                  "surface_index": 1
+                },
+                {
+                  "type": "CPGEOMirror",
+                  "params": {
+                    "plane": "xz",
+                    "offset": 0.0
+                  },
+                  "surface_index": 2
+                },
+                {
+                  "type": "CPGEOMirror",
+                  "params": {
+                    "plane": "xz",
+                    "offset": 0.0
+                  },
+                  "surface_index": 3
+                }
+              ],
+              "part_name": "body"
+            }
+          ],
+          "materials": []
+        },
+        "children": []
+      }
+    ]
+  }
+}

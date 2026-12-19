@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(MorphOpt LANGUAGES CXX)
+project(MorphOpt LANGUAGES C CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(MORPHOPT_PYTHON_PACKAGE "Enable the Python launcher and its packaging tests" ON)
 set(MORPHOPT_PYTHON_OUTPUT_DIRECTORY "" CACHE PATH "Executable staging directory supplied by setuptools")
@@ -13,7 +13,6 @@ find_path(LIBTORCH_ROOT include/ATen/ATen.h HINTS ENV LIBTORCH_ROOT "${MORPHOPT_
 find_path(CPGEO_INCLUDE cpgeo.h HINTS "${CPGEO_ROOT}/include" REQUIRED)
 find_library(CPGEO_LIBRARY cpgeo HINTS "${CPGEO_ROOT}/lib" "${CPGEO_ROOT}/build/lib" "${CPGEO_ROOT}/python/cpgeo/lib" REQUIRED)
 find_path(MORPHOPT_JSON_INCLUDE_DIR nlohmann/json.hpp HINTS "${TORCHFEA_ROOT}/thirdparty" REQUIRED)
-find_library(MORPHOPT_ZIP zip REQUIRED)
 find_library(MORPHOPT_QHULL qhull_r REQUIRED)
 # Locate native shared libraries directly, without VTK's optional wrapper packages.
 find_path(VTK_INCLUDE vtkPolyData.h PATH_SUFFIXES vtk vtk-9.6 vtk-9.5 vtk-9.4 REQUIRED)
@@ -26,6 +25,7 @@ endforeach()
 find_library(MORPHOPT_GMSH NAMES libgmsh.so.4.15 HINTS "${MORPHOPT_PREFIX}/lib")
 find_library(MORPHOPT_MKL NAMES libmkl_rt.so.3 libmkl_rt.so.2 mkl_rt HINTS "${MORPHOPT_PREFIX}/lib")
 find_package(Threads REQUIRED)
+add_subdirectory(thirdparty EXCLUDE_FROM_ALL)
 
 # Bundle the optional helper as text. Only custom variables launch an interpreter.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/python/objective.py)
@@ -49,7 +49,8 @@ target_link_libraries(morphopt_kernel PUBLIC "${CPGEO_LIBRARY}"
     # Keep all element and material registrations needed by the archive reader.
     -Wl,--whole-archive "${TORCHFEA_BUILD}/libtorchfea_kernel.a"
         -Wl,--no-whole-archive
-    "${MORPHOPT_ZIP}" "${MORPHOPT_QHULL}" ${VTK_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
+    "${MORPHOPT_QHULL}" ${VTK_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS}
+    PRIVATE libzip::zip)
 foreach(lib torch_cpu c10 torch_cuda)
     find_library(morphopt_${lib} ${lib} PATHS "${LIBTORCH_ROOT}/lib" NO_DEFAULT_PATH)
     if(morphopt_${lib})
@@ -85,9 +86,10 @@ else()
     set_target_properties(morphopt PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
 endif()
 install(TARGETS morphopt RUNTIME DESTINATION bin)
+install(FILES NOTICE.txt DESTINATION share/licenses/morphopt)
+
 include(CTest)
-add_executable(bending_cpp EXCLUDE_FROM_ALL example/03_bending_actuator.cpp)
-target_link_libraries(bending_cpp PRIVATE morphopt_cli)
+add_subdirectory(example)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
