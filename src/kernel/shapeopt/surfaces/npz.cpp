@@ -1,5 +1,5 @@
 #include "shapeopt/surfaces/npz.h"
-#include "optcore/task.h"
+#include "optcore/validation.h"
 
 #include <ATen/ATen.h>
 #include <zip.h>

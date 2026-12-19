@@ -20,6 +20,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <fstream>
+#include <numeric>
 #include <fcntl.h>
 #include <sys/prctl.h>
 #include <sys/eventfd.h>
@@ -121,8 +122,15 @@ namespace morphopt
     {
         for (const auto &[name, variable] : p_objective.m_python)
         {
-            p_request["python"][name] = {
-                {"source", variable.m_source}, {"function", variable.m_function}, {"steps", variable.m_steps}};
+            auto &spec = p_request["python"][name];
+            spec = {{"source", variable.m_source},
+                    {"function", variable.m_function},
+                    {"steps", variable.m_steps},
+                    {"loads", Json::object()}};
+            for (const auto &[load, index] : variable.m_loads)
+            {
+                spec["loads"][load].push_back(index);
+            }
         }
         fs::remove(m_folder / "values.json");
         fs::remove(m_folder / "gradient.npz");
@@ -177,24 +185,40 @@ namespace morphopt
     }
 
     at::Tensor PythonVariables::evaluate(const ObjectiveFunction &p_objective, const fs::path &p_folder, int p_step,
-                                         const torchfea::AssemblyDefinition &p_model, const DesignVariables &p_design,
+                                         const torchfea::AssemblyDefinition &p_model,
+                                         const torchfea::WorkCondition &p_condition, const DesignVariables &p_design,
                                          const at::Tensor &p_leaf, std::map<std::string, double> &p_values)
     {
         const auto number = std::to_string(p_step);
         Json request = {{"model", (p_folder / ("femodel_" + number + ".tfea")).string()},
                         {"fields", Json::array()},
                         {"steps", p_objective.m_steps},
-                        {"loads", p_objective.m_loads},
+                        {"layouts", Json::object()},
                         {"displacements", Json::object()}};
         for (const auto &step : p_objective.m_steps)
         {
             request["results"].push_back((p_folder / ("result_" + step + "_iter_" + number + ".tres")).string());
         }
-        for (const auto &load : p_objective.m_loads)
+        auto &layouts = request["layouts"];
+        for (const auto &[name, callback] : p_objective.m_python)
         {
-            if (p_model.get_loads().at(load)->get_type() == torchfea::SpringRpPointDefinition::m_type)
+            for (const auto &[load, index] : callback.m_loads)
             {
-                request["jacobian_columns"][load] = SpringToGround::m_jacobian_columns;
+                if (layouts.contains(load))
+                {
+                    continue;
+                }
+                const auto &parameters = p_condition.m_load_parameters.at(load);
+                if (parameters->get_type() == torchfea::SpringRpPointDefinition::m_type)
+                {
+                    layouts[load] = SpringToGround::m_jacobian_columns;
+                }
+                else
+                {
+                    std::vector<int64_t> order(parameters->m_values.numel());
+                    std::iota(order.begin(), order.end(), int64_t{0});
+                    layouts[load] = std::move(order);
+                }
             }
         }
         for (const auto &[op, name] : p_objective.m_terms)

@@ -59,7 +59,8 @@ int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
             // The editor can inspect an isolated part before materials and loads are defined.
             std::ifstream input(p_argv[2]);
             require(input.is_open(), "Cannot open part definition");
-            auto part = TaskParser::parse_mesh_part(Json::parse(input));
+            const auto request = Json::parse(input);
+            auto part = TaskParser::parse_part(request.at("part"), request.value("geometry", Json::array()));
             const auto output = fs::absolute(p_argv[3]);
             part->reinitialize(output.parent_path(), 0);
             torchfea::AssemblyDefinition model;

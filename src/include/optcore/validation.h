@@ -9,11 +9,5 @@ namespace morphopt::detail
     ///
     /// @param[in] p_valid Condition expected by the consuming component.
     /// @param[in] p_message Diagnostic on failure.
-    inline void require(bool p_valid, const std::string &p_message)
-    {
-        if (!p_valid)
-        {
-            throw std::invalid_argument(p_message);
-        }
-    }
+    void require(bool p_valid, const std::string &p_message);
 }

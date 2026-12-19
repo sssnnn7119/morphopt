@@ -27,19 +27,12 @@ namespace morphopt
         m_surface_sets.insert(prefix + "_All");
         m_node_sets.insert(prefix + "_All");
         if (const auto *cpgeo = dynamic_cast<const CPGEOSurface *>(p_surface.get());
-            (cpgeo && cpgeo->m_fix_end_caps) || dynamic_cast<const BspSurface *>(p_surface.get()))
+            (cpgeo && !cpgeo->m_initial.m_disks.empty()) || dynamic_cast<const BspSurface *>(p_surface.get()))
         {
             m_node_sets.insert(prefix + "_Bottom");
             m_node_sets.insert(prefix + "_Head");
         }
         m_surfaceinterfaces.push_back(std::move(p_surface));
-    }
-
-    void BoundaryPart::add_symmetry(const CPGEOSymmetryConstraint &p_constraint)
-    {
-        detail::require(p_constraint.m_surface_index < m_surfaceinterfaces.size(), "Invalid CPGEO symmetry surface");
-        auto &surface = dynamic_cast<CPGEOSurface &>(*m_surfaceinterfaces.at(p_constraint.m_surface_index));
-        surface.m_generators.push_back(p_constraint.m_transform);
     }
 
     void BoundaryPart::add_relation(SurfaceRelationConstraint p_relation)
@@ -70,24 +63,19 @@ namespace morphopt
         m_relations = std::move(ordered);
         for (const auto &relation : m_relations)
         {
-            const auto &leader = *m_surfaceinterfaces[relation.m_source];
-            auto &follower = *m_surfaceinterfaces[relation.m_target];
+            const auto &leader = static_cast<const ControlPointSurface &>(*m_surfaceinterfaces[relation.m_source]);
+            auto &follower = static_cast<ControlPointSurface &>(*m_surfaceinterfaces[relation.m_target]);
             follower.m_is_updatable = leader.m_is_updatable;
-            if (const auto *cpgeo = dynamic_cast<const CPGEOSurface *>(&leader))
+            follower.m_init_size = leader.m_init_size;
+            for (const auto *suffix : {"_Bottom", "_Head"})
             {
-                auto &copy = static_cast<CPGEOSurface &>(follower);
-                copy.m_fix_end_caps = cpgeo->m_fix_end_caps;
-                copy.m_seed_size = cpgeo->m_seed_size;
-                for (const auto *suffix : {"_Bottom", "_Head"})
+                if (m_node_sets.contains(leader.m_name + suffix))
                 {
-                    if (copy.m_fix_end_caps)
-                    {
-                        m_node_sets.insert(copy.m_name + suffix);
-                    }
-                    else
-                    {
-                        m_node_sets.erase(copy.m_name + suffix);
-                    }
+                    m_node_sets.insert(follower.m_name + suffix);
+                }
+                else
+                {
+                    m_node_sets.erase(follower.m_name + suffix);
                 }
             }
         }
@@ -146,7 +134,7 @@ namespace morphopt
                 }
                 else if (!mesh.is_discrete())
                 {
-                    mesh.reinitialize(dynamic_cast<const CPGEOSurface &>(*surface));
+                    mesh.reinitialize(static_cast<const CPGEOSurface &>(*surface).m_init_size);
                 }
                 continue;
             }
@@ -165,7 +153,9 @@ namespace morphopt
             }
             else
             {
-                m_meshes.emplace_back(dynamic_cast<const CPGEOSurface &>(*surface), checkpoint);
+                auto &cpgeo = dynamic_cast<CPGEOSurface &>(*surface);
+                m_meshes.emplace_back(cpgeo, checkpoint);
+                cpgeo.m_initial = {};
             }
         }
         for (const auto &relation : m_relations)
@@ -191,7 +181,7 @@ namespace morphopt
     {
         /// Bind the unmodified CAD boundary and find the two fixed end regions.
         /// @param[in,out] p_mesh Surface with volume correspondence to populate.
-        /// @param[in] p_surface Cylinder definition.
+        /// @param[in] p_spec Registered boundary surface.
         /// @param[in,out] p_part Meshed TorchFEA definition.
         void bind_nodes(ControlMesh &p_mesh, const BaseSurface &p_spec, torchfea::PartDefinition &p_part)
         {
@@ -230,11 +220,11 @@ namespace morphopt
                 }
                 return;
             }
-            const auto &p_surface = dynamic_cast<const CPGEOSurface &>(p_spec);
             if (p_mesh.m_disks.empty())
             {
                 return;
             }
+            const auto spacing = static_cast<const CPGEOSurface &>(p_spec).m_init_size;
             const auto &state = *p_mesh.m_snapshot;
             const auto &group = *state.m_options.m_constraints;
             std::vector<bool> fixed(state.m_control_mesh.m_vertex_count);
@@ -259,7 +249,7 @@ namespace morphopt
                 {
                     const double x = p[0] - disk[0], y = p[1] - disk[1], z = p[2] - disk[2];
                     const auto axial = x * axis[0] + y * axis[1] + z * axis[2];
-                    return std::abs(axial) < .5 * std::min(p_surface.m_seed_size, length) &&
+                    return std::abs(axial) < .5 * std::min(spacing, length) &&
                            x * x + y * y + z * z - axial * axial <= (disk[3] + .001) * (disk[3] + .001);
                 };
                 std::vector<int64_t> ids;
@@ -289,7 +279,7 @@ namespace morphopt
                 }
                 detail::require(ids.size() >= 3, "Insufficient end cap nodes");
                 std::sort(ids.begin(), ids.end());
-                p_part.add_node_set(std::move(ids), p_surface.m_name + (i ? "_Head" : "_Bottom"));
+                p_part.add_node_set(std::move(ids), p_spec.m_name + (i ? "_Head" : "_Bottom"));
             }
         }
     }

@@ -1,5 +1,7 @@
 #include "optcore/history.h"
 
+#include "optcore/validation.h"
+
 #include <algorithm>
 #include <ctime>
 #include <fcntl.h>

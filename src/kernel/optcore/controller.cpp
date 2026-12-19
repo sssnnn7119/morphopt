@@ -48,7 +48,8 @@ namespace morphopt
         : m_label(std::move(p_label)), m_result_folder(std::move(p_result_folder)), m_params(std::move(p_params)),
           m_solver(std::move(p_solver)), m_updater(std::move(p_updater)), m_objfun(std::move(p_objective))
     {
-        detail::require(!m_label.empty() && !m_result_folder.empty(), "Invalid execution settings");
+        detail::require(!m_result_folder.empty(), "Invalid execution settings");
+        check_name(m_label);
         detail::require(!m_params.m_geometry.interfaces().empty(), "Missing geometry parts");
         m_params.m_feamodel.validate(m_params.m_geometry);
         m_params.m_materials.validate(m_params.m_geometry);
@@ -63,7 +64,6 @@ namespace morphopt
                             "Unknown updater target: " + name);
         }
         m_objfun.validate(m_params.m_feamodel);
-        check_name(m_label);
         for (const auto &part : m_params.m_geometry.interfaces())
         {
             check_name(part->m_name);
@@ -191,23 +191,23 @@ namespace morphopt
         this->m_updater.update_variables();
         auto t4 = Clock::now();
         using Seconds = std::chrono::duration<double>;
-        Json time = {{"init", Seconds(t1 - t0).count()},
-                     {"fea", Seconds(t2 - t1).count()},
-                     {"sens", Seconds(sensitivity_done - t2).count()},
-                     {"update", Seconds(t4 - t3).count()}};
+        const auto init_time = Seconds(t1 - t0).count();
+        const auto fea_time = Seconds(t2 - t1).count();
+        const auto sens_time = Seconds(sensitivity_done - t2).count();
+        const auto update_time = Seconds(t4 - t3).count();
         info(std::format("Iteration: {}", index + 1));
         info(std::format("Loss: {:.6f}", this->m_objfun.m_value));
-        info(std::format("Time Breakdown:"));
-        info(std::format("  Initialization Time: {:.2f} seconds", Seconds(t1 - t0).count()));
-        info(std::format("  FEA Time: {:.2f} seconds", Seconds(t2 - t1).count()));
-        info(std::format("  Sensitivity Time: {:.2f} seconds", Seconds(sensitivity_done - t2).count()));
-        info(std::format("  Update Time: {:.2f} seconds", Seconds(t4 - t3).count()));
+        info("Time Breakdown:");
+        info(std::format("  Initialization Time: {:.2f} seconds", init_time));
+        info(std::format("  FEA Time: {:.2f} seconds", fea_time));
+        info(std::format("  Sensitivity Time: {:.2f} seconds", sens_time));
+        info(std::format("  Update Time: {:.2f} seconds", update_time));
         info(std::format("  Total Time: {:.2f} seconds", Seconds((sensitivity_done - t0) + (t4 - t3)).count()));
         info(std::string(50, '-'));
         return {{"iteration", index + 1},
                 {"objective", this->m_objfun.m_value},
                 {"metrics", this->m_objfun.m_metrics},
-                {"time", std::move(time)},
+                {"time", {{"init", init_time}, {"fea", fea_time}, {"sens", sens_time}, {"update", update_time}}},
                 {"num_elements", this->m_params.m_num_elements},
                 {"num_nodes", this->m_params.m_num_nodes},
                 {"optimizers", this->m_updater.history_data()}};

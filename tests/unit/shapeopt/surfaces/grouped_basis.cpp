@@ -32,9 +32,9 @@ namespace
 int main()
 {
     using namespace morphopt;
-    CPGEOSurface surface("surface_0", true, 4., 10., 1.5, {1., 2., 0.}, -1., true);
-    surface.m_generators.push_back(CPGEORotationalSymmetryConstraint(0, {0, 0, 1}, 3, {1., 2., 0.}).m_transform);
-    ControlMesh mesh(surface, {});
+    auto surface = CPGEOSurface::initialize_cylinder("surface_0", true, 4., 10., 1.5, {1., 2., 0.}, -1., true);
+    surface->add_constraint(CPGEORotationalSymmetryConstraint({0, 0, 1}, 3, {1., 2., 0.}));
+    ControlMesh mesh(*surface, {});
     ShapeSamples samples(mesh, at::zeros_like(mesh.control_points()), at::Device("cpu"), true, true);
     check_transpose(samples);
     const auto &map = mesh.m_snapshot->m_symmetry;

@@ -170,13 +170,14 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
                 assert movement.max() > 1e-6
 
 
-def run(binary: str, source: Path, folder: Path) -> None:
+def run(binary: str, source: Path, folder: Path, cuda_device: str | None = None) -> None:
     """Run a native solve without Python or exercise mixed objective recovery.
 
     Args:
         binary (str): Built executable.
         source (Path): Full example task.
         folder (Path): Temporary result parent.
+        cuda_device: Run both independent load cases concurrently on this GPU.
 
     Returns:
         None. Verifies the completed artifact tree.
@@ -192,7 +193,7 @@ def run(binary: str, source: Path, folder: Path) -> None:
     variable = nodes["objective"]["params"]["objective_function"]["variables"][
         "positive_ry"
     ]
-    path = folder / "cpu.morph"
+    path = folder / "bending.morph"
     native = variable["type"] == "displacement"
     command = [
         binary,
@@ -201,14 +202,21 @@ def run(binary: str, source: Path, folder: Path) -> None:
         "--iterations",
         "1" if native else "3",
         "--device",
-        "cpu",
-        "--output",
+        cuda_device or "cpu",
     ]
+    if cuda_device:
+        # Both workers must enter the first material evaluation in a fresh process.
+        command.extend(["--solver-devices", f"{cuda_device},{cuda_device}"])
+    command.append("--output")
     if native:
         path.write_text(json.dumps(task))
         env = dict(os.environ, PATH="/missing", MORPHOPT_PYTHON="/missing/python")
         subprocess.run([*command, str(folder)], env=env, check=True)
         root = next(folder.glob(task["label"] + "_T*"))
+        if cuda_device:
+            log = (root / "log/torchfea.log").read_text()
+            for worker in (1, 2):
+                assert f"worker={worker} device={cuda_device}] finished converged=yes" in log
         verify(root, 1)
         return
     marker = folder / "fail_once"
@@ -270,4 +278,4 @@ def run(binary: str, source: Path, folder: Path) -> None:
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
-        run(sys.argv[1], Path(sys.argv[2]), Path(directory))
+        run(sys.argv[1], Path(sys.argv[2]), Path(directory), *sys.argv[3:])

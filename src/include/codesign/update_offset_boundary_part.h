@@ -16,9 +16,6 @@ namespace morphopt
         /// @param[in] p_length Maximum displacement in model units.
         /// @param[in] p_strategy Subproblem schedule.
         UpdaterOffsetBoundaryPart(const std::shared_ptr<OffsetBoundaryPart> &p_part, int p_iterations, double p_length,
-                                  std::unique_ptr<UpdateStrategy> p_strategy)
-            : UpdaterBoundaryPart(p_part, p_iterations, p_length, std::move(p_strategy))
-        {
-        }
+                                  std::unique_ptr<UpdateStrategy> p_strategy);
     };
 }

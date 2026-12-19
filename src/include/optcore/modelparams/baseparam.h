@@ -2,14 +2,46 @@
 
 #include "optcore/validation.h"
 
+#include <ATen/core/Tensor.h>
+
 #include <map>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+namespace torchfea
+{
+    struct AssemblyDefinition;
+}
+
 namespace morphopt
 {
+    /// One named component of a geometry, FEA or material collection.
+    class BaseModelComponent
+    {
+    public:
+        const std::string m_name; ///< Registration name within the owning collection.
+
+        /// Release a component through its collection's base type.
+        virtual ~BaseModelComponent() = default;
+
+        /// Collect the current independent coordinates for the adjoint.
+        /// @return Component design tensor or an undefined tensor for a fixed component.
+        virtual at::Tensor obtain_design_sensitivity_vars() const;
+
+        /// Bind a differentiable design to the temporary assembly at the solved point.
+        /// @param[in] p_design Component variables in their original shape.
+        /// @param[in,out] p_model Local TorchFEA definition.
+        virtual void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const;
+
+    protected:
+        /// Assign a generated registration name.
+        ///
+        /// @param[in] p_name Name assigned by the owning collection.
+        explicit BaseModelComponent(std::string p_name);
+    };
+
     /// Own named interfaces in their original registration order.
     ///
     /// @tparam Component Common base of the interfaces in this collection.

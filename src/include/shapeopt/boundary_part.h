@@ -24,11 +24,6 @@ namespace morphopt
 
         std::vector<SurfaceRelationConstraint> m_relations; ///< Rigid surface copies, in dependency order.
 
-        /// Register a symmetry generator on the designated CPGEO surface.
-        ///
-        /// @param[in] p_constraint Target index and rigid transformation.
-        void add_symmetry(const CPGEOSymmetryConstraint &p_constraint);
-
         /// Bind one follower to a source with the same parameterization.
         ///
         /// @param[in] p_relation Rigid transformation in part coordinates.

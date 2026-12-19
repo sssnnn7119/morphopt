@@ -41,7 +41,10 @@ namespace morphopt
         /// Append a physical objective in registration order.
         ///
         /// @param[in] p_objective Owned model of the design change.
-        void add_objective(std::unique_ptr<BaseObjective> p_objective);
+        void add_objective(std::unique_ptr<BaseObjective> p_objective)
+        {
+            register_objective(m_obj_funcs, std::move(p_objective));
+        }
 
         /// Restore the objective histories before the next outer iteration.
         ///
@@ -53,11 +56,6 @@ namespace morphopt
         ///
         /// @param[in] p_constraint Owned penalty definition.
         void add_constraint(std::unique_ptr<BaseConstraints> p_constraint);
-
-        /// Register a symmetry generator on its target control surface.
-        ///
-        /// @param[in] p_constraint Rigid transformation and target index.
-        void add_symmetry(const CPGEOSymmetryConstraint &p_constraint);
 
         /// Release frozen sampling data if a solve was interrupted.
         ~UpdaterBoundaryPart() override;

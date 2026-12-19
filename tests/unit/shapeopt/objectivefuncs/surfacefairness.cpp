@@ -32,8 +32,7 @@ int main()
 {
     using namespace morphopt;
     const BoundaryPart part("part", "surface_0_All", 1., 1);
-    auto surface = std::make_shared<BspSurface>("surface_0");
-    surface->initialize_cylinder(2., 16., 1.);
+    std::shared_ptr<BspSurface> surface = BspSurface::initialize_cylinder("surface_0", true, 2., 16., 1.);
     // Identity stencils let the five controls directly prescribe u, v, uu, uv and vv at this sample.
     const auto initial = at::zeros({5, 3}, at::kDouble);
     initial[0][0] = 1.;

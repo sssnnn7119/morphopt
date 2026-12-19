@@ -185,6 +185,8 @@ Edit [positive_ry.py](example/positive_ry.py) to change the positive-pressure re
 
 Each Python variable requires exactly one of `file` or inline `source`. MorphOpt resolves relative paths from the `.morph` directory and reads the script as UTF-8. Set `function` to the name of a top-level function with the signature `fn(states)` or `fn(states, design)`. Return a scalar tensor with its gradient graph intact. MorphOpt reuses a separate Python process across iterations.
 
+Use `steps` to select the states passed to this function. Leave `loads` empty for a displacement or rotation. For a derivative with respect to the Y component of a force, set `"loads": [["force_1", 1]]` and read `states["load_case_1"].jacobian["force_1"][:, 1]`. MorphOpt computes each requested column once per step, even when several variables use it. Each function sees only its declared loads. Matrices keep the original zero-based task indices, with zeros in unselected columns. These zeros are placeholders, so select every column the function uses.
+
 MorphOpt copies the script to `scripts/morphopt_assets/` in the result directory. If you use inline `source`, MorphOpt writes it to a `.py` file there. The archived variable uses `file` in both cases. The archive excludes imported modules, so keep them available in the Python environment.
 
 `check` validates the syntax and function name without running the callback. **Only run or resume trusted tasks.** Python code executes with your user permissions.

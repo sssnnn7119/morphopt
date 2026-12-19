@@ -173,7 +173,7 @@ class CPGEOSphereSurfaceNode(SurfaceNode):
     is_updatable = True
     backend_class: ClassVar[str] = "CPGEOSurface"
     label_key: ClassVar[str] = "ui.schema.catalog.surface.cpgeo_sphere.label"
-    factory: ClassVar[str] = "CPGEO.initialize_Sphere"
+    factory: ClassVar[str] = "CPGEO.initialize_sphere"
     Defaults = CONSTANT.UI.SCHEMA_FIELDS.SURFACES.CPGEO_SPHERE
     r0: float | str
     seed_size: float | str

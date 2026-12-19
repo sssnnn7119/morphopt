@@ -85,12 +85,13 @@ namespace morphopt
 
 | 路径 | 职责 |
 |---|---|
-| `src/include/`、`src/kernel/` | 头文件和实现沿用基线模块路径 |
-| `src/cli/` | 命令行入口与结果报告 |
+| `src/include/`、`src/kernel/` | 内核头文件与实现文件按相同的相对路径和文件名一一对应 |
+| `src/cli/` | 命令行入口、命令接口及其实现 |
 | `example/` | 可独立读取的 `.morph` 任务 |
 | `tests/unit/` | 按 `src/kernel/` 的相对路径组织独立组件测试 |
 | `tests/morphopt/` | 命令行、跨组件求解、归档和续算测试 |
 
+- 同一模块的声明和实现集中在对应的 `.h` 和 `.cpp` 文件中。例如，`TaskParser` 的解析方法统一在 `optcore/task_parser.cpp` 实现。模板定义保留在所属模块的头文件中。
 - 头文件直接包含声明所需依赖。私有头用 `#pragma once`。
 - `.cpp` 首先包含对应头文件。其余按项目头、第三方头、标准库头分组，组间空行，组内按路径排序。仅实现需要的依赖放在源文件。
 - 私有头相对 `src/include/` 引用，如 `"optcore/updaters.h"`。内核使用 `morphopt` 命名空间，跨文件实现细节使用 `morphopt::detail`。单个源文件的局部实现放入匿名命名空间。禁止在头文件里写 `using namespace`。

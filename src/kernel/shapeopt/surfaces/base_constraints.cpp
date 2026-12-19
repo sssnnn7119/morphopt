@@ -48,7 +48,7 @@ namespace morphopt
     {
         const auto &source = p_meshes.at(m_source);
         auto &target = p_meshes.at(m_target);
-        detail::require((source.m_bsp && target.m_bsp) || (source.m_model && target.m_model),
+        detail::require((source.m_bsp && target.m_bsp) || (source.m_model && !target.m_bsp),
                         "Related surfaces must use the same control point model");
         target.m_volume_ids.clear();
         target.m_faces = source.m_faces;

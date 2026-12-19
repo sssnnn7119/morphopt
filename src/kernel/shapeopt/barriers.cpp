@@ -1,6 +1,6 @@
 #include "shapeopt/barriers.h"
 
-#include "optcore/task.h"
+#include "optcore/validation.h"
 
 #include <ATen/ATen.h>
 

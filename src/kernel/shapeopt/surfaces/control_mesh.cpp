@@ -1,23 +1,18 @@
 #include "shapeopt/surfaces/control_mesh.h"
-#include "shapeopt/surfaces/npz.h"
-#include "shapeopt/surfaces/mesh_surface.h"
+
 #include "shapeopt/surfaces/bsp_surface.h"
+#include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/surfaces/mesh_surface.h"
+#include "shapeopt/surfaces/npz.h"
+
 #include <ATen/ATen.h>
-#include <libqhull_r/qhull_ra.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <limits>
-#include <numbers>
 
 namespace morphopt
 {
-    void check_cpgeo(cpgeo_status p_status, const char *p_operation)
-    {
-        detail::require(p_status == CPGEO_OK,
-                        std::string("CPGEO ") + p_operation + " failed (" + std::to_string(p_status) + ")");
-    }
-
     namespace
     {
         /// Freeze the control state before an update or archive write.
@@ -29,116 +24,22 @@ namespace morphopt
             check_cpgeo(cpgeo_snapshot_create(p_model, &value), "snapshot");
             return Snapshot(value, cpgeo_snapshot_destroy);
         }
-
-        /// Test the physical area influenced by controls at triangle centers.
-        /// @param[in] p_mesh Current surface after the previous update.
-        /// @return Whether the largest support is over five times the smallest.
-        bool imbalanced(const ControlMesh &p_mesh)
-        {
-            auto state = snapshot(p_mesh.m_model.get());
-            const auto &mesh = state->m_control_mesh;
-            auto positions = p_mesh.evaluate(state->m_reference_nodes, mesh.m_vertex_count);
-            std::vector<Point> centers(mesh.m_triangle_count);
-            std::vector<double> support(mesh.m_vertex_count);
-            for (size_t i = 0; i < centers.size(); ++i)
-            {
-                auto &q = centers[i];
-                for (int j = 0; j < 3; ++j)
-                {
-                    for (int k = 0; k < 3; ++k)
-                    {
-                        q[k] += state->m_reference_nodes[3 * mesh.m_triangles[3 * i + j] + k];
-                    }
-                }
-                double length = std::hypot(q[0], q[1], q[2]);
-                for (auto &v : q)
-                {
-                    v /= length;
-                }
-            }
-            auto map = p_mesh.basis(centers, CPGEO_BASIS_VALUE);
-            for (size_t i = 0; i < centers.size(); ++i)
-            {
-                const auto *ids = mesh.m_triangles + 3 * i;
-                auto a = positions[ids[1]], b = positions[ids[2]];
-                for (int k = 0; k < 3; ++k)
-                {
-                    a[k] -= positions[ids[0]][k];
-                    b[k] -= positions[ids[0]][k];
-                }
-                double area =
-                    std::hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]);
-                for (auto j = map->m_query_point_offsets[i]; j < map->m_query_point_offsets[i + 1]; ++j)
-                {
-                    support[map->m_control_indices[j]] += area;
-                }
-            }
-            auto [lo, hi] = std::minmax_element(support.begin(), support.end());
-            return *hi > 5 * *lo;
-        }
-
-        /// Triangulate one disk with the same planar Delaunay rule used by the Python task.
-        /// @param[in] p_xy Cap vertices in local order.
-        /// @param[in] p_ids Corresponding control indices.
-        /// @param[in] p_top Reverse the winding of the upper cap.
-        /// @param[out] p_faces Connectivity including the cap.
-        void cap(std::vector<std::array<double, 2>> &p_xy, const std::vector<int> &p_ids, bool p_top,
-                 std::vector<Face> &p_faces)
-        {
-            qhT context{};
-            auto *qh = &context;
-            qh_zero(qh, stderr);
-            char flags[] = "qhull d Qbb Qc Qz Qt Q12";
-            int status = qh_new_qhull(qh, 2, p_xy.size(), p_xy.front().data(), false, flags, nullptr, stderr);
-            if (!status)
-            {
-                facetT *facet;
-                FORALLfacets
-                {
-                    if (facet->upperdelaunay)
-                    {
-                        continue;
-                    }
-                    vertexT *vertex, **vertexp;
-                    Face ids{};
-                    int n = 0;
-                    FOREACHvertex_(facet->vertices)
-                    {
-                        ids[n++] = qh_pointid(qh, vertex->point);
-                    }
-                    auto a = p_xy[ids[0]], b = p_xy[ids[1]], c = p_xy[ids[2]];
-                    bool positive = (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]);
-                    if (positive == p_top)
-                    {
-                        std::swap(ids[0], ids[2]);
-                    }
-                    p_faces.push_back({p_ids[ids[0]], p_ids[ids[1]], p_ids[ids[2]]});
-                }
-            }
-            qh_freeqhull(qh, !qh_ALL);
-            int left, total;
-            qh_memfreeshort(qh, &left, &total);
-            detail::require(!status, "Cannot triangulate cylinder cap");
-        }
     }
 
     ControlMesh::ControlMesh(const CPGEOSurface &p_surface, const fs::path &p_checkpoint)
     {
+        if (p_surface.m_is_follower)
+        {
+            return;
+        }
         cpgeo_surface *model = nullptr;
         cpgeo_surface_options options = CPGEO_SURFACE_OPTIONS_INIT;
         cpgeo_symmetry_group group = CPGEO_SYMMETRY_GROUP_INIT;
-        const double seed = p_surface.m_seed_size;
-        group.m_spacing = seed;
+        group.m_spacing = p_surface.m_init_size;
         options.m_constraints = &group;
         const auto &generators = p_surface.m_generators;
         group.m_generators = generators.empty() ? nullptr : generators.front().data();
         group.m_generator_count = generators.size();
-        auto create = [&](const std::vector<Point> &points, const std::vector<Face> &faces)
-        {
-            cpgeo_mesh mesh{points.size(), points.front().data(), faces.size(), faces.front().data()};
-            options.m_influence_count = std::min<size_t>(20, points.size() - 1);
-            check_cpgeo(cpgeo_surface_create(&mesh, &options, &model), "create control mesh");
-        };
         if (!p_checkpoint.empty())
         {
             auto arrays = load_npz(p_checkpoint);
@@ -169,7 +70,7 @@ namespace morphopt
                        transforms.data_ptr<double>(), group.m_fixed_count};
                 options.m_restored_map = &map;
             }
-            if (p_surface.m_fix_end_caps)
+            if (arrays.contains("cap_disks"))
             {
                 const auto &disks = arrays.at("cap_disks");
                 detail::require(disks.numel() == 8, "Invalid end caps");
@@ -179,120 +80,20 @@ namespace morphopt
             check_cpgeo(cpgeo_surface_create_with_reference(&mesh, &options, refs.data_ptr<double>(), &model),
                         "restore");
         }
-        else if (p_surface.m_is_sphere)
-        {
-            // Use the Python Fibonacci lattice and triangulate in the unit sphere frame.
-            const auto radius = p_surface.m_r0;
-            const auto count = std::floor(4 * std::numbers::pi * radius * radius / (seed * seed));
-            detail::require(count >= 4 && count <= std::numeric_limits<int32_t>::max(),
-                            "Invalid sphere control count for radius and seed size");
-            std::vector<Point> points(static_cast<size_t>(count));
-            for (size_t i = 0; i < points.size(); ++i)
-            {
-                const double index = i + .5;
-                const auto phi = std::acos(1 - 2 * index / count) + 1e-9;
-                const auto theta = std::numbers::pi * (1 + std::sqrt(5.)) * index;
-                points[i] = {-std::cos(theta) * std::sin(phi), std::sin(theta) * std::sin(phi), std::cos(phi)};
-            }
-            const cpgeo_mesh *value = nullptr;
-            check_cpgeo(cpgeo_triangulate_reference(points.front().data(), points.size(), &value),
-                        "triangulate sphere");
-            std::unique_ptr<const cpgeo_mesh, decltype(&cpgeo_mesh_destroy)> mesh(value, cpgeo_mesh_destroy);
-            // Reference triangles wind outward. Control meshes use the opposite winding.
-            std::vector<Face> faces(mesh->m_triangle_count);
-            for (size_t i = 0; i < faces.size(); ++i)
-            {
-                const auto *face = mesh->m_triangles + 3 * i;
-                faces[i] = {face[2], face[1], face[0]};
-            }
-            for (auto &point : points)
-            {
-                for (int axis = 0; axis < 3; ++axis)
-                {
-                    point[axis] = p_surface.m_init_location[axis] + radius * point[axis];
-                }
-            }
-            create(points, faces);
-        }
         else
         {
-            const auto &origin = p_surface.m_init_location;
-            const double tau = 2 * std::numbers::pi;
-            const int n = std::max(3, int(std::nearbyint(tau * p_surface.m_r0 / seed)));
-            const int layers = std::max(1, int(std::nearbyint(p_surface.m_length / seed)));
-            std::vector<Point> points;
-            std::vector<Face> faces;
-            std::vector<int> fixed;
-            std::vector<std::array<double, 4>> disks;
-            auto ring = [&](double p_z, double p_radius, int p_count)
-            {
-                for (int j = 0; j < p_count; ++j)
-                {
-                    double angle = -tau * j / p_count;
-                    points.push_back({origin[0] + p_radius * std::cos(angle), origin[1] + p_radius * std::sin(angle),
-                                      origin[2] + p_z});
-                }
-            };
-            for (int i = 0; i <= layers; ++i)
-            {
-                const double z = p_surface.m_length * i / layers;
-                double radius = p_surface.m_r0;
-                if (p_surface.m_perturbation_L > 0)
-                {
-                    radius *= 1 + 0.04 * std::cos(2 * (z / p_surface.m_length) * std::numbers::pi *
-                                                  (p_surface.m_length / p_surface.m_perturbation_L));
-                }
-                ring(z, radius, n);
-                if (i < layers)
-                {
-                    for (int j = 0; j < n; ++j)
-                    {
-                        int a = i * n + j, b = i * n + (j + 1) % n;
-                        faces.push_back({a, b, a + n});
-                        faces.push_back({b, b + n, a + n});
-                    }
-                }
-            }
-            for (int i : {0, layers})
-            {
-                const double z = i ? p_surface.m_length : 0;
-                const double radius = points[i * n][0] - origin[0];
-                disks.push_back({origin[0], origin[1], origin[2] + z, radius});
-                std::vector<int> ids;
-                for (int j = 0; j < n; ++j)
-                {
-                    ids.push_back(i * n + j);
-                }
-                const int start = points.size();
-                ring(z, 0, 1);
-                const int count = std::max(1, int(std::nearbyint(radius / seed)));
-                for (int k = 1; k < count; ++k)
-                {
-                    double r = radius * k / count;
-                    ring(z, r, std::max(3, int(std::nearbyint(tau * r / seed))));
-                }
-                for (int j = start; j < int(points.size()); ++j)
-                {
-                    ids.push_back(j);
-                }
-                fixed.insert(fixed.end(), ids.begin(), ids.end());
-                std::vector<std::array<double, 2>> xy;
-                for (int j : ids)
-                {
-                    xy.push_back({points[j][0], points[j][1]});
-                }
-                cap(xy, ids, i != 0, faces);
-            }
-            if (p_surface.m_fix_end_caps)
-            {
-                group.m_fixed_control_indices = fixed.data();
-                group.m_fixed_count = fixed.size();
-                m_disks = std::move(disks);
-            }
-            create(points, faces);
+            const auto &initial = p_surface.m_initial;
+            detail::require(!initial.m_points.empty(), "Initial control mesh already consumed: " + p_surface.m_name);
+            cpgeo_mesh mesh{initial.m_points.size(), initial.m_points.front().data(), initial.m_faces.size(),
+                            initial.m_faces.front().data()};
+            group.m_fixed_control_indices = initial.m_fixed.data();
+            group.m_fixed_count = initial.m_fixed.size();
+            options.m_influence_count = std::min<size_t>(20, mesh.m_vertex_count - 1);
+            check_cpgeo(cpgeo_surface_create(&mesh, &options, &model), "create control mesh");
+            m_disks = initial.m_disks;
         }
         m_model.reset(model);
-        reinitialize(p_surface, p_checkpoint.empty());
+        reinitialize(p_surface.m_init_size, p_checkpoint.empty());
     }
 
     std::vector<Point> ControlMesh::evaluate(const double *p_points, size_t p_count) const
@@ -313,19 +114,65 @@ namespace morphopt
         return Basis(result, cpgeo_basis_value_destroy);
     }
 
-    void ControlMesh::reinitialize(const CPGEOSurface &p_surface, bool p_first)
+    void ControlMesh::reinitialize(double p_spacing, bool p_first)
     {
-        const auto seed = p_surface.m_seed_size;
-        m_rebuilt = p_first || imbalanced(*this);
+        auto refresh = [&]
+        {
+            m_snapshot = snapshot(m_model.get());
+            m_evaluated = evaluate(m_snapshot->m_reference_nodes, m_snapshot->m_control_mesh.m_vertex_count);
+        };
+        m_rebuilt = p_first;
+        if (!p_first)
+        {
+            // Reuse the current knots and positions when the support areas remain balanced.
+            refresh();
+            const auto &mesh = m_snapshot->m_control_mesh;
+            std::vector<Point> centers(mesh.m_triangle_count);
+            std::vector<double> support(mesh.m_vertex_count);
+            for (size_t i = 0; i < centers.size(); ++i)
+            {
+                auto &q = centers[i];
+                for (int j = 0; j < 3; ++j)
+                {
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        q[k] += m_snapshot->m_reference_nodes[3 * mesh.m_triangles[3 * i + j] + k];
+                    }
+                }
+                double length = std::hypot(q[0], q[1], q[2]);
+                for (auto &v : q)
+                {
+                    v /= length;
+                }
+            }
+            auto map = basis(centers, CPGEO_BASIS_VALUE);
+            for (size_t i = 0; i < centers.size(); ++i)
+            {
+                const auto *ids = mesh.m_triangles + 3 * i;
+                auto a = m_evaluated[ids[1]], b = m_evaluated[ids[2]];
+                for (int k = 0; k < 3; ++k)
+                {
+                    a[k] -= m_evaluated[ids[0]][k];
+                    b[k] -= m_evaluated[ids[0]][k];
+                }
+                double area =
+                    std::hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]);
+                for (auto j = map->m_query_point_offsets[i]; j < map->m_query_point_offsets[i + 1]; ++j)
+                {
+                    support[map->m_control_indices[j]] += area;
+                }
+            }
+            auto [lo, hi] = std::minmax_element(support.begin(), support.end());
+            m_rebuilt = *hi > 5 * *lo;
+        }
         if (m_rebuilt)
         {
-            cpgeo_reconstruction_options options{{seed, 4}, 1, 0.1};
+            cpgeo_reconstruction_options options{{p_spacing, 4}, 1, 0.1};
             check_cpgeo(cpgeo_surface_reconstruct(m_model.get(), &options), "reconstruct");
+            refresh();
         }
-        m_snapshot = snapshot(m_model.get());
-        m_evaluated = evaluate(m_snapshot->m_reference_nodes, m_snapshot->m_control_mesh.m_vertex_count);
         const cpgeo_mesh *value = nullptr;
-        cpgeo_sampling_options sampling{seed, 2};
+        cpgeo_sampling_options sampling{p_spacing, 2};
         check_cpgeo(cpgeo_surface_sample_reference_mesh(m_model.get(), &sampling, nullptr, 0, 0, &value), "sample");
         std::unique_ptr<const cpgeo_mesh, decltype(&cpgeo_mesh_destroy)> mesh(value, cpgeo_mesh_destroy);
         m_reference.resize(mesh->m_vertex_count);
@@ -333,6 +180,85 @@ namespace morphopt
         std::memcpy(m_reference.data(), mesh->m_vertices, m_reference.size() * sizeof(Point));
         std::memcpy(m_faces.data(), mesh->m_triangles, m_faces.size() * sizeof(Face));
         m_nodes = evaluate(mesh->m_vertices, mesh->m_vertex_count);
+    }
+
+    ControlMesh::ControlMesh(std::shared_ptr<BspSurface> p_surface, const fs::path &p_checkpoint)
+        : m_bsp(std::move(p_surface))
+    {
+        auto &surface = *m_bsp;
+        if (surface.m_is_follower)
+        {
+            return;
+        }
+        surface.m_initial_controls = surface.project(surface.m_controls);
+        if (!p_checkpoint.empty())
+        {
+            auto state = load_npz(p_checkpoint);
+            const auto &controls = state.at("control_points");
+            detail::require(controls.sizes() == surface.m_controls.sizes() &&
+                                state.at("degree").item<int>() == surface.m_degree &&
+                                state.at("size").equal(at::tensor({surface.m_rows, surface.m_columns}, at::kLong)),
+                            "Mismatched BSP control net");
+            surface.m_controls = controls.to(at::kDouble);
+        }
+        else
+        {
+            surface.m_controls = surface.m_initial_controls;
+        }
+        const int rows = surface.m_rows, columns = surface.m_columns;
+        std::tie(m_indices, m_weights) = surface.basis(rows, columns);
+        // Clockwise rings close without a duplicate seam. The cap centers stay on the end planes.
+        for (int j = 0; j < columns; ++j)
+        {
+            const int next = (j + 1) % columns;
+            for (int i = 0; i < rows - 1; ++i)
+            {
+                const int a = i * columns + j, b = i * columns + next;
+                m_faces.push_back({a, a + columns, b + columns});
+                m_faces.push_back({a, b + columns, b});
+            }
+            const int top = (rows - 1) * columns;
+            m_faces.push_back({rows * columns, j, next});
+            m_faces.push_back({rows * columns + 1, top + next, top + j});
+        }
+        sample_bsp();
+    }
+
+    Tensor ControlMesh::bsp_points(const Tensor &p_controls) const
+    {
+        const auto n = m_bsp->m_columns;
+        const auto side = GroupedBasis(m_indices, m_weights.narrow(0, 0, 1))(p_controls).squeeze(1);
+        return at::cat({side, side.narrow(0, 0, n).mean(0, true), side.narrow(0, side.size(0) - n, n).mean(0, true)});
+    }
+
+    void ControlMesh::sample_bsp()
+    {
+        const auto nodes = bsp_points(m_bsp->m_controls).contiguous();
+        m_nodes.resize(nodes.size(0));
+        std::memcpy(m_nodes.data(), nodes.data_ptr<double>(), nodes.nbytes());
+    }
+
+    Tensor ControlMesh::node_normals(const Tensor &p_controls) const
+    {
+        if (is_discrete())
+        {
+            return vertex_geometry().second.to(p_controls.device());
+        }
+        const auto field =
+            m_bsp ? GroupedBasis(m_indices, m_weights.narrow(0, 0, 3))(p_controls)
+                  : GroupedBasis(*basis(m_reference, CPGEO_BASIS_FIRST), false, p_controls.device())(p_controls);
+        auto normals = at::cross(field.select(1, 1), field.select(1, 0), 1);
+        normals = normals / normals.norm(2, 1, true);
+        if (!m_bsp)
+        {
+            return normals;
+        }
+        // Rigid followers may tilt the cylinder. Both cap normals follow its original axis.
+        const auto &initial = m_bsp->m_initial_controls;
+        const auto width = m_bsp->m_columns;
+        auto axis = initial.narrow(0, initial.size(0) - width, width).mean(0) - initial.narrow(0, 0, width).mean(0);
+        axis = (axis / axis.norm()).to(normals.options());
+        return at::cat({normals, at::stack({axis, -axis})});
     }
 
     ControlMesh::ControlMesh(const MeshSurface &p_surface) : m_nodes(p_surface.m_vertices), m_faces(p_surface.m_faces)

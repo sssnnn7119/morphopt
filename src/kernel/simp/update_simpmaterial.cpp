@@ -15,11 +15,6 @@ namespace morphopt
         this->m_update_strategy = std::move(p_strategy);
     }
 
-    void UpdaterSIMPMaterial::add_objective(std::unique_ptr<MaterialObjective> p_objective)
-    {
-        register_objective(m_objectives, std::move(p_objective));
-    }
-
     void UpdaterSIMPMaterial::add_constraint(std::unique_ptr<MaterialConstraint> p_constraint)
     {
         detail::require(p_constraint != nullptr, "Missing material constraint");

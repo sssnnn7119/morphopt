@@ -1,6 +1,6 @@
 #pragma once
 
-#include "optcore/modelparams/base_model_component.h"
+#include "optcore/modelparams/baseparam.h"
 
 #include <cstddef>
 #include <vector>

@@ -18,7 +18,7 @@ namespace morphopt
         /// Identify the objective before registration.
         ///
         /// @param[in] p_name Objective class name.
-        explicit MaterialObjective(std::string p_name) : m_name(std::move(p_name)) {}
+        explicit MaterialObjective(std::string p_name);
 
         /// Release the objective through the owning updater.
         virtual ~MaterialObjective() = default;
@@ -61,7 +61,7 @@ namespace morphopt
         /// Name a material penalty.
         ///
         /// @param[in] p_name Constraint type.
-        explicit MaterialConstraint(std::string p_name) : m_name(std::move(p_name)) {}
+        explicit MaterialConstraint(std::string p_name);
 
         /// Release the penalty through the owning updater.
         virtual ~MaterialConstraint() = default;

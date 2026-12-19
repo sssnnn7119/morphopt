@@ -28,12 +28,12 @@ namespace morphopt
         Barrier m_barrier; ///< Per-constraint transition, surcharge and peak.
 
         /// Release a constraint through its owning updater.
-        virtual ~BaseConstraints() = default;
+        virtual ~BaseConstraints();
 
         /// Request second derivatives at the curvature quadrature points.
         ///
         /// @return True for constraints that consume curvature samples.
-        [[nodiscard]] virtual bool requires_curvature() const { return false; }
+        [[nodiscard]] virtual bool requires_curvature() const;
 
         /// Bind the frozen reference geometry for one update.
         ///
@@ -70,7 +70,7 @@ namespace morphopt
         std::string m_name; ///< Objective type with its registration index.
 
         /// Release an objective through its owning updater.
-        virtual ~BaseObjective() = default;
+        virtual ~BaseObjective();
 
         /// Observe the current control field and its physical gradients.
         ///

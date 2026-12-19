@@ -12,15 +12,8 @@ namespace morphopt
     class BspSurface;
     class MeshSurface;
     namespace fs = std::filesystem;
-    using Point = std::array<double, 3>;
-    using Face = std::array<int32_t, 3>;
     using Basis = std::unique_ptr<const cpgeo_basis_value, decltype(&cpgeo_basis_value_destroy)>;
     using Snapshot = std::unique_ptr<const cpgeo_snapshot, decltype(&cpgeo_snapshot_destroy)>;
-
-    /// Check an operation on a native control surface.
-    /// @param[in] p_status CPGEO return code.
-    /// @param[in] p_operation Name used in diagnostics.
-    void check_cpgeo(cpgeo_status p_status, const char *p_operation);
 
     /// Native surface, frozen pre-update state and volume correspondence.
     struct ControlMesh
@@ -89,9 +82,9 @@ namespace morphopt
         ControlMesh(const CPGEOSurface &p_surface, const fs::path &p_checkpoint);
 
         /// Check area balance and resample the surface.
-        /// @param[in] p_surface Current parameters.
+        /// @param[in] p_spacing Target spacing for reconstruction and sampling.
         /// @param[in] p_first Whether the initial control mesh still needs reconstruction.
-        void reinitialize(const CPGEOSurface &p_surface, bool p_first = false);
+        void reinitialize(double p_spacing, bool p_first = false);
 
         /// Evaluate the physical surface at unit reference points.
         /// @param[in] p_points Packed xyz positions.

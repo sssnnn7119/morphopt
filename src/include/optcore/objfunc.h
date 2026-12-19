@@ -68,7 +68,7 @@ namespace morphopt
         std::map<std::string, Displacement> m_displacements; ///< Built-in responses sent to the Python process.
         std::string m_expression;
         std::vector<std::string> m_steps;
-        std::vector<std::string> m_loads;
+        std::vector<std::string> m_loads; ///< Whole Jacobian blocks requested by native objectives.
 
         std::vector<std::pair<char, std::string>> m_terms; ///< Signed terms sent to the Python process.
 
@@ -87,11 +87,10 @@ namespace morphopt
         ///
         /// @param[in] p_steps Required load cases.
         /// @param[in] p_python Inline variables evaluated by the interpreter.
-        /// @param[in] p_loads Load Jacobians required by the variables.
         /// @param[in] p_displacements Built-in variables evaluated alongside the Python functions.
         /// @param[in] p_terms Ordered signs and names from the expression.
         ObjectiveFunction(std::vector<std::string> p_steps, std::map<std::string, PythonVariable> p_python,
-                          std::vector<std::string> p_loads, std::map<std::string, Displacement> p_displacements,
+                          std::map<std::string, Displacement> p_displacements,
                           std::vector<std::pair<char, std::string>> p_terms);
 
         /// Check objective dependencies against registered model components.

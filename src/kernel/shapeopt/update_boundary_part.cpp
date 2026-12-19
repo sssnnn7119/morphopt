@@ -22,11 +22,6 @@ namespace morphopt
         m_update_strategy = std::move(p_strategy);
     }
 
-    void UpdaterBoundaryPart::add_objective(std::unique_ptr<BaseObjective> p_objective)
-    {
-        register_objective(m_obj_funcs, std::move(p_objective));
-    }
-
     void UpdaterBoundaryPart::add_constraint(std::unique_ptr<BaseConstraints> p_constraint)
     {
         detail::require(p_constraint && !p_constraint->m_barrier.m_name.empty(), "Missing shape constraint");
@@ -37,11 +32,6 @@ namespace morphopt
         }
         p_constraint->m_barrier.m_name = register_constraint(p_constraint->m_barrier.m_name);
         m_constraints_funcs.push_back(std::move(p_constraint));
-    }
-
-    void UpdaterBoundaryPart::add_symmetry(const CPGEOSymmetryConstraint &p_constraint)
-    {
-        this->part()->add_symmetry(p_constraint);
     }
 
     UpdaterBoundaryPart::~UpdaterBoundaryPart() = default;

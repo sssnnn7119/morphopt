@@ -1,3 +1,4 @@
+#include "shapeopt/surfaces/control_mesh.h"
 #include "shapeopt/surfaces/mesh_surface.h"
 
 #include <ATen/ATen.h>

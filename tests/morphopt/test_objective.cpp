@@ -37,10 +37,22 @@ namespace
                                 "def response(states):\n"
                                 "    s = states['pull']\n"
                                 "    j = s.jacobian['anchor'][0]\n"
+                                "    assert j.shape == (5,) and j[0] == 0 and 'force' not in s.jacobian\n"
                                 "    return s.gc[0] * (j[1] + 2*j[2])\n",
                                 {"pull"},
                                 {{"anchor", 1}, {"anchor", 2}}};
-        ObjectiveFunction objective({"pull"}, {{"response", callback}}, {"anchor"}, {}, {{'+', "response"}});
+        // Share column 1 with the first callback and request two other columns only here.
+        PythonVariable other{"check",
+                             "def check(states):\n"
+                             "    s = states['pull']\n"
+                             "    j = s.jacobian['anchor'][0]\n"
+                             "    assert abs(j[0] + .05) < 1e-10 and j[2] == 0\n"
+                             "    assert abs(s.jacobian['force'][0, 0] - .5) < 1e-10\n"
+                             "    return s.gc[0] * (j[1] + 1)\n",
+                             {"pull"},
+                             {{"anchor", 1}, {"anchor", 0}, {"force", 0}}};
+        ObjectiveFunction objective({"pull"}, {{"response", callback}, {"other", other}}, {},
+                                    {{'+', "response"}, {'+', "other"}});
         objective.validate(fea);
         const auto &tip = fea.interface("tip");
         DesignVariables design;
@@ -291,7 +303,7 @@ int main(int p_argc, char **p_argv)
             }
         }
         variable.m_source = "def direct(states):\n    return states['load_case_1'].jacobian['pressure_1'][0,0]\n";
-        mixed.m_objfun.m_loads = {"pressure_1"};
+        variable.m_loads = {{"pressure_1", 0}};
         auto jac = mixed.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
         Objective jacobian({"load_case_1"}, [](const Objective::States &states, const morphopt::DesignVariables &)
                            { return states.at("load_case_1").m_jacobian.at("pressure_1")[0][0]; }, {"pressure_1"});

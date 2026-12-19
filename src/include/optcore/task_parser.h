@@ -28,15 +28,9 @@ namespace morphopt
         /// Decode a part including all assembly placements and surfaces.
         ///
         /// @param[in] p_part Named part node.
-        /// @param[in] p_updates Optional geometry updates used to align periodic control rows.
+        /// @param[in] p_updates Geometry updates defining grid divisibility, symmetries and surface relations.
         /// @return Part ready for shared ownership by the geometry collection.
         static std::shared_ptr<Part> parse_part(const Json &p_part, const Json &p_updates = Json::array());
-
-        /// Build one part with the symmetries that affect its initial mesh.
-        ///
-        /// @param[in] p_request Part node and geometry updates supplied by the editor.
-        /// @return Part ready for meshing without a complete solver or optimization setup.
-        static std::shared_ptr<Part> parse_mesh_part(const Json &p_request);
 
     private:
         Json m_document;                   ///< Device-independent task definition.
@@ -93,11 +87,11 @@ namespace morphopt
         static std::unique_ptr<UpdaterBoundaryPart> parse_boundary_update(const Json &p_update,
                                                                           const std::shared_ptr<BoundaryPart> &p_part);
 
-        /// Bind surface constraints in task order before initial meshing.
+        /// Register one symmetry or relation once all surfaces of a part are available.
         ///
         /// @param[in,out] p_part Target boundary geometry.
-        /// @param[in] p_constraints Symmetry generators and surface relations.
-        static void bind_symmetries(BoundaryPart &p_part, const Json &p_constraints);
+        /// @param[in] p_constraint Surface indices and parameters for this rule.
+        static void bind_symmetry(BoundaryPart &p_part, const Json &p_constraint);
 
         /// Decode scalar responses and their expression.
         ///

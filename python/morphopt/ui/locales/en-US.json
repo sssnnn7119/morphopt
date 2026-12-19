@@ -1400,7 +1400,7 @@
   "ui.widgets.objective_editor.mode_change": "Switching will replace the current objective and metrics. Continue?",
   "ui.widgets.objective_editor.variables": "Variables",
   "ui.widgets.objective_editor.expression": "Expression",
-  "ui.widgets.objective_editor.expression_help": "Combine all variables using + or −. Python functions receive the selected states and return a differentiable scalar tensor. Select load components to request their Jacobians.",
+  "ui.widgets.objective_editor.expression_help": "Combine variables using + or −. Python functions receive the selected states and return a differentiable scalar. Only checked Jacobian columns are computed. Unchecked columns keep their positions and contain zeros.",
   "ui.widgets.objective_editor.variable_name": "Variable name",
   "ui.widgets.objective_editor.variable_name_error": "Use a unique name starting with a letter or underscore, followed by letters, digits or underscores.",
   "ui.widgets.objective_editor.python_variable": "Python script",

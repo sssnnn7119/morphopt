@@ -25,30 +25,6 @@ namespace morphopt
             return at::dot(p_a.flatten(), p_b.flatten());
         }
 
-        /// Render the unconditioned weighted objective at the accepted point.
-        ///
-        /// @param[in] p_updater Frozen shape coefficients.
-        /// @param[in] p_terms Objective and unweighted penalty values.
-        /// @param[in] p_step One-based inner iteration.
-        void log_status(const BaseUpdater &p_updater, const std::vector<Tensor> &p_terms, int p_step)
-        {
-            double total = p_terms.front().item<double>();
-            std::string columns = "| Iteration | Total | " + p_updater.m_objective_name + " |";
-            std::string values = std::format(" {:.8e} |", total);
-            for (size_t i = 0; i < p_updater.m_constraint_weights.size(); ++i)
-            {
-                const auto &term = p_updater.m_constraint_weights[i];
-                double value = term.m_value * p_terms[i + 1].item<double>();
-                total += value;
-                columns += " " + term.m_name + " |";
-                values += std::format(" {:.8e} |", value);
-            }
-            log_message(
-                "optcore.updaters",
-                std::format("\n{}\n| {}/{} | {:.8e} |{}", columns, p_step, p_updater.m_max_step_iter, total, values),
-                "DEBUG");
-        }
-
         /// Positive-curvature pairs retained by one L-BFGS solve.
         class LBFGSHistory
         {
@@ -125,7 +101,7 @@ namespace morphopt
             std::vector<Tensor> m_terms; ///< Detached objective and penalties for status output.
         };
 
-        /// Objective evaluation and Armijo search shared by inner optimizers.
+        /// Objective evaluation for the subproblem.
         struct BaseOpt
         {
             BaseUpdater &m_updater; ///< Borrowed for a single solve.
@@ -160,34 +136,6 @@ namespace morphopt
                 }
                 return Evaluation{p_point, value, std::move(gradient), std::move(terms)};
             }
-
-            /// Backtrack from a trial factor, leaving rejected coordinates untouched.
-            ///
-            /// @param[in] p_current Last accepted evaluation.
-            /// @param[in] p_direction Search direction.
-            /// @param[in] p_maximum Largest absolute direction component.
-            /// @param[in,out] p_alpha Trial factor, zero on exhaustion.
-            /// @return Accepted evaluation or no value if the search failed.
-            [[nodiscard]] std::optional<Evaluation> line_search_backtracking(const Evaluation &p_current,
-                                                                             const Tensor &p_direction,
-                                                                             double p_maximum, double &p_alpha) const
-            {
-                const double slope = control_dot(p_current.m_gradient, p_direction).item<double>();
-                while (true)
-                {
-                    auto next = p_current.m_point + p_alpha * p_direction;
-                    if (auto trial = this->evaluate(next, p_current.m_value + 1e-4 * p_alpha * slope))
-                    {
-                        return trial;
-                    }
-                    p_alpha *= 0.2;
-                    if (p_alpha * p_maximum < 1e-14)
-                    {
-                        p_alpha = 0;
-                        return std::nullopt;
-                    }
-                }
-            }
         };
 
         /// One fresh limited-memory optimizer per subproblem.
@@ -210,22 +158,31 @@ namespace morphopt
                 }
                 const double maximum = direction.abs().max().item<double>();
                 double alpha = this->m_history.empty() && maximum > 0 ? 1. / maximum : 1.;
-                auto trial = this->line_search_backtracking(p_current, direction, maximum, alpha);
-                if (!trial)
+                const double slope = control_dot(gradient, direction).item<double>();
+                // Backtrack without modifying the accepted point until Armijo is satisfied.
+                while (true)
                 {
-                    this->m_history.clear();
-                    return 0;
+                    auto next = p_current.m_point + alpha * direction;
+                    if (auto trial = this->evaluate(next, p_current.m_value + 1e-4 * alpha * slope))
+                    {
+                        if (alpha * maximum <= 1e-10)
+                        {
+                            this->m_history.clear();
+                        }
+                        else
+                        {
+                            this->m_history.observe(next - p_current.m_point, trial->m_gradient - gradient);
+                        }
+                        p_current = std::move(*trial);
+                        return alpha * maximum;
+                    }
+                    alpha *= 0.2;
+                    if (alpha * maximum < 1e-14)
+                    {
+                        this->m_history.clear();
+                        return 0.;
+                    }
                 }
-                if (alpha * maximum <= 1e-10)
-                {
-                    this->m_history.clear();
-                }
-                else
-                {
-                    this->m_history.observe(trial->m_point - p_current.m_point, trial->m_gradient - gradient);
-                }
-                p_current = std::move(*trial);
-                return alpha * maximum;
             }
         };
     };
@@ -280,7 +237,22 @@ namespace morphopt
             }
             if (steps % 10 == 0)
             {
-                log_status(*this, current->m_terms, steps);
+                // Report the weighted objective before conditioning at the accepted point.
+                const auto &terms = current->m_terms;
+                double total = terms.front().item<double>();
+                std::string columns = "| Iteration | Total | " + m_objective_name + " |";
+                std::string values = std::format(" {:.8e} |", total);
+                for (size_t i = 0; i < m_constraint_weights.size(); ++i)
+                {
+                    const auto &term = m_constraint_weights[i];
+                    const double value = term.m_value * terms[i + 1].item<double>();
+                    total += value;
+                    columns += " " + term.m_name + " |";
+                    values += std::format(" {:.8e} |", value);
+                }
+                log_message("optcore.updaters",
+                            std::format("\n{}\n| {}/{} | {:.8e} |{}", columns, steps, m_max_step_iter, total, values),
+                            "DEBUG");
             }
         }
         return current->m_point;
@@ -297,16 +269,6 @@ namespace morphopt
                 {"solves", this->m_solve_count},
                 {"constraint_weights", std::move(weights)},
                 {"update_strategy_state", this->m_update_strategy->history_data()}};
-    }
-
-    void Updaters::add_geometry(std::unique_ptr<BaseUpdater> p_update)
-    {
-        add_updater(std::move(p_update), BaseUpdater::Kind::Geometry);
-    }
-
-    void Updaters::add_material(std::unique_ptr<BaseUpdater> p_update)
-    {
-        add_updater(std::move(p_update), BaseUpdater::Kind::Materials);
     }
 
     void Updaters::add_updater(std::unique_ptr<BaseUpdater> p_update, BaseUpdater::Kind p_kind)

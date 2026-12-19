@@ -34,8 +34,15 @@ Controller define_task()
     auto part =
         std::make_shared<BoundaryPart>("actuator", "surface_0_All", /*seed=*/1., /*order=*/1, std::move(instances));
     // Name, updatable, radius, length, control point spacing, base center, perturbation wavelength, fixed end caps.
-    part->add_surface(make_unique<CPGEOSurface>("surface_0", true, 8., 80., 1., std::array{0., 0., 0.}, 10., true));
-    part->add_surface(make_unique<CPGEOSurface>("surface_1", true, 4., 74., 1., std::array{0., 0., 3.}, 10., false));
+    auto outer = CPGEOSurface::initialize_cylinder("surface_0", true, 8., 80., 1., {0., 0., 0.}, 10., true);
+    auto inner = CPGEOSurface::initialize_cylinder("surface_1", true, 4., 74., 1., {0., 0., 3.}, 10., false);
+    for (auto *surface : {outer.get(), inner.get()})
+    {
+        surface->add_constraint(CPGEOMirrorConstraint{"xz", 0.});
+        surface->add_constraint(CPGEOMirrorConstraint{"xy", 40.});
+    }
+    part->add_surface(std::move(outer));
+    part->add_surface(std::move(inner));
     params.m_geometry.add_part(part);
 
     // 3. Apply internal pressure, couple the tip to a reference point, fix the base and enable self-contact.
@@ -81,15 +88,10 @@ Controller define_task()
     auto update = make_unique<UpdaterBoundaryPart>(part, /*iterations=*/50, /*length=*/0.5, std::move(strategy));
     update->add_objective(make_unique<ShapeDerivative>());
 
-    // 8. Constrain curvature, clearance and the cylindrical envelope. Enforce symmetry across two planes.
+    // 8. Constrain curvature, clearance and the cylindrical envelope.
     update->add_constraint(make_unique<Fairness>(1.));
     update->add_constraint(make_unique<Distance>(std::vector<std::vector<double>>{{2.5, 2.5}, {2.5, 2.5}}));
     update->add_constraint(make_unique<Cylinder>(/*radius=*/10., /*height=*/80., /*bottom=*/0.));
-    for (std::size_t index = 0; index < 2; ++index)
-    {
-        update->add_symmetry(CPGEOMirrorConstraint{index, "xz", 0.});
-        update->add_symmetry(CPGEOMirrorConstraint{index, "xy", 40.});
-    }
     Updaters updates;
     updates.add_geometry(std::move(update));
 

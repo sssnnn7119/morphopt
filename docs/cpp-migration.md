@@ -9,10 +9,10 @@
 | 组件 | 当前职责 |
 |---|---|
 | [`src/cli/command.cpp`](../src/cli/command.cpp) | 文件任务和 C++ 算例共用 `check`、`run`、`resume` 命令的参数解析和配置检查 |
-| [`optcore/task_parser`](../src/include/optcore/task_parser.h) | `TaskParser` 读取任务 JSON、解析表达式、构造 C++ 组件并把任务定义交给 `History` |
+| [`optcore/task_parser`](../src/include/optcore/task_parser.h) | [`TaskParser` 的实现](../src/kernel/optcore/task_parser.cpp)集中处理任务 JSON、资产路径、组件构造和目标表达式，并把任务定义交给 `History` |
 | [`optcore/controller`](../src/kernel/optcore/controller.cpp) | `Controller::optimize` 新建任务或手动续算，调用 `step` 和 `save` 管理外层迭代 |
 | `optcore/modelparams/params` | `Params` 组合几何、有限元和材料三个集合，负责 `reinitialize`、`create_feamodel` 和 `save` |
-| `optcore/modelparams/baseparam` | `BaseParams` 负责注册、按名称查询和按声明顺序遍历组件 |
+| `optcore/modelparams/baseparam` | `BaseModelComponent` 定义组件的设计变量接口，`BaseParams` 负责注册、按名称查询和按声明顺序遍历组件 |
 | `optcore/modelparams/geometry`、`parts/base_part` | `GeometryParams::generate` 创建装配，`Part::add_to_assembly` 登记部件及其实例 |
 | `optcore/modelparams/feaparams`、`fea/` | `FEAParams::create_fea` 调用各组件的 `modify_fea` 完成注册。`work_condition` 通过 `load_parameters` 组装指定工况 |
 | `optcore/modelparams/materialsparams`、`materials/` | 按部件或单元块分配均质材料和 SIMP 材料，绑定本构模型和设计参数 |
@@ -73,7 +73,7 @@ C++ 直接调用 CPGEO 的 C 接口和 TorchFEA 的 C++ 内核、CAD 及灵敏�
 
 ### 与 Python 版的对应关系
 
-头文件和实现分别在 `src/include/` 与 `src/kernel/` 下沿用原 Python 模块路径。纯参数类型和简单内联实现只保留头文件。
+内核沿用原 Python 模块划分。`src/include/` 下的每个头文件在 `src/kernel/` 下都有同路径、同名的实现文件。模板、参数类型和内联方法放在所属模块的头文件内。命令行接口和实现放在 `src/cli/`。
 
 - 部署单元为 `.morph` 任务和一个 `morphopt` 可执行文件。程序直接链接原生库。自定义变量的辅助脚本作为文本随程序打包，只有任务包含 `python` 变量时才运行解释器。
 - `Controller::optimize` 在当前进程内连续运行，期间一直使用同一组对象。每步先保存模型和工况结果，最后提交历史记录。直接调用和命令行启动都在优化开始时设置 MKL、Gmsh 和 OpenMP 的缺省值，保留用户设置的环境变量。
@@ -109,6 +109,10 @@ const auto new_dir = controller.optimize("cuda:0", /*count=*/5, /*start_step=*/1
 调用 `controller.m_solver.set_devices({})` 可恢复单个工作线程跟随主设备的设置。省略起始步时，从最后一次已提交的更新继续。回退到其他步号时重新加载控制器，避免复用内存里后续步骤的设计。
 
 `Controller` 通过 `m_params.m_geometry` 持有部件的 `std::shared_ptr`。定义算例时，将同一个 `part` 传给 `add_part(part)` 和 `UpdaterBoundaryPart(part, ...)`。更新器只保存 `std::weak_ptr`，通过 `part()` 在访问期间取得临时强引用。最后一个强引用释放后，再访问部件会抛出带部件名的异常。
+
+`CPGEOSurface` 和 `BspSurface` 的静态工厂根据半径、位置等参数生成初始控制网。局部镜像、旋转等约束通过曲面的 `add_constraint` 注册，曲面之间的刚体跟随关系通过 `BoundaryPart::add_relation` 注册。任务文件中的 `surface_index` 用于定位曲面，预览和优化共用同一套解析逻辑。
+
+CPGEO 首次建模后释放初始网格。续算时从归档恢复控制点、参考节点、固定端盖和对称映射。只有首次建模或最大控制点影响面积超过最小值的 5 倍时才重建。
 
 如果只改目标，引入 `optcore/task_parser.h`，在 `define_task()` 中保留第 6 节的 `objective_function` 和 `objective`，其余配置交给解析器读取。在目标定义后直接返回任务。
 

@@ -185,6 +185,8 @@ export MORPHOPT_PYTHON="$(command -v python3)"
 
 每个 Python 变量必须在 `file` 和内嵌源码 `source` 中二选一。MorphOpt 相对于 `.morph` 所在目录解析路径，按 UTF-8 读取脚本。`function` 指定顶层函数名，可使用 `fn(states)` 或 `fn(states, design)`。回调应返回保留计算图的标量张量。各次迭代复用同一个独立 Python 进程。
 
+用 `steps` 指定函数接收的工况。只读取位移或转角时，`loads` 留空即可。要计算位移对集中力 Y 分量的导数，可设置 `"loads": [["force_1", 1]]`，在函数中读取 `states["load_case_1"].jacobian["force_1"][:, 1]`。同一工况下多个变量请求同一列时只计算一次。每个函数仅能看到自己声明的载荷。矩阵保留任务中从零开始的列号，未勾选的列用零占位。脚本用到的列都应勾选。
+
 MorphOpt 将脚本复制到结果目录的 `scripts/morphopt_assets/`。如果使用内嵌的 `source`，MorphOpt 会将源码写成该目录下的 `.py` 文件。两种写法在归档任务中都使用 `file` 引用脚本。脚本导入的其他模块不会自动归档，仍需在 Python 环境中提供。
 
 `check` 校验语法和函数名，跳过回调执行。**请只运行或续算可信任务。** Python 代码拥有当前用户的权限。

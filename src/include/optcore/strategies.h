@@ -1,6 +1,6 @@
 #pragma once
 
-#include "optcore/task.h"
+#include "optcore/history.h"
 
 #include <filesystem>
 

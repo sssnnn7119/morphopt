@@ -31,7 +31,10 @@ namespace morphopt
         /// Append an unweighted objective in task order.
         ///
         /// @param[in] p_objective Owned material objective.
-        void add_objective(std::unique_ptr<MaterialObjective> p_objective);
+        void add_objective(std::unique_ptr<MaterialObjective> p_objective)
+        {
+            register_objective(m_objectives, std::move(p_objective));
+        }
 
         /// Append a penalty in task order.
         ///

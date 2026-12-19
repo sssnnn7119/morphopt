@@ -1,7 +1,6 @@
 #pragma once
 
 #include "shapeopt/surfaces/base_surface.h"
-#include "shapeopt/surfaces/control_mesh.h"
 
 #include <filesystem>
 #include <memory>

@@ -1,11 +1,16 @@
 #pragma once
 
-#include "optcore/modelparams/base_model_component.h"
+#include "optcore/modelparams/baseparam.h"
 
+#include <array>
+#include <cstdint>
 #include <string>
 
 namespace morphopt
 {
+    using Point = std::array<double, 3>;
+    using Face = std::array<std::int32_t, 3>;
+
     /// Common selection state of a boundary surface.
     class BaseSurface : public BaseModelComponent
     {
@@ -18,16 +23,21 @@ namespace morphopt
         ///
         /// @param[in] p_name Name determined by surface order.
         /// @param[in] p_updatable Whether the surface participates in shape updates.
-        BaseSurface(const std::string &p_name, bool p_updatable)
-            : BaseModelComponent(p_name), m_is_updatable(p_updatable)
-        {
-        }
+        BaseSurface(const std::string &p_name, bool p_updatable);
     };
 
     /// Surface whose geometry is parameterized by a control mesh.
     class ControlPointSurface : public BaseSurface
     {
+    public:
+        double m_init_size; ///< Initial control spacing and reference sampling size.
+
     protected:
-        using BaseSurface::BaseSurface;
+        /// Set the common properties of a control surface.
+        ///
+        /// @param[in] p_name Part-local surface name.
+        /// @param[in] p_updatable Include control points in shape updates.
+        /// @param[in] p_size Target spacing in model units.
+        ControlPointSurface(const std::string &p_name, bool p_updatable, double p_size);
     };
 }

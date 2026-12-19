@@ -1,3 +1,4 @@
+#include "shapeopt/boundary_part.h"
 #include "shapeopt/surfaces/base_constraints.h"
 #include "shapeopt/surfaces/bsp_surface.h"
 #include "shapeopt/surfaces/grouped_basis.h"
@@ -27,13 +28,14 @@ namespace
 
     /// Verify both surface samples and the adjoint of the rigid copy operation.
     ///
-    /// @param[in,out] p_meshes Source and follower on the same backend.
-    void check_relation(std::vector<ControlMesh> &p_meshes)
+    /// @param[in,out] p_part Source and follower on the same backend.
+    void check_relation(BoundaryPart &p_part)
     {
         const SurfaceRelationConstraint relation(0, 1, {3., -4., 2., std::numbers::pi / 2., 0., 0.});
-        relation.reinitialize(p_meshes);
-        auto &source = p_meshes[0];
-        auto &target = p_meshes[1];
+        p_part.add_relation(relation);
+        p_part.reinitialize(fs::temp_directory_path(), 0);
+        auto &source = p_part.m_meshes[0];
+        auto &target = p_part.m_meshes[1];
         check_pose(source.control_points(), target.control_points());
         if (source.m_faces != target.m_faces || source.m_nodes.size() != target.m_nodes.size())
         {
@@ -55,13 +57,19 @@ namespace
     /// A copied rotational orbit must still commute with symmetry projection after tilting the axis.
     void check_cpgeo_copy()
     {
-        CPGEOSurface source("surface_0", true, 4., 10., 1.5, {1., 2., 0.}, -1., true);
-        source.m_generators.push_back(CPGEORotationalSymmetryConstraint(0, {0, 0, 1}, 3, {1., 2., 0.}).m_transform);
-        CPGEOSurface target("surface_1", true, 3., 6., 1.5, {}, -1., false);
-        std::vector<ControlMesh> meshes;
-        meshes.emplace_back(source, fs::path{});
-        meshes.emplace_back(target, fs::path{});
-        check_relation(meshes);
+        auto source = CPGEOSurface::initialize_cylinder("surface_0", true, 4., 10., 1.5, {1., 2., 0.}, -1., true);
+        source->add_constraint(CPGEORotationalSymmetryConstraint({0, 0, 1}, 3, {1., 2., 0.}));
+        BoundaryPart part("body", "surface_0_All", 1., 1);
+        part.add_surface(std::move(source));
+        part.add_surface(CPGEOSurface::initialize_sphere("surface_1", false, 3., 1., {}));
+        check_relation(part);
+        const auto &follower = dynamic_cast<const CPGEOSurface &>(*part.m_surfaceinterfaces[1]);
+        if (!follower.m_is_updatable || follower.m_init_size != 1.5 || !follower.m_initial.m_points.empty() ||
+            !part.m_node_sets.contains("surface_1_Bottom") || !part.m_node_sets.contains("surface_1_Head"))
+        {
+            throw std::runtime_error("Follower retained its original geometry or lost the source end sets");
+        }
+        const auto &meshes = part.m_meshes;
         const auto &caps = meshes[1].m_disks;
         if (caps.size() != 2 || std::abs(caps[1][1] + 14.) > 1e-10 || std::abs(caps[1][2] - 4.) > 1e-10 ||
             caps[1][3] != meshes[0].m_disks[1][3])
@@ -79,14 +87,12 @@ namespace
     /// A structured follower adopts the source basis even if the original grids differ.
     void check_bsp_copy()
     {
-        auto source = std::make_shared<BspSurface>("surface_0");
-        auto target = std::make_shared<BspSurface>("surface_1");
-        source->initialize_cylinder(2., 16., 1.);
-        target->initialize_cylinder(3., 18., 1.);
-        std::vector<ControlMesh> meshes;
-        meshes.emplace_back(source, fs::path{});
-        meshes.emplace_back(target, fs::path{});
-        check_relation(meshes);
+        BoundaryPart part("body", "surface_0_All", 1., 1);
+        part.add_surface(BspSurface::initialize_cylinder("surface_0", true, 2., 16., 1.));
+        part.add_surface(BspSurface::initialize_cylinder("surface_1", true, 3., 18., 1.));
+        check_relation(part);
+        const auto &source = part.m_meshes[0].m_bsp;
+        const auto &target = part.m_meshes[1].m_bsp;
         check_pose(source->m_initial_controls, target->m_initial_controls);
         if (target->m_rows != source->m_rows || target->m_columns != source->m_columns ||
             target->m_controls.is_alias_of(source->m_controls))

@@ -27,8 +27,7 @@ int main(int, char **p_argv)
         std::vector<at::Tensor> gradients;
         for (const auto &surface : part.m_surfaceinterfaces)
         {
-            auto spec = dynamic_cast<const morphopt::CPGEOSurface &>(*surface);
-            spec.m_seed_size = 2;
+            const auto &spec = dynamic_cast<const morphopt::CPGEOSurface &>(*surface);
             auto &mesh = meshes.emplace_back(spec, std::filesystem::path{});
             const auto rows = static_cast<int64_t>(mesh.m_nodes.size());
             mesh.m_volume_ids.resize(rows);

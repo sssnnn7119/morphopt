@@ -1,7 +1,7 @@
 #pragma once
 
+#include "optcore/history.h"
 #include "optcore/modelparams/params.h"
-#include "optcore/task.h"
 
 #include <ATen/core/Tensor.h>
 #include <filesystem>
@@ -33,13 +33,15 @@ namespace morphopt
         /// @param[in] p_folder Model and solution archive.
         /// @param[in] p_step Archived step index.
         /// @param[in] p_model Definition with differentiable assembly fields.
+        /// @param[in] p_condition Solved load layouts shared by the task's work conditions.
         /// @param[in] p_design Named views on the shared design leaf.
         /// @param[in] p_leaf Independent flattened coordinates.
         /// @param[out] p_values Unweighted scalar responses.
         /// @return Total CPU derivative in design order.
         at::Tensor evaluate(const ObjectiveFunction &p_objective, const std::filesystem::path &p_folder, int p_step,
-                            const torchfea::AssemblyDefinition &p_model, const DesignVariables &p_design,
-                            const at::Tensor &p_leaf, std::map<std::string, double> &p_values);
+                            const torchfea::AssemblyDefinition &p_model, const torchfea::WorkCondition &p_condition,
+                            const DesignVariables &p_design, const at::Tensor &p_leaf,
+                            std::map<std::string, double> &p_values);
 
     private:
         std::filesystem::path m_folder;

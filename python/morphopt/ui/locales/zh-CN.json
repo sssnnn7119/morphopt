@@ -1400,7 +1400,7 @@
   "ui.widgets.objective_editor.mode_change": "切换将替换当前目标和指标，是否继续？",
   "ui.widgets.objective_editor.variables": "变量",
   "ui.widgets.objective_editor.expression": "表达式",
-  "ui.widgets.objective_editor.expression_help": "使用 + 或 − 组合全部变量。Python 函数接收所选工况的状态，并返回可微的标量张量。勾选载荷分量可请求相应的雅可比矩阵。",
+  "ui.widgets.objective_editor.expression_help": "使用 + 或 − 组合全部变量。Python 函数接收所选工况并返回可微标量。雅可比只计算勾选的列，保留原列号，未选列填零。",
   "ui.widgets.objective_editor.variable_name": "变量名",
   "ui.widgets.objective_editor.variable_name_error": "变量名不能重复，请使用英文字母或下划线开头，后续可用英文字母、数字或下划线。",
   "ui.widgets.objective_editor.python_variable": "Python 脚本",

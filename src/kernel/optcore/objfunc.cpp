@@ -25,11 +25,10 @@ namespace morphopt
 
     ObjectiveFunction::ObjectiveFunction(std::vector<std::string> p_steps,
                                          std::map<std::string, PythonVariable> p_python,
-                                         std::vector<std::string> p_loads,
                                          std::map<std::string, Displacement> p_displacements,
                                          std::vector<std::pair<char, std::string>> p_terms)
         : m_python(std::move(p_python)), m_displacements(std::move(p_displacements)), m_steps(std::move(p_steps)),
-          m_loads(std::move(p_loads)), m_terms(std::move(p_terms))
+          m_terms(std::move(p_terms))
     {
         detail::require(!m_python.empty() && !m_terms.empty(), "Incomplete Python objective");
     }
@@ -130,7 +129,8 @@ namespace morphopt
             detail::require(model.get_model_hash() == p_definition.get_model_hash(),
                             "Design mapping changed the solved model");
             std::map<std::string, double> values;
-            gradient = m_python_worker->evaluate(*this, p_folder, p_step, model, variables, design, values);
+            gradient = m_python_worker->evaluate(*this, p_folder, p_step, model, p_results.at(0).m_work_condition,
+                                                 variables, design, values);
             this->m_value = 0.;
             for (const auto &[op, name] : this->m_terms)
             {

@@ -28,6 +28,14 @@ if(MORPHOPT_TEST_PYTHON)
     set_tests_properties(bsp_resume PROPERTIES TIMEOUT 120 ENVIRONMENT "OMP_NUM_THREADS=3;MORPHOPT_PYTHON=/missing/python")
     add_test(NAME bending_native COMMAND "${MORPHOPT_TEST_PYTHON}" -B
              "${CMAKE_CURRENT_SOURCE_DIR}/bending_run.py" "$<TARGET_FILE:morphopt>" "${bending_task}")
+    set(MORPHOPT_TEST_CUDA_DEVICE "" CACHE STRING "CUDA device for the two-worker bending regression")
+    if(MORPHOPT_TEST_CUDA_DEVICE)
+        add_test(NAME bending_cuda_parallel COMMAND "${MORPHOPT_TEST_PYTHON}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/bending_run.py" "$<TARGET_FILE:morphopt>" "${bending_task}"
+                 "${MORPHOPT_TEST_CUDA_DEVICE}")
+        set_tests_properties(bending_cuda_parallel PROPERTIES TIMEOUT 180
+            ENVIRONMENT "OMP_NUM_THREADS=4;MKL_NUM_THREADS=4;PYPARDISO_MKL_RT=${MORPHOPT_MKL};MKL_THREADING_LAYER=GNU")
+    endif()
     add_test(NAME bending_cpp_resume COMMAND "${MORPHOPT_TEST_PYTHON}" -B
              "${CMAKE_CURRENT_SOURCE_DIR}/compiled_resume.py" "$<TARGET_FILE:bending_cpp>")
     set_tests_properties(bending_cpp_resume PROPERTIES TIMEOUT 360 PROCESSORS 2

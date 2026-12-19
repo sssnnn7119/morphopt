@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace morphopt
@@ -162,12 +163,18 @@ namespace morphopt
         /// Register one updater per target part.
         ///
         /// @param[in] p_update Owned update definition.
-        void add_geometry(std::unique_ptr<BaseUpdater> p_update);
+        void add_geometry(std::unique_ptr<BaseUpdater> p_update)
+        {
+            add_updater(std::move(p_update), BaseUpdater::Kind::Geometry);
+        }
 
         /// Register one updater per material.
         ///
         /// @param[in] p_update Owned update definition.
-        void add_material(std::unique_ptr<BaseUpdater> p_update);
+        void add_material(std::unique_ptr<BaseUpdater> p_update)
+        {
+            add_updater(std::move(p_update), BaseUpdater::Kind::Materials);
+        }
 
         /// Compute all increments against the same unmodified design.
         /// @param[in] p_gradients Physical sensitivities in the registered component shapes.

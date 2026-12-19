@@ -21,7 +21,7 @@ int main()
     })"));
     const auto &boundary = dynamic_cast<const BoundaryPart &>(*part);
     auto &sphere = dynamic_cast<CPGEOSurface &>(*boundary.m_surfaceinterfaces.at(0));
-    if (!sphere.m_is_sphere || !sphere.m_is_updatable || sphere.m_fix_end_caps ||
+    if (!sphere.m_is_updatable || !sphere.m_initial.m_disks.empty() || !sphere.m_initial.m_fixed.empty() ||
         boundary.m_node_sets != std::set<std::string>{"surface_0_All"})
     {
         throw std::runtime_error("Unexpected spherical surface sets or design flags");
@@ -32,11 +32,11 @@ int main()
     {
         if (symmetric)
         {
-            sphere.m_generators.push_back(CPGEOMirrorConstraint(0, "xz", -2.).m_transform);
+            sphere.add_constraint(CPGEOMirrorConstraint("xz", -2.));
         }
         ControlMesh mesh(sphere, {});
         const auto controls = mesh.control_points();
-        const auto center = at::tensor(sphere.m_init_location, at::kDouble);
+        const auto center = at::tensor({1., -2., 3.}, at::kDouble);
         const auto radial = mesh.map_design_nodes(controls) - center;
         // The fitted CPGEO surface is slightly smaller than the initial lattice.
         const double python_radius = symmetric ? 3.796515 : 3.815311;
@@ -48,11 +48,17 @@ int main()
         }
         const auto moved = controls + at::tensor({.01, 0., 0.}, at::kDouble);
         mesh.set_control_points(moved);
+        mesh.reinitialize(sphere.m_init_size);
+        if (mesh.m_rebuilt || !at::allclose(mesh.control_points(), moved) ||
+            mesh.m_evaluated != mesh.evaluate(mesh.m_snapshot->m_reference_nodes, mesh.control_count()))
+        {
+            throw std::runtime_error("A translation must refresh the control state without reconstruction");
+        }
         mesh.save(file);
         const auto arrays = load_npz(file);
         ControlMesh restored(sphere, file);
         fs::remove(file);
-        if (arrays.contains("cap_disks") || arrays.contains("fixed_control_indices") ||
+        if (restored.m_rebuilt || arrays.contains("cap_disks") || arrays.contains("fixed_control_indices") ||
             arrays.contains("correspondence") != symmetric || !at::allclose(restored.control_points(), moved))
         {
             throw std::runtime_error("Sphere checkpoint lost the updated design");

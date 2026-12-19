@@ -1,13 +1,47 @@
 #pragma once
 
 #include "shapeopt/surfaces/base_surface.h"
-#include "shapeopt/surfaces/bsp_constraints.h"
 
 #include <array>
+#include <memory>
+#include <string>
+#include <variant>
 #include <vector>
 
 namespace morphopt
 {
+    /// Reflect the control net across y = 0 or z = offset.
+    struct BspMirrorConstraint
+    {
+        std::string m_plane = "xz"; ///< Coordinate plane, xz or xy.
+        double m_offset = 0;        ///< Axial displacement of the xy plane.
+    };
+
+    /// Reflect the control net about its axial midpoint.
+    struct BspZMirrorConstraint
+    {
+    };
+
+    /// Couple opposite axial rows with a circumferential reflection.
+    struct BspZAntisymmetryConstraint
+    {
+    };
+
+    /// Repeat one axial block between the fixed end regions.
+    struct BspZPeriodicityConstraint
+    {
+        int m_periods = 2; ///< Number of translated axial blocks.
+    };
+
+    /// Copy one sector around the global z axis.
+    struct BspRotationalSymmetryConstraint
+    {
+        int m_order = 2; ///< Number of angular sectors.
+    };
+
+    using BspConstraint = std::variant<BspMirrorConstraint, BspZMirrorConstraint, BspZAntisymmetryConstraint,
+                                       BspZPeriodicityConstraint, BspRotationalSymmetryConstraint>;
+
     /// Cylindrical B-spline surface with clamped axial and periodic circumferential knots.
     class BspSurface final : public ControlPointSurface
     {
@@ -15,21 +49,13 @@ namespace morphopt
         int m_rows = 0;                ///< Number of axial control rows.
         int m_columns = 0;             ///< Number of distinct circumferential controls per row.
         int m_degree = 3;              ///< Polynomial degree along both axes.
-        double m_init_size = 0;        ///< Initial control spacing and reference sampling size.
         at::Tensor m_controls;         ///< CPU double control points with shape [rows * columns, 3].
         at::Tensor m_initial_controls; ///< Projected initial positions for fairness compensation.
 
-        /// Name the control net before constructing or restoring it.
+        /// Construct a cylindrical control net with an optional radial perturbation.
         ///
         /// @param[in] p_name Surface registration name.
         /// @param[in] p_updatable Include the field in shape optimization.
-        explicit BspSurface(const std::string &p_name, bool p_updatable = true)
-            : ControlPointSurface(p_name, p_updatable)
-        {
-        }
-
-        /// Construct a cylindrical control net with an optional radial perturbation.
-        ///
         /// @param[in] p_r0 Reference radius.
         /// @param[in] p_length Axial length.
         /// @param[in] p_seed_size Requested control spacing.
@@ -38,9 +64,11 @@ namespace morphopt
         /// @param[in] p_degree Polynomial degree along each axis.
         /// @param[in] p_init_location Center of the lower end cap.
         /// @param[in] p_perturbation_l Axial perturbation wavelength, disabled when nonpositive.
-        void initialize_cylinder(double p_r0, double p_length, double p_seed_size, int p_num_u_ratio = 1,
-                                 int p_num_v_ratio = 1, int p_degree = 3, std::array<double, 3> p_init_location = {},
-                                 double p_perturbation_l = -1.);
+        /// @return Cylindrical surface with its control net ready for registration.
+        [[nodiscard]] static std::unique_ptr<BspSurface> initialize_cylinder(
+            const std::string &p_name, bool p_updatable, double p_r0, double p_length, double p_seed_size,
+            int p_num_u_ratio = 1, int p_num_v_ratio = 1, int p_degree = 3, std::array<double, 3> p_init_location = {},
+            double p_perturbation_l = -1.);
 
         /// Compute the six basis stencils on a structured parameter grid.
         ///
@@ -62,6 +90,8 @@ namespace morphopt
         [[nodiscard]] at::Tensor project(const at::Tensor &p_controls, const at::Tensor &p_reference = {}) const;
 
     private:
+        using ControlPointSurface::ControlPointSurface;
+
         static constexpr int m_guard = 5;         ///< Number of rows with fixed axial coordinates at either end.
         std::vector<BspConstraint> m_constraints; ///< Projections in registration order.
     };

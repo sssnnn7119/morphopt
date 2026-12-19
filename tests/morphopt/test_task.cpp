@@ -57,9 +57,10 @@ int main(int, char **p_argv)
     const auto &outer = dynamic_cast<const morphopt::CPGEOSurface &>(*boundary.m_surfaceinterfaces.at(0));
     const auto &inner = dynamic_cast<const morphopt::CPGEOSurface &>(*boundary.m_surfaceinterfaces.at(1));
     if (boundary.m_fea_seed_size != 1.0 || boundary.m_mesh_order != 1 || boundary.m_surfaceinterfaces.size() != 2 ||
-        outer.m_r0 != 8.0 || inner.m_r0 != 4.0 || inner.m_init_location[2] != 3.0 || !outer.m_fix_end_caps ||
-        inner.m_fix_end_caps || outer.m_generators.size() != 2 || inner.m_generators.size() != 2 ||
-        inner.m_name != "surface_1")
+        outer.m_initial.m_points.at(0) != morphopt::Point{8. * 1.04, 0., 0.} ||
+        inner.m_initial.m_points.at(0) != morphopt::Point{4. * 1.04, 0., 3.} || outer.m_initial.m_disks.size() != 2 ||
+        outer.m_initial.m_fixed.empty() || !inner.m_initial.m_disks.empty() || !inner.m_initial.m_fixed.empty() ||
+        outer.m_generators.size() != 2 || inner.m_generators.size() != 2 || inner.m_name != "surface_1")
     {
         std::cerr << "Unexpected boundary configuration\n";
         return 1;

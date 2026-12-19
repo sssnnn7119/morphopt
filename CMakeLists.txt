@@ -65,6 +65,7 @@ foreach(lib torch_cpu c10 torch_cuda)
 endforeach()
 
 add_library(morphopt_cli OBJECT src/cli/command.cpp)
+target_include_directories(morphopt_cli PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(morphopt_cli PUBLIC morphopt_kernel)
 
 add_executable(morphopt src/cli/main.cpp)

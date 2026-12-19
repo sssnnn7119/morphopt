@@ -1,6 +1,6 @@
 #pragma once
 
-#include "optcore/modelparams/base_model_component.h"
+#include "optcore/modelparams/baseparam.h"
 
 #include <array>
 #include <set>
@@ -63,11 +63,6 @@ namespace morphopt
         /// @param[in] p_exterior Exterior surface set.
         /// @param[in] p_instances Assembly placements in registration order.
         Part(std::string p_name, std::string p_exterior, std::vector<Instance> p_instances);
-
-        /// Register a placement of this part.
-        ///
-        /// @param[in] p_instance Name and rigid pose in the assembly.
-        void add_instance(Instance p_instance);
 
     private:
         std::vector<Instance> m_instances; ///< Assembly placements in task order.

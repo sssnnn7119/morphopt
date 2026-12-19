@@ -82,6 +82,22 @@ if __name__ == "__main__":
 
     parts = nodes["geometry"]["children"]
     children = parts[0]["children"]
+    updates = nodes["updater"]["params"]["geometry"][0]
+    original = updates["symmetry_constraints"]
+    # Both surface families can coexist. Each rule must address a surface of its own type.
+    inner = children[2]["params"]
+    inner["type"] = "bsp_cylinder"
+    check(task, "Expected a CPGEO surface")
+    rotation = {"type": "BspRotation", "surface_index": 1, "params": {"order": 5}}
+    updates["symmetry_constraints"] = [original[0], rotation]
+    check(task)
+    rotation["surface_index"] = 0
+    check(task, "Expected a B-spline surface")
+    rotation["surface_index"] = -1
+    check(task, "Invalid surface_index")
+    inner["type"] = "cpgeo_cylinder"
+    updates["symmetry_constraints"] = original
+
     loads = {node["name"]: node["params"] for node in nodes["loads"]["children"]}
     pressure = loads["pressure_1"]
     second = deepcopy(children[0])

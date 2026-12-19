@@ -1,3 +1,5 @@
+#include "optcore/strategies.h"
+
 #include "optcore/updaters.h"
 
 namespace morphopt

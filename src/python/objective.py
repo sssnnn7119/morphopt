@@ -7,6 +7,7 @@ import json
 import math
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 
@@ -122,6 +123,44 @@ def evaluate(request, codes, directory):
         if offset != leaf.numel():
             raise ValueError("Inconsistent design layout")
 
+    # Share each requested derivative across callbacks on the same equilibrium.
+    layouts = request["layouts"]
+    offsets = {}
+    for spec in request["python"].values():
+        for step in spec["steps"]:
+            for load, selected in spec["loads"].items():
+                block = offsets.setdefault(step, {}).setdefault(load, {})
+                for index in selected:
+                    block.setdefault(index, len(block))
+    columns = {
+        step: {load: [layouts[load][i] for i in block] for load, block in loads.items()}
+        for step, loads in offsets.items()
+    }
+
+    def selected_state(step, state, loads):
+        """Expose a callback's requested derivatives at their original task indices.
+
+        Args:
+            step (str): Selected equilibrium.
+            state: TorchFEA state containing compact Jacobian blocks.
+            loads (dict): Task columns requested by this callback.
+
+        Returns:
+            A state with zeroes in unrequested columns of the selected loads.
+        """
+        blocks = {}
+        for load, selected in loads.items():
+            compact = state.jacobian[load]
+            positions = offsets[step][load]
+            width = len(layouts[load])
+            if len(selected) == width and list(positions) == list(range(width)):
+                blocks[load] = compact
+            else:
+                block = compact.new_zeros((compact.shape[0], width))
+                block[:, selected] = compact[:, [positions[i] for i in selected]]
+                blocks[load] = block
+        return replace(state, jacobian=blocks)
+
     def objective(states):
         """Combine signed responses on the same computation graph.
 
@@ -131,14 +170,13 @@ def evaluate(request, codes, directory):
         Returns:
             torch.Tensor: Scalar objective before differentiation.
         """
-        # Expose columns in the same order as the task's load amplitudes.
-        for load, columns in request.get("jacobian_columns", {}).items():
-            for state in states.values():
-                state.jacobian[load] = state.jacobian[load][:, columns]
         terms = {}
         for name, spec in request["python"].items():
             fn = functions[name]
-            selected = {key: states[key] for key in spec["steps"]}
+            selected = {
+                key: selected_state(key, states[key], spec["loads"])
+                for key in spec["steps"]
+            }
             value = (
                 fn(selected, design=variables)
                 if "design" in inspect.signature(fn).parameters
@@ -162,9 +200,9 @@ def evaluate(request, codes, directory):
 
     # The displacement-only API requires a dependency on a solved GC. The general
     # API also accepts objectives depending exclusively on the design.
-    if request["loads"] or not request["displacements"]:
+    if columns or not request["displacements"]:
         gradient = analyzer.get_jacobian_sensitivity(
-            request["steps"], request["loads"], design, bind, objective
+            request["steps"], columns, design, bind, objective
         )
     else:
         gradient = analyzer.get_sensitivity(request["steps"], design, bind, objective)

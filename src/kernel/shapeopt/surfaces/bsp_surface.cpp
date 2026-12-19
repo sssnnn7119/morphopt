@@ -7,96 +7,58 @@
 #include <cmath>
 #include <numbers>
 #include <numeric>
+#include <type_traits>
+#include <utility>
 
 namespace morphopt
 {
-    void BspBasis::evaluate(double p_coordinate, double p_low, double p_high, int64_t p_count, int p_degree,
-                            bool p_periodic)
-    {
-        if (!(p_coordinate >= p_low && p_coordinate <= p_high))
-        {
-            throw std::invalid_argument("Sample outside B-spline domain");
-        }
-        const auto spans = p_periodic ? p_count : p_count - p_degree;
-        const double scale = static_cast<double>(spans) / (p_high - p_low);
-        const double u = (p_coordinate - p_low) * scale;
-        this->m_first = std::min(static_cast<int64_t>(u), spans - 1);
-        this->m_values.resize(p_degree + 1);
-        this->m_slopes.resize(p_degree + 1);
-        this->m_curvatures.resize(p_degree + 1);
-        this->m_values[0] = 1;
-        this->m_slopes[0] = 0;
-
-        // Each lower-degree function contributes to two neighbors. Integer knots avoid subtracting
-        // nearly equal normalized parameters when many spans cover a small domain.
-        for (int degree = 1; degree <= p_degree; ++degree)
-        {
-            double next = 0, slope = 0, curvature = 0;
-            for (int j = 0; j < degree; ++j)
-            {
-                const auto knot = this->m_first + j + 1;
-                const auto right = p_periodic ? knot : std::min(spans, knot);
-                const auto left = p_periodic ? knot - degree : std::max<int64_t>(0, knot - degree);
-                const double factor = this->m_values[j] / (right - left);
-                const double first = degree * scale * factor;
-                const double second = degree * scale * this->m_slopes[j] / (right - left);
-                this->m_values[j] = next + (right - u) * factor;
-                this->m_slopes[j] = slope - first;
-                this->m_curvatures[j] = curvature - second;
-                next = (u - left) * factor;
-                slope = first;
-                curvature = second;
-            }
-            this->m_values[degree] = next;
-            this->m_slopes[degree] = slope;
-            this->m_curvatures[degree] = curvature;
-        }
-    }
-
-    void BspSurface::initialize_cylinder(double p_r0, double p_length, double p_seed_size, int p_num_u_ratio,
-                                         int p_num_v_ratio, int p_degree, std::array<double, 3> p_init_location,
-                                         double p_perturbation_l)
+    std::unique_ptr<BspSurface> BspSurface::initialize_cylinder(const std::string &p_name, bool p_updatable,
+                                                                double p_r0, double p_length, double p_seed_size,
+                                                                int p_num_u_ratio, int p_num_v_ratio, int p_degree,
+                                                                std::array<double, 3> p_init_location,
+                                                                double p_perturbation_l)
     {
         detail::require(p_r0 > 0 && p_length > 0 && p_seed_size > 0 && p_num_u_ratio > 0 && p_num_v_ratio > 0 &&
                             p_degree > 0,
                         "Invalid B-spline cylinder dimensions");
+        auto surface = std::unique_ptr<BspSurface>(new BspSurface(p_name, p_updatable, p_seed_size));
         constexpr double tau = 2 * std::numbers::pi;
         // Python rounds half-integers to even when aligning the control counts.
         const auto rounded = [](double value) { return static_cast<int>(std::nearbyint(value)); };
         const auto circumferential = rounded(tau * p_r0 / p_seed_size);
         const int segment = std::lcm(12, p_num_u_ratio);
-        this->m_columns = std::max(1, rounded(double(circumferential) / segment)) * segment;
-        this->m_rows = rounded(p_length / p_seed_size);
+        surface->m_columns = std::max(1, rounded(double(circumferential) / segment)) * segment;
+        surface->m_rows = rounded(p_length / p_seed_size);
         if (p_num_v_ratio > 1)
         {
             const int reserved = 2 * m_guard + p_degree;
             const int unit = std::lcm(2, p_num_v_ratio);
             const int minimum = (p_num_v_ratio * (p_degree + 1) + unit - 1) / unit;
-            this->m_rows = reserved + unit * std::max(minimum, rounded(double(this->m_rows - reserved) / unit));
+            surface->m_rows = reserved + unit * std::max(minimum, rounded(double(surface->m_rows - reserved) / unit));
         }
-        else if (this->m_rows % 2 == 0)
+        else if (surface->m_rows % 2 == 0)
         {
-            ++this->m_rows;
+            ++surface->m_rows;
         }
-        detail::require(this->m_rows > p_degree && this->m_columns > p_degree,
+        detail::require(surface->m_rows > p_degree && surface->m_columns > p_degree,
                         "Too few cylinder controls for the requested B-spline degree");
-        this->m_init_size = p_seed_size;
-        this->m_degree = p_degree;
-        this->m_controls = at::empty({int64_t(this->m_rows) * this->m_columns, 3}, at::kDouble);
-        auto points = this->m_controls.accessor<double, 2>();
-        for (int i = 0; i < this->m_rows; ++i)
+        surface->m_degree = p_degree;
+        surface->m_controls = at::empty({int64_t(surface->m_rows) * surface->m_columns, 3}, at::kDouble);
+        auto points = surface->m_controls.accessor<double, 2>();
+        for (int i = 0; i < surface->m_rows; ++i)
         {
-            const auto z = p_length * i / (this->m_rows - 1);
+            const auto z = p_length * i / (surface->m_rows - 1);
             const auto r = p_perturbation_l > 0 ? p_r0 * (1 + .04 * std::cos(tau * z / p_perturbation_l)) : p_r0;
-            for (int j = 0; j < this->m_columns; ++j)
+            for (int j = 0; j < surface->m_columns; ++j)
             {
-                const auto angle = tau * (this->m_columns - 1 - j) / this->m_columns;
-                auto point = points[i * this->m_columns + j];
+                const auto angle = tau * (surface->m_columns - 1 - j) / surface->m_columns;
+                auto point = points[i * surface->m_columns + j];
                 point[0] = p_init_location[0] + r * std::cos(angle);
                 point[1] = p_init_location[1] + r * std::sin(angle);
                 point[2] = p_init_location[2] + z;
             }
         }
+        return surface;
     }
 
     std::pair<at::Tensor, at::Tensor> BspSurface::basis(int p_rows, int p_columns) const
@@ -140,5 +102,116 @@ namespace morphopt
             }
         }
         return {std::move(indices), std::move(weights)};
+    }
+
+    void BspSurface::add_constraint(BspConstraint p_constraint)
+    {
+        std::visit(
+            [this]<typename Constraint>(const Constraint &constraint)
+            {
+                if constexpr (std::is_same_v<Constraint, BspMirrorConstraint>)
+                {
+                    detail::require((constraint.m_plane == "xz" && constraint.m_offset == 0.) ||
+                                        constraint.m_plane == "xy",
+                                    "BSP mirror plane must be y=0 or z=offset");
+                }
+                else if constexpr (std::is_same_v<Constraint, BspZPeriodicityConstraint>)
+                {
+                    const auto intervals = this->m_rows - 2 * m_guard - this->m_degree;
+                    detail::require(constraint.m_periods >= 2 && intervals % constraint.m_periods == 0 &&
+                                        intervals / constraint.m_periods > this->m_degree,
+                                    "Axial control count is incompatible with BSP periodicity");
+                }
+                else if constexpr (std::is_same_v<Constraint, BspRotationalSymmetryConstraint>)
+                {
+                    detail::require(constraint.m_order >= 2 && this->m_columns % constraint.m_order == 0,
+                                    "BSP rotational order must divide the circumferential control count");
+                }
+            },
+            p_constraint);
+        this->m_constraints.push_back(std::move(p_constraint));
+    }
+
+    at::Tensor BspSurface::project(const at::Tensor &p_controls, const at::Tensor &p_reference) const
+    {
+        const auto reference = (p_reference.defined() ? p_reference : this->m_controls.to(p_controls))
+                                   .view({this->m_rows, this->m_columns, 3});
+        auto points = p_controls.reshape_as(reference).clone();
+        const auto fix_ends = [&]()
+        {
+            points[0].copy_(reference[0]);
+            points[-1].copy_(reference[-1]);
+            const auto guard = std::min(m_guard, this->m_rows);
+            const auto z = points.select(2, 2);
+            const auto z0 = reference.select(2, 2);
+            z.slice(0, 0, guard).copy_(z0.slice(0, 0, guard));
+            z.slice(0, -guard).copy_(z0.slice(0, -guard));
+        };
+        fix_ends();
+        for (const auto &constraint : this->m_constraints)
+        {
+            points = std::visit(
+                [&]<typename Constraint>(const Constraint &term) -> at::Tensor
+                {
+                    if constexpr (std::is_same_v<Constraint, BspZPeriodicityConstraint>)
+                    {
+                        const int intervals = this->m_rows - 2 * m_guard - this->m_degree;
+                        const int count = intervals / term.m_periods;
+                        const auto block = points.slice(0, m_guard, m_guard + count);
+                        const auto shift =
+                            (reference[-1] - reference[0]).mean(0) * (double(count) / (this->m_rows - 1));
+                        std::vector<at::Tensor> rows{points.slice(0, 0, m_guard), block};
+                        for (int i = 1; i < term.m_periods; ++i)
+                        {
+                            rows.push_back(block + i * shift);
+                        }
+                        rows.push_back(block.slice(0, 0, this->m_degree) + term.m_periods * shift);
+                        rows.push_back(points.slice(0, -m_guard));
+                        return at::cat(rows);
+                    }
+                    else if constexpr (std::is_same_v<Constraint, BspRotationalSymmetryConstraint>)
+                    {
+                        const auto sector = points.slice(1, 0, this->m_columns / term.m_order);
+                        const auto x = sector.select(2, 0), y = sector.select(2, 1), z = sector.select(2, 2);
+                        std::vector<at::Tensor> sectors{sector};
+                        for (int i = 1; i < term.m_order; ++i)
+                        {
+                            const auto angle = -2 * std::numbers::pi * i / term.m_order;
+                            const auto c = std::cos(angle), s = std::sin(angle);
+                            sectors.push_back(at::stack({c * x - s * y, s * x + c * y, z}, 2));
+                        }
+                        return at::cat(sectors, 1);
+                    }
+                    else if constexpr (std::is_same_v<Constraint, BspMirrorConstraint>)
+                    {
+                        const auto axis = term.m_plane == "xz" ? 1 : 2;
+                        const auto reflected = points.flip({2 - axis});
+                        auto projected = .5 * (points + reflected);
+                        projected.select(2, axis).copy_(term.m_offset +
+                                                        .5 * (points.select(2, axis) - reflected.select(2, axis)));
+                        return projected;
+                    }
+                    else
+                    {
+                        const auto middle = .5 * (reference[0].select(1, 2) + reference[-1].select(1, 2)).mean();
+                        if constexpr (std::is_same_v<Constraint, BspZAntisymmetryConstraint>)
+                        {
+                            const auto reflected = at::roll(points.flip({0, 1}), {-1}, {1});
+                            const auto center = reference[0].select(1, 1).mean();
+                            return at::stack({.5 * (points.select(2, 0) + reflected.select(2, 0)),
+                                              center + .5 * (points.select(2, 1) - reflected.select(2, 1)),
+                                              middle + .5 * (points.select(2, 2) - reflected.select(2, 2))},
+                                             2);
+                        }
+                        const auto reflected = points.flip({0});
+                        auto projected = .5 * (points + reflected);
+                        projected.select(2, 2).copy_(middle + .5 * (points.select(2, 2) - reflected.select(2, 2)));
+                        return projected;
+                    }
+                },
+                constraint);
+            fix_ends();
+        }
+        return points.reshape_as(p_controls);
     }
 }

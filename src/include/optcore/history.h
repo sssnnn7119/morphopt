@@ -1,6 +1,6 @@
 #pragma once
 
-#include "optcore/task.h"
+#include <nlohmann/json.hpp>
 
 #include <filesystem>
 #include <map>
@@ -9,6 +9,8 @@
 
 namespace morphopt
 {
+    using Json = nlohmann::ordered_json;
+
     /// History rows are committed only after all per-step artifacts are durable.
     struct History
     {

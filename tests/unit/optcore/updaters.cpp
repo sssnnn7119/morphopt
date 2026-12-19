@@ -16,8 +16,7 @@ int main()
     {
         GeometryParams geometry;
         auto part = std::make_shared<BoundaryPart>("actuator", "surface_0_All", 1., 1);
-        part->add_surface(
-            std::make_unique<CPGEOSurface>("surface_0", true, 4., 10., 1., std::array<double, 3>{}, -1., true));
+        part->add_surface(CPGEOSurface::initialize_cylinder("surface_0", true, 4., 10., 1., {}, -1., true));
         geometry.add_part(std::move(part));
         const auto &owner = geometry.interface_ptr("actuator");
         observed = owner;
@@ -50,8 +49,7 @@ int main()
     }
     try
     {
-        dynamic_cast<morphopt::UpdaterBoundaryPart &>(*detached).add_symmetry(
-            morphopt::CPGEOMirrorConstraint{0, "xz", 0.});
+        (void)detached->target();
         std::cerr << "Expired updater target was accepted\n";
         return 1;
     }
