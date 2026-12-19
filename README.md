@@ -1,132 +1,286 @@
 # MorphOpt
 
-用一个 `morphopt` 可执行文件读取 `.morph` 任务。两份弯曲驱动器示例使用相同的几何、材料、正负压工况、形状约束和目标表达式 `-positive_ry + negative_ry`。
+**English** · [简体中文](README.zh-CN.md)
 
-| 任务 | 正压转角 | 负压转角 | Python 依赖 |
-|---|---|---|---|
-| [原生弯曲](example/03_bending_actuator.morph) | 内置 `displacement` | 内置 `displacement` | 无 |
-| [自定义弯曲](example/03_bending_actuator_python.morph) | 内联 Python 函数 | 内置 `displacement` | 独立进程使用 PyTorch、TorchFEA 和 NumPy |
+**Differentiable shape and topology optimization for soft robots** · C++20 · Linux · CPU / CUDA
 
-## 运行原有优化任务
+MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlinear static load cases and compute adjoint sensitivities. In the [pneumatic bending actuator](example/03_bending_actuator.morph), the design variables are the control points of the outer wall and the internal cavity. MorphOpt moves them to increase the difference in tip rotation between positive and negative pressure.
 
-原有 UI 导出的伸长、扭转、弯曲、三输入工作空间和夹爪任务可直接交给同一可执行文件。前四项更新曲面，夹爪使用 CAD 历史、二次四面体和 SIMP 材料场。内置目标、载荷雅可比和设计灵敏度均在 C++ 内核计算。
+[Quick start](#quick-start) · [Build from source](#build-from-source) · [Bending actuator](#optimize-a-bending-actuator) · [Examples](#examples) · [Resume a run](#resume-a-run) · [Documentation](#documentation) · [Citation](#citation)
 
-```bash
-tasks=/run/media/song/SS/minedata/learning/Publications/RAL2026FEA/results/optimization
-./build/morphopt check "$tasks/04_workspace3T.morph"
-./build/morphopt run "$tasks/04_workspace3T.morph" --device cpu --iterations 1 --output outputs
-./build/morphopt run "$tasks/05_gripper.morph" --device cuda:0 --iterations 1 --output outputs
-```
+## Capabilities
 
-`.morph` 只定义任务。每次运行和续算都通过 `--device` 指定主设备。求解器默认使用同一设备，也可用 `--solver-devices` 单独分配。每次启动的设备列表和起始步记录在 `log/morphopt.log` 中。
+| Task | Features | Examples and interfaces |
+| --- | --- | --- |
+| Optimize a boundary shape | [CPGEO](https://github.com/sssnnn7119/cpgeo) and periodic B-spline surfaces, symmetry, curvature, clearance and envelope constraints | [Shape updater](src/kernel/shapeopt/update_boundary_part.cpp) |
+| Optimize material distribution | SIMP with a B-spline density field, material interpolation and a volume fraction constraint | [SIMP](src/kernel/simp/) |
+| Compare load cases | Independent and sequential load cases, follower pressure, contact and self-contact, CPU and CUDA workers | [Solver](src/include/optcore/solver.h) |
+| Optimize a robot workspace | Load Jacobians and their design derivatives for planar, spatial, rotational and pose workspaces | [Workspace objectives](src/kernel/optcore/workspace.cpp) |
+| Define a custom objective | Combine built-in responses with a Python variable or write a differentiable C++ objective | [Python variable](example/03_bending_actuator_python.morph) · [C++ example](example/03_bending_actuator.cpp) |
 
-在一张卡上依次运行五项任务，每项完成三轮外层更新。
+## Quick start
 
-```bash
-for task in "$tasks"/0[1-5]_*.morph; do
-    ./build/morphopt run "$task" --device cuda:0 --iterations 3 --output outputs/ral-gpu || break
-done
-```
+### Run one optimization step on the CPU
 
-每项任务单独创建带时间戳的目录。`log/history_record.csv` 记录目标和子求解次数，`log/views/` 保存求解时的模型与位移，`log/params/` 保存更新后的设计预览。
+After [building MorphOpt](#build-from-source), run these commands from the repository root. The `morphopt` executable reads a JSON task file with the `.morph` extension. This example requires no Python interpreter.
 
-## 运行弯曲示例
-
-```bash
+```sh
 ./build/morphopt check example/03_bending_actuator.morph
-./build/morphopt run example/03_bending_actuator.morph --device cuda:0 --iterations 5
+./build/morphopt run example/03_bending_actuator.morph --device cpu --iterations 1
 ```
 
-含自定义变量的任务需要 Python 3.10 以上。首次计算灵敏度时启动常驻子进程，后续迭代复用，本次优化退出时回收。默认从 PATH 查找 `python3`，也可指定解释器路径。本机的 `mine` 环境可这样运行。
+`check` validates the task and prints the load groups. `run` prints a timestamped directory after `Result:`. Open `log/views/iteration_000001.vtm` in ParaView to inspect the two displacement fields. Compare the solved geometry with the **updated** shape in `log/params/1.jpg`. The first data row of `log/history_record.csv` records the objective for the solved geometry.
 
-```bash
-export MORPHOPT_PYTHON="$HOME/.conda/envs/mine/bin/python"
-./build/morphopt check example/03_bending_actuator_python.morph
-./build/morphopt run example/03_bending_actuator_python.morph --device cuda:0 --iterations 5
+### Choose devices and iteration count
+
+The `.morph` file defines the model, load groups, objective and update rules. Choose devices each time you run or resume. This command updates the shape on the first GPU and assigns one TorchFEA worker to each GPU.
+
+```sh
+./build/morphopt run example/03_bending_actuator.morph \
+    --device cuda:0 --solver-devices cuda:0,cuda:1 --iterations 5
 ```
 
-- `check` 检查任务和引用。遇到 Python 变量时还会检查语法和函数名，跳过用户代码执行。独立进程仍拥有当前用户的权限，只对可信任务和归档使用 `run` 和 `resume`。
-- `run` 和 `resume` 都需要 `--device cpu` 或 `--device cuda:0` 等主设备参数，用于形状和材料更新。`check` 无需设备参数。
-- `--solver-devices cuda:0,cuda:1` 为两个 TorchFEA 工作线程各分配一张卡。`--solver-devices cpu,cpu` 在 CPU 上使用两个工作线程。省略时使用主设备上的一个工作线程。
-- `--output DIR` 指定新任务的结果父目录。默认使用任务中的 `result_folder`，相对路径从启动目录解析。
-- `--iterations N` 指定本次新增的外层更新数。省略时持续运行，可用 Ctrl+C 停止。两个示例独立划分体网格，尺寸存在随机扰动。精确比较两种目标时应使用同一份求解存档。
+| Option | Behavior |
+| --- | --- |
+| `--device` | Required for `run` and `resume`. Selects the main device for shape and material updates. |
+| `--solver-devices` | Comma-separated devices, one per worker. Use `cpu,cpu` for two CPU workers. Defaults to one worker on the main device. |
+| `--iterations N` | Executes N outer updates in this invocation. Omit it to continue until interrupted or an error occurs. |
+| `--output DIR` | Sets the parent directory for a new run. Defaults to the task's `result_folder`, relative to the working directory. |
 
-## 用 C++ 定义任务
+## Optimize a bending actuator
 
-[完整弯曲算例](example/03_bending_actuator.cpp) 的 `define_task()` 注册部件、工况、材料、求解器、更新器和目标函数。文件末尾的 `main()` 选择设备并启动优化。直接运行时使用 `cuda:0` 更新设计，使用 `cuda:0` 和 `cuda:1` 求解工况，共执行 100 步。
+### 1. Define two load cases and one objective
 
-```bash
+The [bending task](example/03_bending_actuator.morph) fixes the base and couples the tip to reference point `RP_1`. The two load cases start from the same unloaded geometry. They apply pressures of +0.06 and −0.06 to the cavity. The `objective_function` block reads the tip rotation about Y in radians from each equilibrium.
+
+```json
+{
+  "variables": {
+    "positive_ry": {
+      "type": "displacement",
+      "step": "load_case_1",
+      "reference_point": "RP_1",
+      "component": "ry"
+    },
+    "negative_ry": {
+      "type": "displacement",
+      "step": "load_case_2",
+      "reference_point": "RP_1",
+      "component": "ry"
+    }
+  },
+  "expression": "-positive_ry + negative_ry"
+}
+```
+
+MorphOpt minimizes the expression. A lower objective means a larger signed difference `positive_ry - negative_ry`. The objective can be negative.
+
+### 2. Compute the gradient and update the shape
+
+After both load cases converge, MorphOpt differentiates the objective with respect to the design variables. For the first step, `log/femodel&results/design_gradient_1.npz` contains three arrays.
+
+| Array | Shape | Derivatives with respect to |
+| --- | --- | --- |
+| `geometry/actuator` | `[number of control points, 3]` | X, Y and Z coordinates of the control points on both surfaces |
+| `feamodel/RP_1` | `[3]` | Initial tip reference point position |
+| `materials/material_1` | `[2]` | Neo-Hookean material parameters `mu` and `kappa` |
+
+This example updates only the control points. The shape updater uses the physical gradient in a local L-BFGS subproblem with symmetry and step limits. It penalizes excessive curvature, insufficient clearance and excursions outside the cylinder. The updated control points in `log/geometry/actuator/Surface-0_iter-1.npz` and `Surface-1_iter-1.npz` define the starting design for step 2.
+
+## Examples
+
+All three examples use the same model and signed rotation difference. Each run generates its own volume mesh with a small random variation in element size. Use the same saved equilibrium when comparing gradients.
+
+| Example | Objective definition | Python at runtime |
+| --- | --- | --- |
+| [Native task](example/03_bending_actuator.morph) | Two built-in `displacement` variables | No |
+| [Task with a Python variable](example/03_bending_actuator_python.morph) | Python computes `positive_ry`. The built-in variable supplies `negative_ry`. | Yes |
+| [C++ task](example/03_bending_actuator.cpp) | A C++ callback reads both TorchFEA states | No |
+
+### Run the C++ example
+
+```sh
 cmake --build build --target bending_cpp -j 4
-./build/bending_cpp
-```
-
-临时切换设备或步数时可直接传命令行参数。下面的命令检查算例，然后在 CPU 上优化一步。
-
-```bash
 ./build/bending_cpp check
 ./build/bending_cpp run --device cpu --iterations 1
 ```
 
-修改 C++ 算例后重新编译 `bending_cpp` 即可。也可以[保留 .morph 参数，只用 C++ 写目标函数](docs/cpp-migration.md#用-c-定义目标函数)。
+The example defines the model in `define_task()`. Running `./build/bending_cpp` **without arguments requires two GPUs**. Its `main()` executes the following code.
 
-## 设计灵敏度
+```cpp
+auto controller = define_task();
+controller.m_solver.set_devices({"cuda:0", "cuda:1"});
+controller.optimize("cuda:0", 100);
+```
 
-两份示例每轮都在 `log/femodel&results/design_gradient_N.npz` 保存物理目标对 CPGEO 控制点、参考点位置和材料参数的总导数。优化器仍只更新控制点。自定义目标可用 `fn(states, design)` 直接读取设计变量。新增非线性参数化和梯度字段见[端到端设计灵敏度](docs/cpp-migration.md#端到端设计灵敏度)。
+The second argument limits this run to 100 outer updates. Omit it for an unlimited run. Rebuild `bending_cpp` after editing the example. Applications with their own `main()` can link directly to the `morphopt_kernel` CMake target.
 
-## 恢复
+### Add a Python variable
 
-优化在当前进程中连续运行。发生错误时程序记录错误并退出，已提交的步骤可手动续算。
+Use a Python environment with PyTorch, TorchFEA and NumPy. The TorchFEA Python package on the `develop` branch uses Python 3.12 or newer, PyTorch 2.9.1 and NumPy 2 or newer. MorphOpt uses `python3` from `PATH` unless you set `MORPHOPT_PYTHON`.
 
-将 `run_dir` 换成首次运行输出的完整结果路径。默认从最后一次已提交的更新继续。下面的命令改用 GPU 更新设计，在 CPU 上求解工况，再计算 5 步。
+```sh
+export MORPHOPT_PYTHON="$(command -v python3)"
+./build/morphopt check example/03_bending_actuator_python.morph
+./build/morphopt run example/03_bending_actuator_python.morph --device cpu --iterations 1
+```
 
-```bash
+The task embeds the function in the variable's `source` field. Use `fn(states, design)` when the response also depends directly on design parameters. Return a scalar tensor with its gradient graph intact. MorphOpt reuses a separate Python process across iterations.
+
+`check` validates the syntax and function name without running the callback. **Only run or resume trusted tasks.** Python code executes with your user permissions.
+
+## Resume a run
+
+Set `run_dir` to the directory printed by `run`. By default, MorphOpt continues after the last committed row in `log/history_record.csv`. You can change the main device and worker assignments on restart. MorphOpt records the starting step and devices in `log/morphopt.log`.
+
+```sh
 run_dir=outputs/03_bending_actuator/03_bending_actuator_TYYYYMMDD_HHMMSS
-./build/morphopt resume "$run_dir" --device cuda:0 --solver-devices cpu,cpu --iterations 5
+./build/morphopt resume "$run_dir" --device cpu --solver-devices cpu,cpu --iterations 1
 ```
 
-**指定 `--start-step N` 时，默认在原目录删除第 N 步及以后的旧结果，再从第 N 步开始计算。** 步号从 1 开始，最多为最后已提交步号加 1。即使重算失败，已删除的结果也不会自动恢复。要保留原目录，添加 `--keep-original`，程序会复制前 N−1 步到同级新目录。
+> **Recomputing a saved step deletes later results by default.** With `--start-step N`, MorphOpt removes the old results for step N and all subsequent steps in the same directory before recomputing. A failed run cannot restore them. Add `--keep-original` to copy the preceding steps to a new sibling directory and leave the original intact.
 
-```bash
-# 保留原结果，在新目录读取第 9 步的设计并计算第 10 至 14 步
-./build/morphopt resume "$run_dir" --device cpu --start-step 10 --iterations 5 --keep-original
+Valid starting steps range from 1 to the last committed step plus one. To repeat step 2 from the design saved after step 1 and keep the original run, use the following command.
+
+```sh
+./build/morphopt resume "$run_dir" --device cpu --start-step 2 --iterations 1 --keep-original
 ```
 
-纯 C++ 算例使用 `./build/bending_cpp resume "$run_dir" --device cpu --iterations 5`。两类任务都可使用归档中的 `"$run_dir/scripts/morphopt/morphopt"` 执行相同的续算命令。纯 C++ 任务需使用相同的任务定义。
+For a compiled task, use `./build/bending_cpp resume "$run_dir" --device cpu --iterations 1` with the same task definition. Both types of run archive their executable at `scripts/morphopt/morphopt`. Keep the required native libraries and any external mesh files available.
 
-## 构建
+## Build from source
 
-Linux 下需要 CMake 3.20 以上、支持 `std::format` 的 C++20 编译器、LibTorch、TorchFEA 的内核及 CAD 和灵敏度静态库、CPGEO 原生库、nlohmann/json、libzip、Qhull 和 VTK 9.4 以上的原生开发库。运行时需要兼容的动态库、Gmsh、MKL 和可离屏渲染的 OpenGL 环境。使用 CUDA 时还需要相应的驱动和运行库。
+### Get the source
 
-默认从相邻的 `../torchfea/build/native` 和 `../cpgeo/build/lib` 读取已编译的库。拓扑模块使用同一 TorchFEA 源码树中的 `modules/topology` 编译，确保与当前内核使用相同的头文件。可通过 `TORCHFEA_ROOT`、`TORCHFEA_BUILD`、`CPGEO_ROOT` 和 `CPGEO_LIBRARY` 覆盖路径。LibTorch 和 TorchFEA 的 C++ ABI 需一致。
+The commands below use three sibling checkouts of the `develop` branches. If you already have them, start in the MorphOpt repository.
 
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLIBTORCH_ROOT=/opt/libtorch
-cmake --build build -j 4
-ctest --test-dir build --output-on-failure
+```sh
+git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
+git clone --branch develop https://github.com/sssnnn7119/torchfea.git
+git clone --branch develop https://github.com/sssnnn7119/cpgeo.git
+cd MorphOpt
 ```
 
-本机可把 `-DLIBTORCH_ROOT=/opt/libtorch` 换成 `-DMORPHOPT_PREFIX="$HOME/.conda/envs/mine"`，直接使用该目录里的原生库。Gmsh 和 MKL 也可用环境变量 `TORCHFEA_GMSH_LIBRARY` 和 `PYPARDISO_MKL_RT` 指定。
+### Build the native dependencies and executable
 
-可选的跨进程和归档回读测试还需要 Python 环境中的 CPGEO 与 PyVista。
+Use Linux, CMake 3.20 or newer, a C++20 compiler with `std::format`, and a C compiler for TorchFEA's dependencies. Install the development files for LibTorch, libzip, reentrant Qhull and VTK 9.4 or newer. TorchFEA includes nlohmann/json. The bending example also needs Gmsh 4.15 at runtime and OpenGL support for offscreen rendering. For CUDA, use a CUDA-enabled LibTorch build and a compatible driver.
 
-```bash
-cmake -S . -B build -DMORPHOPT_TEST_PYTHON="$HOME/.conda/envs/mine/bin/python"
-cmake --build build -j 4
-ctest --test-dir build --output-on-failure
+Set `LIBTORCH_ROOT` to your SDK directory. Build TorchFEA and MorphOpt with the same LibTorch distribution and compatible C++ ABIs.
+
+```sh
+export LIBTORCH_ROOT=/opt/libtorch
+
+cmake -S ../cpgeo -B ../cpgeo/build -DCMAKE_BUILD_TYPE=Release
+cmake --build ../cpgeo/build --target cpgeo -j 4
+
+cmake -S ../torchfea -B ../torchfea/build/native -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_PREFIX_PATH="$LIBTORCH_ROOT" -DTORCHFEA_BUILD_PYTHON=OFF
+cmake --build ../torchfea/build/native -j 4 \
+    --target torchfea_kernel torchfea_cad torchfea_sensitivity
+
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLIBTORCH_ROOT="$LIBTORCH_ROOT"
+cmake --build build --target morphopt -j 4
 ```
 
-## 测试
+- **Using PyTorch's bundled LibTorch** — In a fresh build, replace `-DCMAKE_PREFIX_PATH="$LIBTORCH_ROOT"` with `-DPython3_EXECUTABLE="$(command -v python3)"` for TorchFEA. For MorphOpt, replace `-DLIBTORCH_ROOT="$LIBTORCH_ROOT"` with `-DMORPHOPT_PREFIX="$(python3 -c 'import sys; print(sys.prefix)')"`. Leave `LIBTORCH_ROOT` unset.
+- **Other locations** — Set the CMake variables `TORCHFEA_ROOT`, `TORCHFEA_BUILD`, `CPGEO_ROOT` and `CPGEO_LIBRARY` as needed. Keep the TorchFEA sources available. MorphOpt compiles the topology module from that tree.
+- **Runtime libraries** — Set `TORCHFEA_GMSH_LIBRARY` and `PYPARDISO_MKL_RT` to full library paths if needed. TorchFEA can use Eigen SparseLU when MKL PARDISO is unavailable.
 
-`tests/unit/` 按 `src/kernel/` 的目录组织，每份 C++ 测试可以独立运行。命令行、任务组装、梯度与归档联调在 `tests/morphopt/`。配置上述测试解释器后，还可显式指定论文任务目录来启用原尺寸算例。
+## Tests
 
-```bash
-cmake -S . -B build -DMORPHOPT_TASK_DIR="$tasks" -DMORPHOPT_TEST_PYTHON="$HOME/.conda/envs/mine/bin/python"
+[Unit tests](tests/unit/) mirror [src/kernel/](src/kernel/). [Integration tests](tests/morphopt/) cover task validation, gradients, optimization and restart.
+
+```sh
 cmake --build build -j 4
 ctest --test-dir build -L unit --output-on-failure
 ctest --test-dir build -L morphopt -LE ral --output-on-failure
-ctest --test-dir build -L ral -j 4 --output-on-failure
 ```
 
-原尺寸测试使用 CPU，保留任务的原始网格与子优化预算。每项执行一轮，夹爪还会用归档程序续算一轮。结果保留在 `build/tests/morphopt/outputs/<任务名>/`，可直接打开每轮的 `log/views/iteration_NNNNNN.vtm`。Python 仅用于测试驱动和回读验证，这五项优化均禁用 Python 回调。
+To include Python callbacks and archive checks, install CPGEO and PyVista in the Python environment described above. If you have the [five external research tasks](docs/cpp-migration.md#原始-ui-任务), point `MORPHOPT_TASK_DIR` at their directory. Otherwise, omit that option.
 
-[实现与结果目录](docs/cpp-migration.md) · [编码规范](docs/coding-rules.md) · 原 Python 基线 `c987070`
+```sh
+cmake -S . -B build -DMORPHOPT_TEST_PYTHON="$(command -v python3)" \
+    -DMORPHOPT_TASK_DIR=/path/to/optimization
+cmake --build build -j 4
+ctest --test-dir build -L morphopt -j 4 --output-on-failure
+```
+
+The `ral` tests run one full-resolution CPU update for extension, twist, bending, a three-input workspace and a gripper. The gripper also resumes for a second step. Results remain in `build/tests/morphopt/outputs/`.
+
+## Documentation
+
+[Kernel and task definitions](docs/cpp-migration.md) · [Design sensitivities](docs/cpp-migration.md#端到端设计灵敏度) · [Result files](docs/cpp-migration.md#结果目录) · [Coding conventions](docs/coding-rules.md) (Chinese)
+
+Developed by Zenan Song
+
+## Citation
+
+If you use MorphOpt in your research, please cite the papers relevant to your work.
+
+### TRO 2023
+
+[Morphological Design for Pneumatic Soft Actuators and Robots With Desired Deformation Behavior](https://doi.org/10.1109/TRO.2023.3323825)<br>
+Feifei Chen, Zenan Song, Shitong Chen, Guoying Gu, and Xiangyang Zhu. *IEEE Transactions on Robotics*, **39**(6), 4408–4428 (2023).
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
+@ARTICLE{10296178,
+  author  = {Chen, Feifei and Song, Zenan and Chen, Shitong and Gu, Guoying and Zhu, Xiangyang},
+  title   = {Morphological Design for Pneumatic Soft Actuators and Robots With Desired Deformation Behavior},
+  journal = {IEEE Transactions on Robotics},
+  year    = {2023},
+  volume  = {39},
+  number  = {6},
+  pages   = {4408--4428},
+  doi     = {10.1109/TRO.2023.3323825}
+}
+```
+
+</details>
+
+### TRO 2026
+
+[Continuum Jacobian-Based Computational Morphogenesis for Soft Robotic Workspace Optimization](https://doi.org/10.1109/TRO.2026.3716051)<br>
+Zenan Song, Feifei Chen, Guoying Gu, and Xiangyang Zhu. *IEEE Transactions on Robotics*, **42**, 3048–3068 (2026).
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
+@ARTICLE{11617347,
+  author  = {Song, Zenan and Chen, Feifei and Gu, Guoying and Zhu, Xiangyang},
+  title   = {Continuum Jacobian-Based Computational Morphogenesis for Soft Robotic Workspace Optimization},
+  journal = {IEEE Transactions on Robotics},
+  year    = {2026},
+  volume  = {42},
+  pages   = {3048--3068},
+  doi     = {10.1109/TRO.2026.3716051}
+}
+```
+
+</details>
+
+### TMECH 2026
+
+[Contact-Aware Soft Robot Design via Differentiable Simulation and Morphological Optimization](https://doi.org/10.1109/TMECH.2026.3692920)<br>
+Zenan Song, Guozhen Zhou, and Feifei Chen. *IEEE/ASME Transactions on Mechatronics*, **31**(4), 4576–4584 (2026).
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
+@ARTICLE{11536090,
+  author  = {Song, Zenan and Zhou, Guozhen and Chen, Feifei},
+  title   = {Contact-Aware Soft Robot Design via Differentiable Simulation and Morphological Optimization},
+  journal = {IEEE/ASME Transactions on Mechatronics},
+  year    = {2026},
+  volume  = {31},
+  number  = {4},
+  pages   = {4576--4584},
+  doi     = {10.1109/TMECH.2026.3692920}
+}
+```
+
+</details>
