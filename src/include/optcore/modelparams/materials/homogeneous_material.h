@@ -30,14 +30,10 @@ namespace morphopt
         /// @return Active parameters in component order.
         at::Tensor obtain_design_sensitivity_vars() const override;
 
-        /// Reconnect this component to the differentiable design.
-        /// @param[in] p_design Current component coordinates.
-        /// @param[in,out] p_model Local adjoint model.
-        void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const override;
-
-        /// Assign the constitutive model before controller initialization.
+        /// Assign the constitutive law to the selected element blocks.
         ///
-        /// @param[in,out] p_fe TorchFEA controller with registered parts.
-        void set_materials(torchfea::FEAController &p_fe) const override;
+        /// @param[in] p_design Differentiable parameters or an undefined tensor for the stored values.
+        /// @param[in,out] p_model Assembly definition receiving the material.
+        void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const override;
     };
 }

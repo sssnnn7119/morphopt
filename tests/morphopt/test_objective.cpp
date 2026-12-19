@@ -4,6 +4,7 @@
 #include "optcore/modelparams/fea/spring.h"
 #include "optcore/task_parser.h"
 
+#include <controller.h>
 #include <part/elements/dimension3/c3d4.h>
 #include <part/elements/materials/yeoh.h>
 #include <topology/fskew_penalty.h>
@@ -20,17 +21,23 @@ namespace
     void check_spring_jacobian(const std::filesystem::path &p_folder)
     {
         using namespace morphopt;
-        FEAParams fea;
+        Params params;
+        auto &fea = params.m_feamodel;
         fea.add_component(std::make_unique<ReferencePoint>("tip", std::array{0., 0., 0.}, true));
         fea.add_component(
             std::make_unique<ReferencePointBoundaryCondition>("guide", "tip", std::vector<int64_t>{1, 2, 3, 4, 5}));
         fea.add_component(std::make_unique<SpringToGround>("anchor", "tip"));
         fea.add_component(std::make_unique<ConcentratedForce>("force", "tip"));
-        fea.add_step("pull", {{"anchor", {2., 1., 1., 0., 0.}}, {"force", {.2, 0., 0.}}});
-        auto model = fea.create_fea({});
-        model->get_solver().add_step(fea.work_condition("pull"));
-        const auto results = model->solve();
-        model->save_model(p_folder / "femodel_3.tfea");
+        auto anchor = std::make_shared<torchfea::SpringRpPointParameters>(
+            at::tensor(2., at::kDouble), at::tensor(1., at::kDouble), at::tensor({1., 0., 0.}, at::kDouble));
+        auto force = std::make_shared<torchfea::ConcentrateForceParameters>(at::tensor({.2, 0., 0.}, at::kDouble));
+        fea.add_step({"pull", {{"anchor", anchor}, {"force", force}}});
+        torchfea::AssemblyDefinition definition;
+        fea.add_to_assembly(definition);
+        torchfea::FEAController model(std::move(definition));
+        model.get_solver().add_step(fea.m_work_conditions.at("pull"));
+        const auto results = model.solve();
+        model.save_model(p_folder / "femodel_3.tfea");
         results.front().save(p_folder / "result_pull_iter_3.tres");
         // Here ux = Px - x0 - L0 + F/k, so d(ux)/dL0 = -1 and d(ux)/dPx = +1.
         PythonVariable callback{"response",
@@ -54,12 +61,10 @@ namespace
         ObjectiveFunction objective({"pull"}, {{"response", callback}, {"other", other}}, {},
                                     {{'+', "response"}, {'+', "other"}});
         objective.validate(fea);
-        const auto &tip = fea.interface("tip");
-        DesignVariables design;
-        design.insert("feamodel/tip", tip.obtain_design_sensitivity_vars());
+        const auto design = params.obtain_design_sensitivity_vars();
         const auto bind = [&](torchfea::AssemblyDefinition &assembly, const DesignVariables &variables)
-        { tip.modify_assembly(variables["feamodel/tip"], assembly); };
-        const auto gradient = objective.design_gradient(model->get_definition(), results, design, bind, p_folder, 3);
+        { params.modify_assembly(variables, assembly); };
+        const auto gradient = objective.design_gradient(model.get_definition(), results, design, bind, p_folder, 3);
         if (std::abs(objective.m_value - .1) > 1e-10 ||
             std::abs(gradient["feamodel/tip"][0].item<double>() + 1.) > 1e-10)
         {
@@ -169,8 +174,10 @@ int main(int p_argc, char **p_argv)
                 positions.index_put_({3, 2}, height);
                 assembly.set_part_parameters("actuator", torchfea::PartParameters(positions));
                 auto rubber = at::stack({material[0] + 0.1 * (height.square() - 1.), material[1]});
-                native.m_params.m_materials.interface("material_1").modify_assembly(rubber, assembly);
-                native.m_params.m_feamodel.interface("RP_1").modify_assembly(vars["feamodel/RP_1"], assembly);
+                morphopt::DesignVariables bound;
+                bound.insert("materials/material_1", rubber);
+                bound.insert("feamodel/RP_1", vars["feamodel/RP_1"]);
+                native.m_params.modify_assembly(bound, assembly);
             };
         }
         auto a = native.m_objfun.design_gradient(definition, results, design, apply, folder, 1);

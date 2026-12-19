@@ -3,6 +3,7 @@
 #include "shapeopt/surfaces/bsp_basis.h"
 #include "shapeopt/surfaces/npz.h"
 
+#include <assembly/assembly.h>
 #include <part/elements/dimension3/element_3d.h>
 #include <topology/fskew_penalty.h>
 #include <topology/weighted_material.h>
@@ -147,14 +148,9 @@ namespace morphopt
         const auto &source = *p_part.get_elements().at(this->m_elementname);
         mesh.set_element(replace_material(source, MaterialModels::create_material(this->m_material_parameters)),
                          this->m_elementname);
-        torchfea::AssemblyDefinition model;
-        model.add_part(std::move(mesh), "mesh");
-        model.add_instance(torchfea::InstanceDefinition("mesh"), "mesh");
-        torchfea::FEAController controller(std::move(model));
-        auto &assembly = controller.initialize();
-        assembly.prepare();
-        const auto &element =
-            dynamic_cast<const torchfea::Element3D &>(assembly.get_part("mesh").get_element(this->m_elementname));
+        const auto part = mesh.create_component();
+        part->prepare();
+        const auto &element = dynamic_cast<const torchfea::Element3D &>(part->get_element(this->m_elementname));
         auto result = this->basis(element.get_gaussian_points().reshape({-1, 3}));
         result.m_volumes = element.get_weights();
         return result;
@@ -166,11 +162,10 @@ namespace morphopt
                 this->m_samples.m_volumes.to(p_device)};
     }
 
-    void SIMP_BSPFieldMaterials::set_materials(torchfea::FEAController &p_fe) const
+    void SIMP_BSPFieldMaterials::set_materials(torchfea::AssemblyDefinition &p_model) const
     {
-        auto &model = p_fe.get_definition();
-        this->m_samples = this->quadrature(*model.get_parts().at(this->m_part_name));
-        this->modify_assembly(this->m_cps, model);
+        this->m_samples = this->quadrature(*p_model.get_parts().at(this->m_part_name));
+        this->modify_assembly(this->m_cps, p_model);
     }
 
     void SIMP_BSPFieldMaterials::modify_assembly(const at::Tensor &p_design,

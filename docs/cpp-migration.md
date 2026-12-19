@@ -12,9 +12,9 @@
 | [`optcore/task_parser`](../src/include/optcore/task_parser.h) | [`TaskParser` 的实现](../src/kernel/optcore/task_parser.cpp)集中处理任务 JSON、资产路径、组件构造和目标表达式，并把任务定义交给 `History` |
 | [`optcore/controller`](../src/kernel/optcore/controller.cpp) | `Controller::optimize` 新建任务或手动续算，调用 `step` 和 `save` 管理外层迭代 |
 | `optcore/modelparams/params` | `Params` 组合几何、有限元和材料三个集合，负责 `reinitialize`、`create_feamodel` 和 `save` |
-| `optcore/modelparams/baseparam` | `BaseModelComponent` 定义组件的设计变量接口，`BaseParams` 负责注册、按名称查询和按声明顺序遍历组件 |
+| `optcore/modelparams/baseparam` | `BaseModelComponent` 保存组件名，`DesignMapping` 定义设计变量的读写接口，`BaseParams` 负责注册、按名称查询和按声明顺序遍历组件 |
 | `optcore/modelparams/geometry`、`parts/base_part` | `GeometryParams::generate` 创建装配，`Part::add_to_assembly` 登记部件及其实例 |
-| `optcore/modelparams/feaparams`、`fea/` | `FEAParams::create_fea` 调用各组件的 `modify_fea` 完成注册。`work_condition` 通过 `load_parameters` 组装指定工况 |
+| `optcore/modelparams/feaparams`、`fea/` | 各组件持有 TorchFEA 的原生定义。`FEAParams::add_step` 生成工况，`add_to_assembly` 将已有定义挂到当前网格的装配上 |
 | `optcore/modelparams/materialsparams`、`materials/` | 按部件或单元块分配均质材料和 SIMP 材料，绑定本构模型和设计参数 |
 | `shapeopt/boundary_part`、`surfaces/` | 管理 CPGEO 圆柱与球面、周期 BSP 圆柱和固定 STL 边界，生成体网格并建立边界采样到有限元节点的映射 |
 | `optcore/solver` | `Solver` 核对工况分组，按启动时选定的工作设备调用 TorchFEA 求解并检查收敛 |
@@ -81,8 +81,9 @@ C++ 直接调用 CPGEO 的 C 接口和 TorchFEA 的 C++ 内核、CAD 及灵敏�
 - `Controller::optimize` 在当前进程内连续运行，期间一直使用同一组对象。每步先保存模型和工况结果，最后提交历史记录。直接调用和命令行启动都在优化开始时设置 MKL、Gmsh 和 OpenMP 的缺省值，保留用户设置的环境变量。
 - `optcore/updaters.cpp` 中的 `LBFGSHistory` 只保存单次子求解的曲率对。`optcore/quadratichistory` 为形状和材料的二次近似保留跨外层迭代的 SR1 历史，控制网布局变化时自动重置。
 - Python 的 `BasePart` 在 C++ 中命名为 [`Part`](../src/include/optcore/modelparams/parts/base_part.h)。每个 `Part::Instance` 保存名称、三维平移和以弧度表示的旋转向量。部件未声明实例时自动创建同名零位姿实例。实例名在整个装配中唯一。载荷引用实例名，材料和形状更新器引用部件名。
-- [`FEAParams`](../src/include/optcore/modelparams/feaparams.h) 沿用 `fea_steps_params[工况名][组件名][参数下标]` 的结构。每个工况先复制组件默认值，再覆盖任务中给出的分量。压力默认值为零。耦合引用在所有组件登记后检查，允许参考点定义在耦合之后。
-- `Params::create_feamodel` 依次调用 `geometry.generate`、`feamodel.create_fea`、`materials.set_materials` 和 TorchFEA 的 `initialize`。部件与材料由控制器下属的参数集合共享持有，更新器通过弱引用访问同一对象。先计算所有增量，再统一写回各自的设计变量。
+- [`FEAComponent<Definition>`](../src/include/optcore/modelparams/fea/base_component.h) 持有 `std::shared_ptr<const Definition>`。例如 `Pressure` 直接持有 `torchfea::PressureDefinition`，校验和装配使用同一份实例名与表面名。所有组件登记后再检查引用，允许耦合先于参考点声明。参考点参与灵敏度计算时，仅在本次求导的装配中替换其位置定义。
+- [`FEAParams::add_step`](../src/kernel/optcore/modelparams/feaparams.cpp) 直接接收 `torchfea::WorkCondition`，保留传入的原生载荷参数，省略的载荷使用组件共享的默认参数。`m_work_conditions` 按名称保存工况，`m_steps` 保留注册顺序。C++ 使用 TorchFEA 的原生参数顺序，见[夹爪示例](../example/05_gripper.cpp)。接地弹簧在 `.morph`、TorchFEA、界面和目标函数的雅可比矩阵中统一使用 `[k, L0, Px, Py, Pz]`。
+- `Params::create_feamodel` 用 `geometry.generate` 创建新的 `torchfea::AssemblyDefinition`，依次调用 `feamodel.add_to_assembly` 和 `materials.set_materials`，再将完整定义移交给 `torchfea::FEAController` 并初始化。部件与材料由控制器下属的参数集合共享持有，更新器通过弱引用访问同一对象。先计算所有增量，再统一写回各自的设计变量。
 
 ## 用 C++ 定义目标函数
 
@@ -202,7 +203,7 @@ def weighted_ry(states, design):
 
 **增加新的参数化方式**
 
-1. 在组件中实现 `obtain_design_sensitivity_vars()`，返回当前独立变量。可使用原始张量形状。固定组件返回未定义张量。
+1. 支持设计变量的组件继承 [DesignMapping](../src/include/optcore/modelparams/baseparam.h)，实现两个纯虚函数。用 `obtain_design_sensitivity_vars()` 按原始张量形状返回当前独立变量。关闭灵敏度时返回未定义张量。固定组件无需继承该接口。
 2. 实现 `modify_assembly(design, model)`，使用可微运算将这些变量写入临时模型。映射后的参数必须重现求解时的模型。CPGEO 使用固定采样点的稀疏基函数计算控制点增量引起的节点增量。划分网格、连通关系和重建判据不参与微分。
 3. [Params](../src/kernel/optcore/modelparams/params.cpp) 按几何、有限元、材料的顺序收集和绑定组件。[ObjectiveFunction](../src/kernel/optcore/objfunc.cpp) 将设计变量拼成一个向量，按原形状还原变量和梯度。需要多个组件共享同一变量时，可在 `Params::modify_assembly` 中组合，或直接向 `design_gradient` 传入自定义 `ApplyDesign`。见[高度同时影响节点与剪切模量的测试](../tests/morphopt/test_objective.cpp)。
 4. 原生目标把完整设计向量与绑定回调交给 TorchFEA。混合目标在 C++ 保留设计到模型参数的计算图。常驻 Python 进程通过归档恢复模型及工况，把设计变量和模型参数分别作为独立输入，返回目标对设计的直接导数和对模型参数的伴随导数。C++ 通过一次向量雅可比积将各条路径累加到原始设计变量。进程间无需传递计算图或显式构建稠密雅可比。

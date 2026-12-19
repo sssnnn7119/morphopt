@@ -6,17 +6,16 @@
 #include <filesystem>
 #include <string>
 
-#include <controller.h>
-
 namespace torchfea
 {
+    struct ElementDefinition;
     struct Element3DDefinition;
 }
 
 namespace morphopt
 {
     /// Material definition and its target region.
-    class BaseMaterial : public BaseModelComponent
+    class BaseMaterial : public BaseModelComponent, public DesignMapping
     {
     public:
         std::string m_part_name;                                  ///< Part receiving the material.
@@ -24,10 +23,10 @@ namespace morphopt
         double m_density;                                         ///< Mass per unit volume.
         std::string m_elementname; ///< Target block or empty for every block on the part.
 
-        /// Assign the constitutive model before controller initialization.
+        /// Assign the material using its current parameters.
         ///
-        /// @param[in,out] p_fe TorchFEA controller with registered parts.
-        virtual void set_materials(torchfea::FEAController &p_fe) const = 0;
+        /// @param[in,out] p_model Assembly definition with the current mesh.
+        virtual void set_materials(torchfea::AssemblyDefinition &p_model) const { this->modify_assembly({}, p_model); }
 
         /// Restore any persistent design state before assembly.
         ///

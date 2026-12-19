@@ -14,7 +14,7 @@
 namespace morphopt
 {
     /// Part generated from a sequence of boundary surfaces.
-    class BoundaryPart : public Part
+    class BoundaryPart : public Part, public DesignMapping
     {
     public:
         std::vector<ControlMesh> m_meshes;                             ///< Live meshes in surface registration order.

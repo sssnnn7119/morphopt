@@ -124,7 +124,6 @@ def evaluate(request, codes, directory):
             raise ValueError("Inconsistent design layout")
 
     # Share each requested derivative across callbacks on the same equilibrium.
-    layouts = request["layouts"]
     offsets = {}
     for spec in request["python"].values():
         for step in spec["steps"]:
@@ -133,7 +132,7 @@ def evaluate(request, codes, directory):
                 for index in selected:
                     block.setdefault(index, len(block))
     columns = {
-        step: {load: [layouts[load][i] for i in block] for load, block in loads.items()}
+        step: {load: list(block) for load, block in loads.items()}
         for step, loads in offsets.items()
     }
 
@@ -152,7 +151,7 @@ def evaluate(request, codes, directory):
         for load, selected in loads.items():
             compact = state.jacobian[load]
             positions = offsets[step][load]
-            width = len(layouts[load])
+            width = request["widths"][step][load]
             if len(selected) == width and list(positions) == list(range(width)):
                 blocks[load] = compact
             else:

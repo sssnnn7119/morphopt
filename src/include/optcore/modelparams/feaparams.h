@@ -3,6 +3,8 @@
 #include "optcore/modelparams/baseparam.h"
 #include "optcore/modelparams/fea/base_component.h"
 
+#include <assembly/work_condition.h>
+
 namespace morphopt
 {
     class GeometryParams;
@@ -11,9 +13,8 @@ namespace morphopt
     class FEAParams : public BaseParams<BaseFEAComponent>
     {
     public:
-        using StepValues = std::map<std::string, std::vector<double>>;
-        std::vector<std::string> m_steps;                     ///< Load cases in registration order.
-        std::map<std::string, StepValues> m_fea_steps_params; ///< Step, component, amplitudes.
+        std::vector<std::string> m_steps;                                 ///< Load cases in registration order.
+        std::map<std::string, torchfea::WorkCondition> m_work_conditions; ///< Native inputs by case name.
 
         /// Register a component before defining the load cases.
         ///
@@ -25,22 +26,14 @@ namespace morphopt
         /// @param[in] p_geometry Complete assembly geometry.
         void validate(const GeometryParams &p_geometry) const;
 
-        /// Register a load case using component defaults for omitted values.
+        /// Register a native work condition and supply defaults for omitted loads.
         ///
-        /// @param[in] p_name Unique step name.
-        /// @param[in] p_values Load amplitudes keyed by component name.
-        void add_step(const std::string &p_name, const StepValues &p_values);
+        /// @param[in] p_step Named TorchFEA load parameters in solver order.
+        void add_step(torchfea::WorkCondition p_step);
 
-        /// Register definitions on a static TorchFEA controller.
+        /// Attach the registered definitions to the current mesh.
         ///
-        /// @param[in] p_assembly Geometry and instances for the current design.
-        /// @return Controller ready for material assignment.
-        std::unique_ptr<torchfea::FEAController> create_fea(torchfea::AssemblyDefinition p_assembly) const;
-
-        /// Resolve load parameters for one named step.
-        ///
-        /// @param[in] p_step Registered load case.
-        /// @return TorchFEA work condition for this case.
-        torchfea::WorkCondition work_condition(const std::string &p_step) const;
+        /// @param[in,out] p_assembly Geometry and instances of the current design.
+        void add_to_assembly(torchfea::AssemblyDefinition &p_assembly) const;
     };
 }

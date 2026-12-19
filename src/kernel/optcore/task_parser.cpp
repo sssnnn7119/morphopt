@@ -253,7 +253,19 @@ namespace morphopt
         for (const auto &[name, values] : steps.items())
         {
             require(values.is_object(), "Invalid load case: " + name);
-            params.m_feamodel.add_step(name, values.get<FEAParams::StepValues>());
+            torchfea::WorkCondition step{name, {}};
+            for (const auto &[load, fields] : values.items())
+            {
+                require(params.m_feamodel.has_interface(load), "Unknown load: " + load);
+                const auto &component = params.m_feamodel.interface(load);
+                const auto amplitudes = fields.get<std::vector<double>>();
+                require(amplitudes.size() == component.m_parameter_count, "Invalid parameter count for " + load);
+                if (!amplitudes.empty())
+                {
+                    step.m_load_parameters.emplace(load, component.load_parameters(amplitudes));
+                }
+            }
+            params.m_feamodel.add_step(std::move(step));
         }
         for (const auto &node : p_nodes.at("materials").at("children"))
         {
@@ -1073,7 +1085,7 @@ namespace morphopt
             const std::array<std::string_view, 6> components{"ux", "uy", "uz", "rx", "ry", "rz"};
             const auto name = p_term.value("component", "");
             const auto component = std::ranges::find(components, name);
-            if (!p_fea.m_fea_steps_params.contains(step) || !p_fea.has_interface<ReferencePoint>(point) ||
+            if (!p_fea.m_work_conditions.contains(step) || !p_fea.has_interface<ReferencePoint>(point) ||
                 component == components.end())
             {
                 return std::nullopt;
@@ -1136,13 +1148,10 @@ namespace morphopt
                         const auto load = parameter[0].get<std::string>();
                         const auto index = parameter[1].get<int64_t>();
                         require(p_fea.has_interface(load) && index >= 0 &&
-                                    static_cast<std::size_t>(index) < p_fea.interface(load).m_values.size(),
+                                    static_cast<std::size_t>(index) < p_fea.interface(load).m_parameter_count,
                                 "Invalid workspace load parameter: " + load);
                         require(seen.emplace(load, index).second, "Repeated workspace load parameter: " + load);
-                        const auto column = p_fea.has_interface<SpringToGround>(load)
-                                                ? SpringToGround::m_jacobian_columns[index]
-                                                : index;
-                        input.m_parameters.emplace_back(load, column);
+                        input.m_parameters.emplace_back(load, index);
                         request(load);
                     }
                     inputs.push_back(std::move(input));
@@ -1150,7 +1159,7 @@ namespace morphopt
                 auto steps = term.at("case_names").get<std::vector<std::string>>();
                 for (const auto &step : steps)
                 {
-                    require(p_fea.m_fea_steps_params.contains(step), "Unknown workspace case: " + step);
+                    require(p_fea.m_work_conditions.contains(step), "Unknown workspace case: " + step);
                 }
                 const int order = term.contains("gauss_order") ? count(term, "gauss_order") : 2;
                 const auto point = text(term, "reference_point_name");

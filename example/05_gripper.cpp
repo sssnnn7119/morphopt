@@ -68,7 +68,12 @@ Controller define_task()
     fea.add_component(make_unique<SpringToGround>("spring_1", "RP_tip"));
 
     // 5. Pull the input by one unit against a spring anchored at the initial jaw position.
-    fea.add_step("close", {{"pull_x", {1000., -1.}}, {"spring_1", {0.01, 0., 38.5, 6., 0.5}}});
+    const auto pull = std::make_shared<torchfea::PenaltyDofParameters>(
+        /*stiffness=*/at::tensor(1000., at::kDouble), /*target=*/at::tensor(-1., at::kDouble));
+    const auto spring = std::make_shared<torchfea::SpringRpPointParameters>(
+        /*stiffness=*/at::tensor(0.01, at::kDouble), /*rest_length=*/at::tensor(0., at::kDouble),
+        /*anchor=*/at::tensor({38.5, 6., 0.5}, at::kDouble));
+    fea.add_step({"close", {{"pull_x", pull}, {"spring_1", spring}}});
     Solver solver;
 
     // 6. Start the linear B-spline density field at 30% solid throughout the design domain.

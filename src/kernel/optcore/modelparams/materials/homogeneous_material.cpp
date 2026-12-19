@@ -1,5 +1,6 @@
 #include "optcore/modelparams/materials/homogeneous_material.h"
 
+#include <assembly/assembly.h>
 #include <part/elements/dimension3/element_3d.h>
 
 namespace morphopt
@@ -7,11 +8,6 @@ namespace morphopt
     at::Tensor HomogeneousMaterial::obtain_design_sensitivity_vars() const
     {
         return m_sensitivity ? MaterialModels::parameters(m_material_parameters) : at::Tensor{};
-    }
-
-    void HomogeneousMaterial::set_materials(torchfea::FEAController &p_fe) const
-    {
-        modify_assembly({}, p_fe.get_definition());
     }
 
     void HomogeneousMaterial::modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const

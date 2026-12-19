@@ -1,5 +1,6 @@
 #include "optcore/modelparams/materials/homogeneous_material.h"
 
+#include <assembly/assembly.h>
 #include <part/elements/dimension3/c3d4.h>
 #include <part/elements/dimension3/c3d8.h>
 #include <torch/csrc/autograd/autograd.h>
@@ -56,13 +57,12 @@ namespace
         part.add_element(torchfea::C3D8Definition({{0, 1, 2, 3, 4, 5, 6, 7}}), "outer");
         torchfea::AssemblyDefinition model;
         model.add_part(std::move(part), "body");
-        torchfea::FEAController fe(std::move(model));
         const HomogeneousMaterial base("fixed", "body", Models::NeoHookeanLnJParams{.5, 5.}, 1.);
-        base.set_materials(fe);
+        base.set_materials(model);
         const HomogeneousMaterial selected("design", "body", Models::NeoHookeanParams{.4, 4.}, 1., true, "outer");
         const auto design = selected.obtain_design_sensitivity_vars().requires_grad_(true);
-        selected.modify_assembly(design, fe.get_definition());
-        const auto &blocks = fe.get_definition().get_parts().at("body")->get_elements();
+        selected.modify_assembly(design, model);
+        const auto &blocks = model.get_parts().at("body")->get_elements();
         const auto &inner = blocks.at("inner")->get_materials();
         const auto &outer = blocks.at("outer")->get_materials();
         if (base.obtain_design_sensitivity_vars().defined() || blocks.at("outer")->get_type() != "C3D8" ||

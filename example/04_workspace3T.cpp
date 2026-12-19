@@ -74,7 +74,13 @@ Controller define_task()
     for (std::size_t i = 0; i < steps.size(); ++i)
     {
         const auto &p = workspace.samples()[i].m_point;
-        fea.add_step(steps[i], {{pressures[0], {p[0]}}, {pressures[1], {p[1]}}, {pressures[2], {p[2]}}});
+        torchfea::WorkCondition step{steps[i], {}};
+        for (std::size_t j = 0; j < pressures.size(); ++j)
+        {
+            step.m_load_parameters.emplace(
+                pressures[j], std::make_shared<torchfea::PressureParameters>(at::tensor(p[j], at::kDouble)));
+        }
+        fea.add_step(std::move(step));
     }
     Solver solver; // Each sample starts from the unloaded state.
 

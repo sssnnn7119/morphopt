@@ -33,9 +33,9 @@ namespace morphopt
         /// @param[in] p_geometry Geometry containing the target parts.
         void validate(const GeometryParams &p_geometry) const;
 
-        /// Assign the constitutive model before controller initialization.
+        /// Assign all materials to the current mesh.
         ///
-        /// @param[in,out] p_fe TorchFEA controller with registered parts.
-        void set_materials(torchfea::FEAController &p_fe) const;
+        /// @param[in,out] p_model Assembly definition with registered parts.
+        void set_materials(torchfea::AssemblyDefinition &p_model) const;
     };
 }

@@ -182,7 +182,8 @@ def verify(task: dict, root: Path, count: int) -> None:
     nodes = {node["kind"]: node for node in task["root"]["children"]}
     part = nodes["geometry"]["children"][0]
     material = nodes["materials"]["children"][0]
-    cases = list(nodes["steps"]["params"]["step_values"])
+    step_values = nodes["steps"]["params"]["step_values"]
+    cases = list(step_values)
     log = root / "log"
     folder = log / "femodel&results"
     assert json.loads((folder / "load_cases.json").read_text()) == cases
@@ -213,6 +214,10 @@ def verify(task: dict, root: Path, count: int) -> None:
             result = torchfea.StaticResult.load(folder / f"result_{step}_iter_{i}.tres")
             assert result.converged and result.name == step
             assembly.apply(None, result.work_condition)
+            for load, expected in step_values[step].items():
+                if expected:
+                    actual = assembly.get_load(load).get_parameter_values()
+                    np.testing.assert_allclose(actual.detach().cpu().numpy(), expected)
             full = assembly.gc_to_rgc(result.gc)
             for point in model.definition.reference_points:
                 start, end = assembly.get_rgc_slice(point)

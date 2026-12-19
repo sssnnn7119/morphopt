@@ -26,20 +26,29 @@ namespace morphopt
         /// Release a component through its collection's base type.
         virtual ~BaseModelComponent() = default;
 
-        /// Collect the current independent coordinates for the adjoint.
-        /// @return Component design tensor or an undefined tensor for a fixed component.
-        virtual at::Tensor obtain_design_sensitivity_vars() const;
-
-        /// Bind a differentiable design to the temporary assembly at the solved point.
-        /// @param[in] p_design Component variables in their original shape.
-        /// @param[in,out] p_model Local TorchFEA definition.
-        virtual void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const;
-
     protected:
         /// Assign a generated registration name.
         ///
         /// @param[in] p_name Name assigned by the owning collection.
         explicit BaseModelComponent(std::string p_name);
+    };
+
+    /// Map a component's design variables to the local adjoint model.
+    class DesignMapping
+    {
+    public:
+        virtual ~DesignMapping() = default;
+
+        /// Collect the current independent coordinates for the adjoint.
+        ///
+        /// @return Component design tensor or an undefined tensor when sensitivity is disabled.
+        virtual at::Tensor obtain_design_sensitivity_vars() const = 0;
+
+        /// Bind a differentiable design to the temporary assembly at the solved point.
+        ///
+        /// @param[in] p_design Component variables in their original shape.
+        /// @param[in,out] p_model Local TorchFEA definition.
+        virtual void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const = 0;
     };
 
     /// Own named interfaces in their original registration order.

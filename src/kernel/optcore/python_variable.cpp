@@ -1,10 +1,8 @@
 #include "optcore/python_variable.h"
 #include "objective_script.h"
-#include "optcore/modelparams/fea/spring.h"
 #include "optcore/objfunc.h"
 #include "shapeopt/surfaces/npz.h"
 
-#include <assembly/loads/spring_rp_point.h>
 #include <part/elements/dimension3/element_3d.h>
 #include <part/elements/materials/arruda_boyce.h>
 #include <part/elements/materials/gent.h>
@@ -20,7 +18,6 @@
 #include <cerrno>
 #include <cstdlib>
 #include <fstream>
-#include <numeric>
 #include <fcntl.h>
 #include <sys/prctl.h>
 #include <sys/eventfd.h>
@@ -186,39 +183,26 @@ namespace morphopt
 
     at::Tensor PythonVariables::evaluate(const ObjectiveFunction &p_objective, const fs::path &p_folder, int p_step,
                                          const torchfea::AssemblyDefinition &p_model,
-                                         const torchfea::WorkCondition &p_condition, const DesignVariables &p_design,
-                                         const at::Tensor &p_leaf, std::map<std::string, double> &p_values)
+                                         const std::vector<torchfea::StaticResult> &p_results,
+                                         const DesignVariables &p_design, const at::Tensor &p_leaf,
+                                         std::map<std::string, double> &p_values)
     {
         const auto number = std::to_string(p_step);
         Json request = {{"model", (p_folder / ("femodel_" + number + ".tfea")).string()},
                         {"fields", Json::array()},
                         {"steps", p_objective.m_steps},
-                        {"layouts", Json::object()},
+                        {"widths", Json::object()},
                         {"displacements", Json::object()}};
         for (const auto &step : p_objective.m_steps)
         {
             request["results"].push_back((p_folder / ("result_" + step + "_iter_" + number + ".tres")).string());
         }
-        auto &layouts = request["layouts"];
-        for (const auto &[name, callback] : p_objective.m_python)
+        for (const auto &result : p_results)
         {
-            for (const auto &[load, index] : callback.m_loads)
+            const auto &condition = result.m_work_condition;
+            for (const auto &[load, parameters] : condition.m_load_parameters)
             {
-                if (layouts.contains(load))
-                {
-                    continue;
-                }
-                const auto &parameters = p_condition.m_load_parameters.at(load);
-                if (parameters->get_type() == torchfea::SpringRpPointDefinition::m_type)
-                {
-                    layouts[load] = SpringToGround::m_jacobian_columns;
-                }
-                else
-                {
-                    std::vector<int64_t> order(parameters->m_values.numel());
-                    std::iota(order.begin(), order.end(), int64_t{0});
-                    layouts[load] = std::move(order);
-                }
+                request["widths"][condition.m_name][load] = parameters->m_values.numel();
             }
         }
         for (const auto &[op, name] : p_objective.m_terms)

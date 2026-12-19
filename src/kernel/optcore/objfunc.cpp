@@ -40,20 +40,26 @@ namespace morphopt
         std::set<std::string> steps, loads;
         for (const auto &step : m_steps)
         {
-            require(p_fea.m_fea_steps_params.contains(step), "Unknown objective step: " + step);
+            require(p_fea.m_work_conditions.contains(step), "Unknown objective step: " + step);
             require(steps.insert(step).second, "Repeated objective step: " + step);
         }
         for (const auto &[name, callback] : m_python)
         {
             for (const auto &[load, index] : callback.m_loads)
             {
-                require(p_fea.has_interface(load) && index < p_fea.interface(load).m_values.size(),
-                        "Invalid load parameter: " + load);
+                for (const auto &step : callback.m_steps)
+                {
+                    const auto &parameters = p_fea.m_work_conditions.at(step).m_load_parameters;
+                    const auto it = parameters.find(load);
+                    require(it != parameters.end() && index < static_cast<std::size_t>(it->second->m_values.numel()) &&
+                                p_fea.interface(load).m_parameter_count > 0,
+                            "Invalid load parameter: " + load);
+                }
             }
         }
         for (const auto &load : m_loads)
         {
-            require(p_fea.has_interface(load) && !p_fea.interface(load).m_values.empty(),
+            require(p_fea.has_interface(load) && p_fea.interface(load).m_parameter_count > 0,
                     "Unknown objective load: " + load);
             require(loads.insert(load).second, "Repeated objective load: " + load);
         }
@@ -129,8 +135,7 @@ namespace morphopt
             detail::require(model.get_model_hash() == p_definition.get_model_hash(),
                             "Design mapping changed the solved model");
             std::map<std::string, double> values;
-            gradient = m_python_worker->evaluate(*this, p_folder, p_step, model, p_results.at(0).m_work_condition,
-                                                 variables, design, values);
+            gradient = m_python_worker->evaluate(*this, p_folder, p_step, model, p_results, variables, design, values);
             this->m_value = 0.;
             for (const auto &[op, name] : this->m_terms)
             {

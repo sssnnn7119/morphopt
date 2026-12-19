@@ -12,7 +12,7 @@ namespace morphopt
     void Solver::configure(const FEAParams &p_fea)
     {
         using namespace detail;
-        const auto &steps = p_fea.m_fea_steps_params;
+        const auto &steps = p_fea.m_work_conditions;
         std::set<std::string> seen;
         for (const auto &group : this->m_task_step_list)
         {
@@ -47,7 +47,7 @@ namespace morphopt
             std::optional<std::string> parent;
             for (const auto &step : group)
             {
-                solver.add_step(p_fea.work_condition(step), parent);
+                solver.add_step(p_fea.m_work_conditions.at(step), parent);
                 parent = step;
             }
         }

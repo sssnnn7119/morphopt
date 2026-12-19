@@ -71,8 +71,8 @@ int main(int, char **p_argv)
     const std::vector<std::vector<std::string>> groups{{"load_case_1"}, {"load_case_2"}};
     if (fea.interfaces().at(0)->m_name != "pressure_1" || !fea.has_interface<morphopt::Pressure>("pressure_1") ||
         !fea.has_interface<morphopt::SelfContact>("self_contact_surface_0") ||
-        fea.m_fea_steps_params.at("load_case_1").at("pressure_1").at(0) != 0.06 ||
-        fea.m_fea_steps_params.at("load_case_2").at("pressure_1").at(0) != -0.06 ||
+        fea.m_work_conditions.at("load_case_1").m_load_parameters.at("pressure_1")->m_values.item<double>() != 0.06 ||
+        fea.m_work_conditions.at("load_case_2").m_load_parameters.at("pressure_1")->m_values.item<double>() != -0.06 ||
         material.m_part_name != part.m_name ||
         std::get<morphopt::MaterialModels::NeoHookeanLnJParams>(material.m_material_parameters).m_mu != 0.482 ||
         std::get<morphopt::MaterialModels::NeoHookeanLnJParams>(material.m_material_parameters).m_kappa != 4.8 ||

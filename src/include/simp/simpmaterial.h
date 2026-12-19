@@ -4,6 +4,11 @@
 
 #include <array>
 
+namespace torchfea
+{
+    struct PartDefinition;
+}
+
 namespace morphopt
 {
     /// Spatially varying material parameterized by a clamped B-spline field of density logits.
@@ -60,8 +65,8 @@ namespace morphopt
 
         /// Bind the material law and initialize the quadrature used by the updater.
         ///
-        /// @param[in,out] p_fe Controller with the current mesh.
-        void set_materials(torchfea::FEAController &p_fe) const override;
+        /// @param[in,out] p_model Assembly definition with the current mesh.
+        void set_materials(torchfea::AssemblyDefinition &p_model) const override;
 
         /// Rebind material ratios to differentiable design coordinates.
         ///

@@ -176,7 +176,6 @@ class FiniteElementSession:
 
     @staticmethod
     def _parameter_fields(params):
-        # Match the component editor's order for spring stiffness, length and anchor.
         """Order native load parameters for the component editor.
 
         Args:
@@ -186,13 +185,10 @@ class FiniteElementSession:
             dict[str, torch.Tensor]: Named tensors in editor order, excluding absent optional
                 parameters.
         """
-        keys = [field.name for field in fields(params)]
-        if isinstance(params, torchfea.loads.SpringRpPointParameters):
-            keys = ["k", "rest_length", "point"]
         return {
-            key: getattr(params, key)
-            for key in keys
-            if getattr(params, key) is not None
+            field.name: value
+            for field in fields(params)
+            if (value := getattr(params, field.name)) is not None
         }
 
     @staticmethod

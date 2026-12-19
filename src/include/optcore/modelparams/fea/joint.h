@@ -2,10 +2,13 @@
 
 #include "optcore/modelparams/fea/base_component.h"
 
+#include <assembly/loads/spherical_joint.h>
+#include <assembly/loads/single_dof_joint.h>
+
 namespace morphopt
 {
     /// Spherical joint at a common connection point.
-    class SphericalJoint : public ReferencePointPair
+    class SphericalJoint : public FEAComponent<torchfea::SphericalJointDefinition>
     {
     public:
         /// Define the load and its target.
@@ -14,22 +17,10 @@ namespace morphopt
         /// @param[in] p_rp_name1 First reference point.
         /// @param[in] p_rp_name2 Second reference point.
         SphericalJoint(std::string p_name, std::string p_rp_name1, std::string p_rp_name2);
-
-        /// Register the load on the target assembly.
-        ///
-        /// @param[in,out] p_fe Controller receiving the definition.
-        void modify_fea(torchfea::FEAController &p_fe) const override;
-
-        /// Build the load for one step.
-        ///
-        /// @param[in] p_values Stiffness and XYZ connection coordinates.
-        /// @return TorchFEA parameters in solver order.
-        std::shared_ptr<const torchfea::LoadParameters> load_parameters(
-            const std::vector<double> &p_values) const override;
     };
 
     /// Joint with one permitted direction of relative motion.
-    class SingleDoFJoint : public ReferencePointPair
+    class SingleDoFJoint : public FEAComponent<torchfea::SingleDoFJointDefinition>
     {
     public:
         /// Define the load and its target.
@@ -38,17 +29,5 @@ namespace morphopt
         /// @param[in] p_rp_name1 First reference point.
         /// @param[in] p_rp_name2 Second reference point.
         SingleDoFJoint(std::string p_name, std::string p_rp_name1, std::string p_rp_name2);
-
-        /// Register the load on the target assembly.
-        ///
-        /// @param[in,out] p_fe Controller receiving the definition.
-        void modify_fea(torchfea::FEAController &p_fe) const override;
-
-        /// Build the load for one step.
-        ///
-        /// @param[in] p_values Stiffness, XYZ connection coordinates and six motion components.
-        /// @return TorchFEA parameters in solver order.
-        std::shared_ptr<const torchfea::LoadParameters> load_parameters(
-            const std::vector<double> &p_values) const override;
     };
 }

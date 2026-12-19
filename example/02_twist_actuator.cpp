@@ -55,9 +55,11 @@ Controller define_task()
     fea.add_component(make_unique<SelfContact>("self_contact_surface_0", "actuator-1", "surface_0_All"));
     fea.add_component(make_unique<SelfContact>("self_contact_surface_1", "actuator-1", "surface_1_All"));
 
-    // 4. Solve the positive and negative pressure cases independently from the initial state.
-    fea.add_step("load_case_1", {{"pressure_1", {0.06}}});
-    fea.add_step("load_case_2", {{"pressure_1", {-0.06}}});
+    // 4. Define two independent pressure cases. The self-contact loads use their default parameters.
+    fea.add_step({"load_case_1",
+                  {{"pressure_1", std::make_shared<torchfea::PressureParameters>(at::tensor(0.06, at::kDouble))}}});
+    fea.add_step({"load_case_2",
+                  {{"pressure_1", std::make_shared<torchfea::PressureParameters>(at::tensor(-0.06, at::kDouble))}}});
     Solver solver({{"load_case_1"}, {"load_case_2"}});
 
     // 5. Assign the Neo-Hookean material to the actuator.

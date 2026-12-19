@@ -4,14 +4,14 @@
 
 #include <array>
 
+#include <assembly/reference_point.h>
+
 namespace morphopt
 {
     /// Rigid reference point in assembly coordinates.
-    class ReferencePoint : public BaseFEAComponent
+    class ReferencePoint : public FEAComponent<torchfea::ReferencePointDefinition>, public DesignMapping
     {
     public:
-        std::array<double, 3> m_rp_location; ///< XYZ coordinates in model units.
-
         bool m_sensitivity; ///< Include this component in sensitivity analysis.
 
         /// Define a ReferencePoint component.
@@ -29,10 +29,5 @@ namespace morphopt
         /// @param[in] p_design Current component coordinates.
         /// @param[in,out] p_model Local adjoint model.
         void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const override;
-
-        /// Register the ReferencePoint definition under its task name.
-        ///
-        /// @param[in,out] p_fe Controller receiving the definition.
-        void modify_fea(torchfea::FEAController &p_fe) const override;
     };
 }

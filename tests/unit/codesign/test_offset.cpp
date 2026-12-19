@@ -4,6 +4,7 @@
 #include "optcore/modelparams/materials/homogeneous_material.h"
 #include "shapeopt/surfaces/grouped_basis.h"
 
+#include <assembly/assembly.h>
 #include <part/elements/dimension3/element_3d.h>
 #include <torch/csrc/autograd/autograd.h>
 
@@ -52,13 +53,13 @@ namespace
             throw std::runtime_error("Incorrect shell offset distance");
         }
 
-        torchfea::FEAController fe(model);
         HomogeneousMaterial law("elastic", "actuator", MaterialModels::LinearElasticParams{1., .3}, 1.);
-        law.set_materials(fe);
-        auto &assembly = fe.initialize();
-        assembly.prepare();
+        law.set_materials(model);
+        const auto assembly = model.create_component();
+        assembly->initialize();
+        assembly->prepare();
         const auto &shell =
-            dynamic_cast<const torchfea::Element3D &>(assembly.get_part("actuator").get_element("C3D6"));
+            dynamic_cast<const torchfea::Element3D &>(assembly->get_part("actuator").get_element("C3D6"));
         if (shell.get_definition().get_type() != "C3D15" || !shell.get_weights().gt(0).all().item<bool>())
         {
             throw std::runtime_error("Invalid promoted shell wedges");

@@ -6,6 +6,7 @@
 #include "simp/objectivefuncs/volfrac.h"
 #include "simp/update_simpmaterial.h"
 
+#include <assembly/assembly.h>
 #include <part/elements/dimension3/c3d4.h>
 #include <topology/fskew_penalty.h>
 #include <topology/weighted_material.h>
@@ -53,19 +54,25 @@ namespace
         torchfea::AssemblyDefinition model;
         model.add_part(std::move(part), "solid");
         model.add_instance(torchfea::InstanceDefinition("solid"), "instance");
-        torchfea::FEAController fe(std::move(model));
-        p_material->set_materials(fe);
-        auto &assembly = fe.initialize();
-        assembly.prepare();
+        p_material->set_materials(model);
+        const auto assembly = model.create_component();
+        assembly->initialize();
+        assembly->prepare();
         const auto samples = p_material->samples(at::kCPU);
+        const auto &element =
+            dynamic_cast<const torchfea::Element3D &>(assembly->get_part("solid").get_element("C3D4"));
+        if (!at::allclose(samples.m_volumes, element.get_weights()))
+        {
+            throw std::runtime_error("SIMP quadrature differs from the assembled model");
+        }
         check(samples.m_volumes.numel(), 4);
         check(samples.m_volumes.sum().item<double>(), 1. / 6);
         check((samples.m_weights.sum(1) - 1).abs().max().item<double>(), 0.);
 
-        auto adjoint = fe.get_definition();
+        auto adjoint = model;
         const auto cps = p_material->obtain_design_sensitivity_vars().requires_grad_(true);
         p_material->modify_assembly(cps, adjoint);
-        if (adjoint.get_model_hash() != fe.get_definition().get_model_hash())
+        if (adjoint.get_model_hash() != model.get_model_hash())
         {
             throw std::runtime_error("Differentiating the material changed its solved definition");
         }
@@ -88,6 +95,8 @@ namespace
         moving->m_parameters.m_nodes = positions;
         adjoint.set_part(moving, "solid");
         const auto x = at::tensor({0., 0., 0., 0., 1., 1., 1., 1.}, at::kDouble);
+        check((samples.evaluate(x) - element.get_gaussian_points().select(-1, 0).flatten()).abs().max().item<double>(),
+              0.);
         p_material->modify_assembly(x, adjoint);
         const auto &matrix = adjoint.get_parts().at("solid")->get_elements().at("C3D4")->get_materials().at("matrix");
         const auto mapped = dynamic_cast<const WeightedMaterialDefinition &>(*matrix).m_parameters.m_material_ratio;

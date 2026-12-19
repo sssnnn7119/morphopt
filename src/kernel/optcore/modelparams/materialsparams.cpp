@@ -39,11 +39,11 @@ namespace morphopt
         require(assigned.size() == p_geometry.interfaces().size(), "Missing material assignment");
     }
 
-    void MaterialsParams::set_materials(torchfea::FEAController &p_fe) const
+    void MaterialsParams::set_materials(torchfea::AssemblyDefinition &p_model) const
     {
         for (const auto &material : this->interfaces())
         {
-            material->set_materials(p_fe);
+            material->set_materials(p_model);
         }
     }
 }

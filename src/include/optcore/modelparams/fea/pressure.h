@@ -1,19 +1,17 @@
 #pragma once
 
 #include "optcore/modelparams/fea/base_component.h"
-#include "optcore/modelparams/geometry.h"
 
 #include <string>
+
+#include <assembly/loads/pressure.h>
 
 namespace morphopt
 {
     /// Pressure on a named instance surface.
-    class Pressure : public BaseFEAComponent
+    class Pressure : public FEAComponent<torchfea::PressureDefinition>
     {
     public:
-        std::string m_instance_name; ///< Assembly instance.
-        std::string m_surface_name;  ///< Target surface.
-
         /// Define a Pressure component.
         ///
         /// @param[in] p_name Registered component name.
@@ -26,17 +24,5 @@ namespace morphopt
         /// @param[in] p_geometry Complete assembly geometry.
         /// @param[in] p_fea Registered FEA components and steps.
         void validate(const GeometryParams &p_geometry, const FEAParams &p_fea) const override;
-
-        /// Register the Pressure definition under its task name.
-        ///
-        /// @param[in,out] p_fe Controller receiving the definition.
-        void modify_fea(torchfea::FEAController &p_fe) const override;
-
-        /// Build the step parameters for this load.
-        ///
-        /// @param[in] p_values Step amplitudes in registration order.
-        /// @return TorchFEA Pressure parameters.
-        std::shared_ptr<const torchfea::LoadParameters> load_parameters(
-            const std::vector<double> &p_values) const override;
     };
 }
