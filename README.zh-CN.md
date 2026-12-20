@@ -239,9 +239,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build --config Release --target morphopt -j 4
 ```
 
-首次配置时，CMake 通过 `FetchContent` 从 GitHub 浅克隆 [TorchFEA v2.0.3](https://github.com/sssnnn7119/torchfea/tree/v2.0.3) 和 [CPGEO v2.1.5](https://github.com/sssnnn7119/cpgeo/tree/v2.1.5)。本地和 CI 共用同一组 Git 标签。升级依赖时，在 [cmake/Dependencies.cmake](cmake/Dependencies.cmake) 中修改对应的 `GIT_TAG`，再重新配置。首次拉取完成后，可传入 `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` 离线复用已有源码。
+首次配置时，CMake 通过 `FetchContent` 从 GitHub 浅克隆 [TorchFEA](https://github.com/sssnnn7119/torchfea) 和 [CPGEO](https://github.com/sssnnn7119/cpgeo)。本地和 CI 共用 [cmake/Dependencies.cmake](cmake/Dependencies.cmake) 中的 Git 标签。升级依赖时，修改对应的 `GIT_TAG` 并重新配置。首次拉取完成后，可传入 `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` 离线复用已有源码。
 
-命令行程序静态链接这两个库，并复用 TorchFEA 自带的 libzip 和 zlib。原生任务无需 Python、VTK 或图形显示服务。
+MorphOpt 通过 `add_subdirectory` 引入两个子项目。命令行程序静态链接 `torchfea_kernel` 和 `cpgeo_kernel`，并复用 TorchFEA 自带的 libzip 和 zlib。仅在构建 Python 包时额外编译 `torchfea_capi` 和 `cpgeo_capi` 两个动态库。原生任务无需 Python、VTK 或图形显示服务。
 
 ### 使用本地源码或独立的 LibTorch SDK
 

@@ -21,10 +21,7 @@ namespace
         auto part = std::make_shared<OffsetBoundaryPart>("actuator", "surface_0_All", 1., 2, .05, 2);
         part->add_surface(CPGEOSurface::initialize_cylinder("surface_0", false, 4., 14., 1., {0., 0., 0.}, -1., false));
         part->add_surface(CPGEOSurface::initialize_cylinder("surface_1", true, 2., 10., .8, {0., 0., 2.}, -1., false));
-        for (const auto &surface : part->m_surfaceinterfaces)
-        {
-            part->m_meshes.emplace_back(dynamic_cast<const CPGEOSurface &>(*surface), std::filesystem::path{});
-        }
+        part->reinitialize(std::filesystem::temp_directory_path(), 0);
         return part;
     }
 

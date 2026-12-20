@@ -19,37 +19,24 @@ FetchContent_Declare(cpgeo
     SOURCE_SUBDIR src)
 FetchContent_MakeAvailable(torchfea cpgeo)
 
-# Limit dependency options to the subproject. TorchFEA also supplies LibTorch
-# discovery, element registration, the CAD and sensitivity modules and ZIP I/O.
-function(morphopt_add_torchfea)
+# Keep dependency options local. Only Python bindings need the shared C APIs.
+function(morphopt_add_kernels)
     set(BUILD_TESTING OFF)
+    set(TORCHFEA_BUILD_CAPI "${MORPHOPT_PYTHON_PACKAGE}")
+    set(CPGEO_BUILD_CAPI "${MORPHOPT_PYTHON_PACKAGE}")
     set(TORCHFEA_BUILD_EXAMPLES OFF)
     set(TORCHFEA_BUILD_CLI OFF)
     set(TORCHFEA_BUILD_PYTHON OFF)
-    set(TORCHFEA_BUILD_CAPI "${MORPHOPT_PYTHON_PACKAGE}")
     set(TORCHFEA_ENABLE_COMPAT OFF)
+    # Use CPGEO's standard threads by default alongside LibTorch's OpenMP runtime.
+    option(CPGEO_ENABLE_OPENMP "Use OpenMP for CPGEO inside MorphOpt" OFF)
+
     if(LIBTORCH_ROOT)
         list(PREPEND CMAKE_PREFIX_PATH "${LIBTORCH_ROOT}")
     elseif(DEFINED ENV{LIBTORCH_ROOT})
         list(PREPEND CMAKE_PREFIX_PATH "$ENV{LIBTORCH_ROOT}")
     endif()
     add_subdirectory("${torchfea_SOURCE_DIR}" "${torchfea_BINARY_DIR}" EXCLUDE_FROM_ALL)
+    add_subdirectory("${cpgeo_SOURCE_DIR}" "${cpgeo_BINARY_DIR}" EXCLUDE_FROM_ALL)
 endfunction()
-morphopt_add_torchfea()
-
-# CPGEO's upstream target is shared-only. Compile its kernel once, with a
-# separate export policy for the static CLI and the optional Python bindings.
-file(GLOB_RECURSE cpgeo_sources CONFIGURE_DEPENDS "${cpgeo_SOURCE_DIR}/src/kernel/*.cpp")
-add_library(cpgeo_kernel OBJECT ${cpgeo_sources})
-target_compile_features(cpgeo_kernel PUBLIC cxx_std_20)
-target_include_directories(cpgeo_kernel PUBLIC "${cpgeo_SOURCE_DIR}/include" "${cpgeo_SOURCE_DIR}/src/include")
-target_link_libraries(cpgeo_kernel PUBLIC Threads::Threads)
-set_target_properties(cpgeo_kernel PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN YES)
-if(MSVC)
-    target_compile_options(cpgeo_kernel PUBLIC /utf-8 /EHsc)
-endif()
-add_library(cpgeo_static STATIC "${cpgeo_SOURCE_DIR}/src/cpgeo.cpp")
-target_link_libraries(cpgeo_static PRIVATE cpgeo_kernel)
-target_include_directories(cpgeo_static PUBLIC "${cpgeo_SOURCE_DIR}/include")
-target_compile_definitions(cpgeo_static PUBLIC CPGEO_STATIC)
+morphopt_add_kernels()

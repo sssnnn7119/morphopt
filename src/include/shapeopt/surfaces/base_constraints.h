@@ -34,7 +34,7 @@ namespace morphopt
         void apply(std::vector<at::Tensor> &p_controls) const;
 
     private:
-        at::Tensor m_pose;               ///< Homogeneous transform on the CPU.
+        at::Tensor m_pose;               ///< Rigid 3 by 4 transform on the CPU.
         mutable at::Tensor m_trial_pose; ///< Cached transform on the current subproblem device.
     };
 }

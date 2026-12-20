@@ -1,5 +1,7 @@
 #pragma once
 
+#include <types/coordinates.h>
+
 #include <array>
 #include <string>
 
@@ -8,7 +10,7 @@ namespace morphopt
     /// One generator of a finite symmetry group on a control surface.
     struct CPGEOSymmetryConstraint
     {
-        std::array<double, 16> m_transform; ///< Row-major homogeneous transform.
+        cpgeo::AffineTransform m_transform; ///< Row-major 3 by 4 affine transform.
     };
 
     /// Reflection about a coordinate plane.

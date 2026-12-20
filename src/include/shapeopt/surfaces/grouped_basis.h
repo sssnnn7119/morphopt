@@ -17,7 +17,7 @@ namespace morphopt
         /// @param[in] p_basis CPGEO basis table.
         /// @param[in] p_second Select the five curvature derivatives.
         /// @param[in] p_device Evaluation device.
-        GroupedBasis(const cpgeo_basis_value &p_basis, bool p_second, const at::Device &p_device);
+        GroupedBasis(const cpgeo::BasisValue &p_basis, bool p_second, const at::Device &p_device);
 
         /// Bind a uniform-width tensor-product stencil.
         ///

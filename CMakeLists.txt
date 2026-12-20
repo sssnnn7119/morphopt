@@ -26,7 +26,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND "stdc++" IN_LIST CMAKE_CXX_IMPLICIT_LI
         target_link_libraries(torchfea_capi PRIVATE stdc++)
     endif()
 endif()
-target_link_libraries(morphopt_kernel PUBLIC cpgeo_static torchfea_cad torchfea_sensitivity torchfea_topology
+target_link_libraries(morphopt_kernel PUBLIC cpgeo_kernel torchfea_cad torchfea_sensitivity torchfea_topology
     "${MORPHOPT_QHULL}" Threads::Threads ${CMAKE_DL_LIBS}
     PRIVATE libzip::zip torchfea_zlib)
 if(MSVC)
@@ -48,12 +48,7 @@ install(FILES NOTICE.txt DESTINATION share/licenses/morphopt)
 if(MORPHOPT_PYTHON_PACKAGE)
     # Only the desktop application, result readers and Python callbacks use ctypes.
     # The native CLI always links the two kernels statically.
-    add_library(cpgeo_python SHARED "${cpgeo_SOURCE_DIR}/src/cpgeo.cpp")
-    target_link_libraries(cpgeo_python PRIVATE cpgeo_kernel)
-    target_compile_definitions(cpgeo_python PRIVATE CPGEO_BUILDING_LIBRARY)
-    set_target_properties(cpgeo_python PROPERTIES OUTPUT_NAME cpgeo CXX_VISIBILITY_PRESET hidden
-        VISIBILITY_INLINES_HIDDEN YES)
-    add_custom_target(morphopt_python ALL DEPENDS morphopt torchfea_capi cpgeo_python)
+    add_custom_target(morphopt_python ALL DEPENDS morphopt torchfea_capi cpgeo_capi)
     foreach(name IN ITEMS torchfea cpgeo)
         install(DIRECTORY "${${name}_SOURCE_DIR}/python/${name}" DESTINATION _vendor
             COMPONENT morphopt FILES_MATCHING PATTERN "*.py" PATTERN "*.pyi" PATTERN "py.typed"
@@ -62,7 +57,7 @@ if(MORPHOPT_PYTHON_PACKAGE)
     install(TARGETS torchfea_capi
         LIBRARY DESTINATION _vendor/torchfea COMPONENT morphopt
         RUNTIME DESTINATION _vendor/torchfea COMPONENT morphopt)
-    install(TARGETS cpgeo_python
+    install(TARGETS cpgeo_capi
         LIBRARY DESTINATION _vendor/cpgeo/lib COMPONENT morphopt
         RUNTIME DESTINATION _vendor/cpgeo/lib COMPONENT morphopt)
 endif()

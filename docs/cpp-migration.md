@@ -32,9 +32,11 @@
 | [`python/morphopt/ui/`](../python/morphopt/ui/) | 用 PySide6 编辑任务、预览几何、启动优化和管理续算 |
 | [`python/morphopt/postprocess/`](../python/morphopt/postprocess/) | 读取结果目录、显示物理场、导出几何和历史动画 |
 
-[首次配置](../README.zh-CN.md#从源码构建)时，CMake 通过 `FetchContent` 从 GitHub 浅克隆 TorchFEA `v2.0.3` 和 CPGEO `v2.1.5`。本地和 CI 都读取 [cmake/Dependencies.cmake](../cmake/Dependencies.cmake) 中的 `GIT_TAG`，升级依赖时修改相应标签并重新配置。首次拉取完成后可以用 `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` 离线复用已有源码。也可以用 `FETCHCONTENT_SOURCE_DIR_TORCHFEA` 和 `FETCHCONTENT_SOURCE_DIR_CPGEO` 分别指定本地源码，用 `LIBTORCH_ROOT` 指定独立的 LibTorch SDK。
+[首次配置](../README.zh-CN.md#从源码构建)时，CMake 通过 `FetchContent` 获取 TorchFEA 和 CPGEO，再通过 `add_subdirectory` 引入各自的构建目标。本地和 CI 都读取 [cmake/Dependencies.cmake](../cmake/Dependencies.cmake) 中的 `GIT_TAG`，升级依赖时修改相应标签并重新配置。首次拉取完成后可以用 `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` 离线复用已有源码。也可以用 `FETCHCONTENT_SOURCE_DIR_TORCHFEA` 和 `FETCHCONTENT_SOURCE_DIR_CPGEO` 分别指定本地源码，用 `LIBTORCH_ROOT` 指定独立的 LibTorch SDK。
 
-命令行程序静态链接 TorchFEA 和 CPGEO，直接调用 TorchFEA 的 C++ 内核、CAD 和灵敏度模块以及 CPGEO 的 C 接口。形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。NPZ 读写复用 TorchFEA 自带的 libzip 和 zlib。内核直接写出压缩的网格、位移与密度数据，无需链接 VTK。预览和图片导出由 Python 界面按需完成。命令行检查无需 GPU。
+两个子项目分别定义自己的静态内核和可选 C 接口。MorphOpt 用 `MORPHOPT_PYTHON_PACKAGE` 统一控制 `TORCHFEA_BUILD_CAPI` 和 `CPGEO_BUILD_CAPI`。在 MorphOpt 内，CPGEO 默认使用标准 C++ 线程，避免额外引入 OpenMP 运行库。可用 `-DCPGEO_ENABLE_OPENMP=ON` 启用 CPGEO 的 OpenMP 检测。
+
+命令行程序静态链接 TorchFEA 和 CPGEO 的 C++ 内核，直接调用 TorchFEA 的 CAD、灵敏度模块和 CPGEO 的曲面接口。控制网由 `cpgeo::CPGEO` 持有，形状子问题直接使用 `cpgeo::SurfaceSnapshot` 和 `cpgeo::BasisValue`。只有构建 Python 绑定时才编译 CPGEO 的 C 接口。曲面检查点遵循 `CPGEO.save()` 的 NPZ 格式，`symmetry_generators` 和 `transforms` 都使用 3×4 仿射矩阵，前三列表示线性变换，最后一列表示平移。可直接用同一版 CPGEO 的 `CPGEO.load()` 读取。固定端盖的中心和半径由任务定义恢复。形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。NPZ 读写复用 TorchFEA 自带的 libzip 和 zlib。内核直接写出压缩的网格、位移与密度数据，无需链接 VTK。预览和图片导出由 Python 界面按需完成。命令行检查无需 GPU。
 
 几何集合可注册多个部件，每个部件可定义多个实例。固定部件包括 CAD 历史、结构化六面体盒和 INP 网格。CAD 边界采用三角面网格，单元的二次插值由 TorchFEA 在初始化时展开。日志按实例记录展开后的节点数。界面选区仍引用原始部件上的命名节点集和面集。
 

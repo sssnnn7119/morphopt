@@ -27,7 +27,7 @@ namespace morphopt
         m_surface_sets.insert(prefix + "_All");
         m_node_sets.insert(prefix + "_All");
         if (const auto *cpgeo = dynamic_cast<const CPGEOSurface *>(p_surface.get());
-            (cpgeo && !cpgeo->m_initial.m_disks.empty()) || dynamic_cast<const BspSurface *>(p_surface.get()))
+            (cpgeo && !cpgeo->m_disks.empty()) || dynamic_cast<const BspSurface *>(p_surface.get()))
         {
             m_node_sets.insert(prefix + "_Bottom");
             m_node_sets.insert(prefix + "_Head");
@@ -153,9 +153,7 @@ namespace morphopt
             }
             else
             {
-                auto &cpgeo = dynamic_cast<CPGEOSurface &>(*surface);
-                m_meshes.emplace_back(cpgeo, checkpoint);
-                cpgeo.m_initial = {};
+                m_meshes.emplace_back(dynamic_cast<CPGEOSurface &>(*surface), checkpoint);
             }
         }
         for (const auto &relation : m_relations)
@@ -225,12 +223,11 @@ namespace morphopt
                 return;
             }
             const auto spacing = static_cast<const CPGEOSurface &>(p_spec).m_init_size;
-            const auto &state = *p_mesh.m_snapshot;
-            const auto &group = *state.m_options.m_constraints;
-            std::vector<bool> fixed(state.m_control_mesh.m_vertex_count);
-            for (size_t j = 0; j < group.m_fixed_count; ++j)
+            const auto &state = p_mesh.m_snapshot;
+            std::vector<bool> fixed(state.m_control_mesh.m_vertices.size());
+            for (const auto index : state.m_options.m_constraints.m_fixed_control_indices)
             {
-                fixed[group.m_fixed_control_indices[j]] = true;
+                fixed[index] = true;
             }
             Point axis{};
             for (int k = 0; k < 3; ++k)
@@ -245,7 +242,7 @@ namespace morphopt
             for (size_t i = 0; i < 2; ++i)
             {
                 const auto &disk = p_mesh.m_disks.at(i);
-                auto inside = [&](const double *p)
+                auto inside = [&](const Point &p)
                 {
                     const double x = p[0] - disk[0], y = p[1] - disk[1], z = p[2] - disk[2];
                     const auto axial = x * axis[0] + y * axis[1] + z * axis[2];
@@ -255,7 +252,7 @@ namespace morphopt
                 std::vector<int64_t> ids;
                 for (size_t j = 0; j < p_mesh.m_nodes.size(); ++j)
                 {
-                    if (!inside(p_mesh.m_nodes[j].data()))
+                    if (!inside(p_mesh.m_nodes[j]))
                     {
                         continue;
                     }
@@ -264,7 +261,7 @@ namespace morphopt
                     size_t nearest = 0;
                     for (size_t k = 0; k < fixed.size(); ++k)
                     {
-                        const auto *r = state.m_reference_nodes + 3 * k;
+                        const auto &r = state.m_reference_nodes[k];
                         double dot = q[0] * r[0] + q[1] * r[1] + q[2] * r[2];
                         if (dot > best)
                         {
@@ -272,7 +269,7 @@ namespace morphopt
                             nearest = k;
                         }
                     }
-                    if (fixed[nearest] && inside(state.m_control_mesh.m_vertices + 3 * nearest))
+                    if (fixed[nearest] && inside(state.m_control_mesh.m_vertices[nearest]))
                     {
                         ids.push_back(p_mesh.m_volume_ids[j]);
                     }

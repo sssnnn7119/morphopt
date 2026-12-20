@@ -37,25 +37,24 @@ int main()
     ControlMesh mesh(*surface, {});
     ShapeSamples samples(mesh, at::zeros_like(mesh.control_points()), at::Device("cpu"), true, true);
     check_transpose(samples);
-    const auto &map = mesh.m_snapshot->m_symmetry;
+    const auto &map = mesh.m_snapshot.m_symmetry;
     const auto projected = samples.project(samples.m_origin + at::randn_like(samples.m_origin) * .03);
-    if (!map.m_relation_count || !at::allclose(samples.project(projected), projected, 1e-10, 1e-10))
+    if (map.m_relations.empty() || !at::allclose(samples.project(projected), projected, 1e-10, 1e-10))
     {
         throw std::runtime_error("Invalid rotational projection");
     }
     const auto values = projected.accessor<double, 2>();
-    for (size_t i = 0; i < map.m_relation_count; ++i)
+    for (const auto &[source, image, transform] : map.m_relations)
     {
-        const auto *relation = map.m_relations + 3 * i;
-        const auto *matrix = map.m_transforms + 16 * relation[2];
+        const auto &matrix = map.m_transforms[transform];
         for (int axis = 0; axis < 3; ++axis)
         {
             double value = matrix[4 * axis + 3];
             for (int k = 0; k < 3; ++k)
             {
-                value += matrix[4 * axis + k] * values[relation[0]][k];
+                value += matrix[4 * axis + k] * values[source][k];
             }
-            if (std::abs(values[relation[1]][axis] - value) > 1e-9)
+            if (std::abs(values[image][axis] - value) > 1e-9)
             {
                 throw std::runtime_error("Rotated controls lost their symmetry");
             }

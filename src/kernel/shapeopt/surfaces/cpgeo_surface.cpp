@@ -1,6 +1,7 @@
 #include "shapeopt/surfaces/cpgeo_surface.h"
 
 #include <libqhull_r/qhull_ra.h>
+#include <utils/triangulation.h>
 
 #include <algorithm>
 #include <cmath>
@@ -10,12 +11,6 @@
 
 namespace morphopt
 {
-    void check_cpgeo(cpgeo_status p_status, const char *p_operation)
-    {
-        detail::require(p_status == CPGEO_OK,
-                        std::string("CPGEO ") + p_operation + " failed (" + std::to_string(p_status) + ")");
-    }
-
     std::unique_ptr<CPGEOSurface> CPGEOSurface::initialize_sphere(const std::string &p_name, bool p_updatable,
                                                                   double p_radius, double p_seed,
                                                                   std::array<double, 3> p_location)
@@ -26,7 +21,7 @@ namespace morphopt
         const auto count = std::floor(4 * std::numbers::pi * p_radius * p_radius / (p_seed * p_seed));
         detail::require(count >= 4 && count <= std::numeric_limits<int32_t>::max(),
                         "Invalid sphere control count for radius and seed size");
-        auto &points = surface->m_initial.m_points;
+        auto &points = surface->m_initial.m_vertices;
         points.resize(static_cast<size_t>(count));
         for (size_t i = 0; i < points.size(); ++i)
         {
@@ -35,17 +30,10 @@ namespace morphopt
             const auto theta = std::numbers::pi * (1 + std::sqrt(5.)) * index;
             points[i] = {-std::cos(theta) * std::sin(phi), std::sin(theta) * std::sin(phi), std::cos(phi)};
         }
-        const cpgeo_mesh *value = nullptr;
-        check_cpgeo(cpgeo_triangulate_reference(points.front().data(), points.size(), &value), "triangulate sphere");
-        std::unique_ptr<const cpgeo_mesh, decltype(&cpgeo_mesh_destroy)> mesh(value, cpgeo_mesh_destroy);
         // Reference triangles wind outward. Control meshes use the opposite winding.
-        auto &faces = surface->m_initial.m_faces;
-        faces.resize(mesh->m_triangle_count);
-        for (size_t i = 0; i < faces.size(); ++i)
-        {
-            const auto *face = mesh->m_triangles + 3 * i;
-            faces[i] = {face[2], face[1], face[0]};
-        }
+        auto &topology = surface->m_initial.m_topology;
+        topology = cpgeo::utils::triangulate_unit_sphere(points);
+        topology.reverse_winding();
         for (auto &point : points)
         {
             for (int axis = 0; axis < 3; ++axis)
@@ -66,8 +54,8 @@ namespace morphopt
         const double tau = 2 * std::numbers::pi;
         const int n = std::max(3, int(std::nearbyint(tau * p_radius / p_seed)));
         const int layers = std::max(1, int(std::nearbyint(p_length / p_seed)));
-        auto &points = surface->m_initial.m_points;
-        auto &faces = surface->m_initial.m_faces;
+        auto &points = surface->m_initial.m_vertices;
+        std::vector<Face> faces;
         const auto rings = std::max(1, int(std::nearbyint(p_radius / p_seed)));
         const auto point_count = size_t(n) * (layers + 1 + rings) + 2;
         points.reserve(point_count);
@@ -117,8 +105,8 @@ namespace morphopt
             std::iota(ids.begin() + n, ids.end(), start);
             if (p_fixed)
             {
-                surface->m_initial.m_disks.push_back({p_location[0], p_location[1], p_location[2] + z, radius});
-                auto &fixed = surface->m_initial.m_fixed;
+                surface->m_disks.push_back({p_location[0], p_location[1], p_location[2] + z, radius});
+                auto &fixed = surface->m_fixed;
                 fixed.insert(fixed.end(), ids.begin(), ids.end());
             }
             std::vector<std::array<double, 2>> xy;
@@ -163,6 +151,7 @@ namespace morphopt
             qh_memfreeshort(qh, &left, &total);
             detail::require(!status, "Cannot triangulate cylinder cap");
         }
+        surface->m_initial.m_topology = cpgeo::HalfEdgeMesh(points.size(), std::move(faces));
         return surface;
     }
 }

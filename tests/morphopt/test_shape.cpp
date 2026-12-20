@@ -22,23 +22,19 @@ int main(int, char **p_argv)
         auto &update = dynamic_cast<morphopt::UpdaterBoundaryPart &>(*task.m_updater.m_updaters.at("actuator"));
         // Move the test envelope into the outer shell so its derivative is nonzero.
         dynamic_cast<morphopt::Cylinder &>(*update.m_constraints_funcs.at(2)).m_radius = 7.9;
-        auto &meshes = part.m_meshes;
+        part.reinitialize(std::filesystem::temp_directory_path(), 0);
         int64_t count = 0;
         std::vector<at::Tensor> gradients;
-        for (const auto &surface : part.m_surfaceinterfaces)
+        for (auto &mesh : part.m_meshes)
         {
-            const auto &spec = dynamic_cast<const morphopt::CPGEOSurface &>(*surface);
-            auto &mesh = meshes.emplace_back(spec, std::filesystem::path{});
             const auto rows = static_cast<int64_t>(mesh.m_nodes.size());
             mesh.m_volume_ids.resize(rows);
             std::iota(mesh.m_volume_ids.begin(), mesh.m_volume_ids.end(), int64_t{0});
             auto field = at::cos(0.15 * at::arange(rows * 3, at::kDouble)).reshape({rows, 3});
-            count += mesh.m_snapshot->m_control_mesh.m_vertex_count;
-            morphopt::GroupedBasis map(*mesh.basis(mesh.m_reference, CPGEO_BASIS_FIRST), false, at::Device("cpu"));
-            const auto &net = mesh.m_snapshot->m_control_mesh;
-            auto controls = at::from_blob(const_cast<double *>(net.m_vertices),
-                                          {static_cast<int64_t>(net.m_vertex_count), 3}, at::kDouble);
-            controls.requires_grad_(true);
+            count += mesh.control_count();
+            morphopt::GroupedBasis map(mesh.m_model->basis_reference(mesh.m_reference, cpgeo::EvaluationOrder::first),
+                                       false, at::Device("cpu"));
+            auto controls = mesh.control_points().requires_grad_(true);
             auto mapped = mesh.map_design_nodes(controls);
             auto gradient = torch::autograd::grad({mapped}, {controls}, {field}).front();
             gradients.push_back(gradient);

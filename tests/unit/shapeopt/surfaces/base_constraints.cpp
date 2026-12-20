@@ -64,7 +64,7 @@ namespace
         part.add_surface(CPGEOSurface::initialize_sphere("surface_1", false, 3., 1., {}));
         check_relation(part);
         const auto &follower = dynamic_cast<const CPGEOSurface &>(*part.m_surfaceinterfaces[1]);
-        if (!follower.m_is_updatable || follower.m_init_size != 1.5 || !follower.m_initial.m_points.empty() ||
+        if (!follower.m_is_updatable || follower.m_init_size != 1.5 || !follower.m_initial.m_vertices.empty() ||
             !part.m_node_sets.contains("surface_1_Bottom") || !part.m_node_sets.contains("surface_1_Head"))
         {
             throw std::runtime_error("Follower retained its original geometry or lost the source end sets");

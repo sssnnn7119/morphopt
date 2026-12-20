@@ -239,9 +239,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build --config Release --target morphopt -j 4
 ```
 
-On first configure, CMake uses `FetchContent` to shallow-clone [TorchFEA v2.0.3](https://github.com/sssnnn7119/torchfea/tree/v2.0.3) and [CPGEO v2.1.5](https://github.com/sssnnn7119/cpgeo/tree/v2.1.5) from GitHub. Local builds and CI use the same Git tags. To upgrade a dependency, edit its `GIT_TAG` in [cmake/Dependencies.cmake](cmake/Dependencies.cmake) and reconfigure. Once both checkouts are present, pass `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` to reconfigure offline.
+On first configure, CMake uses `FetchContent` to shallow-clone [TorchFEA](https://github.com/sssnnn7119/torchfea) and [CPGEO](https://github.com/sssnnn7119/cpgeo). Local builds and CI share the tags in [cmake/Dependencies.cmake](cmake/Dependencies.cmake). To upgrade a dependency, edit its `GIT_TAG` and reconfigure. Once both checkouts are present, pass `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` to reconfigure offline.
 
-The CLI statically links both libraries and reuses TorchFEA’s bundled libzip and zlib. Native tasks run without Python, VTK or a display server.
+MorphOpt adds both projects with `add_subdirectory`. The CLI links `torchfea_kernel` and `cpgeo_kernel` statically and reuses TorchFEA’s bundled libzip and zlib. Only Python package builds also build the shared libraries `torchfea_capi` and `cpgeo_capi`. Native tasks run without Python, VTK or a display server.
 
 ### Use local sources or a standalone LibTorch SDK
 

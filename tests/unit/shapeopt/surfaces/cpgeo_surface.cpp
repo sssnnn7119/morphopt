@@ -12,24 +12,25 @@
 int main()
 {
     using namespace morphopt;
-    const auto part = TaskParser::parse_part(Json::parse(R"({
+    const auto definition = Json::parse(R"({
         "kind": "part", "name": "body",
         "params": {"type": "BoundaryPart", "fea_seed_size": 1.0, "mesh_order": 1, "exterior_surface": "surface_0_All"},
         "children": [{"kind": "surface", "params": {
             "type": "cpgeo_sphere", "r0": 4.0, "seed_size": 1.0, "init_location": [1.0, -2.0, 3.0]
         }}]
-    })"));
-    const auto &boundary = dynamic_cast<const BoundaryPart &>(*part);
-    auto &sphere = dynamic_cast<CPGEOSurface &>(*boundary.m_surfaceinterfaces.at(0));
-    if (!sphere.m_is_updatable || !sphere.m_initial.m_disks.empty() || !sphere.m_initial.m_fixed.empty() ||
-        boundary.m_node_sets != std::set<std::string>{"surface_0_All"})
-    {
-        throw std::runtime_error("Unexpected spherical surface sets or design flags");
-    }
+    })");
     const auto file =
         fs::temp_directory_path() / ("morphopt-sphere-" + std::to_string(std::random_device{}()) + ".npz");
     for (bool symmetric : {false, true})
     {
+        const auto part = TaskParser::parse_part(definition);
+        const auto &boundary = dynamic_cast<const BoundaryPart &>(*part);
+        auto &sphere = dynamic_cast<CPGEOSurface &>(*boundary.m_surfaceinterfaces.at(0));
+        if (!sphere.m_is_updatable || !sphere.m_disks.empty() || !sphere.m_fixed.empty() ||
+            boundary.m_node_sets != std::set<std::string>{"surface_0_All"})
+        {
+            throw std::runtime_error("Unexpected spherical surface sets or design flags");
+        }
         if (symmetric)
         {
             sphere.add_constraint(CPGEOMirrorConstraint("xz", -2.));
@@ -50,16 +51,21 @@ int main()
         mesh.set_control_points(moved);
         mesh.reinitialize(sphere.m_init_size);
         if (mesh.m_rebuilt || !at::allclose(mesh.control_points(), moved) ||
-            mesh.m_evaluated != mesh.evaluate(mesh.m_snapshot->m_reference_nodes, mesh.control_count()))
+            mesh.m_evaluated != mesh.m_model->evaluate_reference(mesh.m_snapshot.m_reference_nodes).m_positions)
         {
             throw std::runtime_error("A translation must refresh the control state without reconstruction");
         }
         mesh.save(file);
         const auto arrays = load_npz(file);
-        ControlMesh restored(sphere, file);
+        // The checkpoint carries its own symmetry, even when the task has no generators.
+        auto definition_only = CPGEOSurface::initialize_sphere("surface_0", true, 4., 1., {1., -2., 3.});
+        ControlMesh restored(*definition_only, file);
         fs::remove(file);
         if (restored.m_rebuilt || arrays.contains("cap_disks") || arrays.contains("fixed_control_indices") ||
-            arrays.contains("correspondence") != symmetric || !at::allclose(restored.control_points(), moved))
+            arrays.contains("correspondence") != symmetric ||
+            restored.m_snapshot.m_options.m_constraints.m_generators !=
+                mesh.m_snapshot.m_options.m_constraints.m_generators ||
+            !at::allclose(restored.control_points(), moved))
         {
             throw std::runtime_error("Sphere checkpoint lost the updated design");
         }

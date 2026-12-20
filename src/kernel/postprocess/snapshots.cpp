@@ -12,7 +12,6 @@
 #include <bit>
 #include <cstring>
 #include <format>
-#include <unordered_set>
 
 namespace morphopt
 {
@@ -137,9 +136,9 @@ namespace morphopt
                 }
                 else
                 {
-                    const auto &net = mesh.m_snapshot->m_control_mesh;
-                    DataSet{}.mesh(path, mesh.m_evaluated.front().data(), mesh.m_evaluated.size(), net.m_triangles,
-                                   net.m_triangle_count, 3);
+                    const auto faces = mesh.m_snapshot.m_control_mesh.m_topology.triangles();
+                    DataSet{}.mesh(path, mesh.m_evaluated.front().data(), mesh.m_evaluated.size(), faces.front().data(),
+                                   faces.size(), 3);
                 }
             }
             for (size_t i = 0; i < p_part.m_meshes.size(); ++i)
@@ -170,21 +169,22 @@ namespace morphopt
                                    edges.size() / 2, 2);
                     continue;
                 }
-                const auto &net = mesh.m_snapshot->m_control_mesh;
-                std::unordered_set<uint64_t> seen;
-                for (size_t j = 0; j < net.m_triangle_count; ++j)
+                const auto &net = mesh.m_snapshot.m_control_mesh;
+                const auto &topology = net.m_topology;
+                const auto count = static_cast<cpgeo::Index>(topology.triangles().size() * 3);
+                edges.reserve(count);
+                for (cpgeo::Index edge = 0; edge < count; ++edge)
                 {
-                    const auto *face = net.m_triangles + 3 * j;
-                    for (int k = 0; k < 3; ++k)
+                    // Each edge on the closed control surface has exactly two half-edges.
+                    const auto twin = topology.twin(edge);
+                    if (edge < twin)
                     {
-                        const auto [a, b] = std::minmax(face[k], face[(k + 1) % 3]);
-                        if (seen.insert((static_cast<uint64_t>(a) << 32) | static_cast<uint32_t>(b)).second)
-                        {
-                            edges.insert(edges.end(), {a, b});
-                        }
+                        const auto a = topology.origin(edge), b = topology.origin(twin);
+                        edges.insert(edges.end(), {std::min(a, b), std::max(a, b)});
                     }
                 }
-                DataSet{}.mesh(path, net.m_vertices, net.m_vertex_count, edges.data(), edges.size() / 2, 2);
+                DataSet{}.mesh(path, net.m_vertices.front().data(), net.m_vertices.size(), edges.data(),
+                               edges.size() / 2, 2);
             }
         }
 

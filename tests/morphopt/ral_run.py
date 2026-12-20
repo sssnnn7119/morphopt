@@ -106,10 +106,12 @@ def check_surfaces(
         with np.load(geometry / f"Surface-{i}_iter-{step}.npz") as data:
             controls = data["control_points"]
             source, image, transform = data["correspondence"].T
+            assert data["symmetry_generators"].shape[1:] == (3, 4)
             matrices = data["transforms"][transform]
+            assert matrices.shape[1:] == (3, 4)
             mapped = (
-                np.einsum("nij,nj->ni", matrices[:, :3, :3], controls[source])
-                + matrices[:, :3, 3]
+                np.einsum("nij,nj->ni", matrices[:, :, :3], controls[source])
+                + matrices[:, :, 3]
             )
             np.testing.assert_allclose(controls[image], mapped, atol=1e-10)
             if "fixed_control_indices" in data:

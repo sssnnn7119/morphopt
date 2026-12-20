@@ -3,7 +3,7 @@
 #include "shapeopt/surfaces/base_surface.h"
 #include "shapeopt/surfaces/cpgeo_constraints.h"
 
-#include <cpgeo.h>
+#include <types/triangle_mesh.h>
 
 #include <array>
 #include <memory>
@@ -11,26 +11,14 @@
 
 namespace morphopt
 {
-    /// Check an operation on a native control surface.
-    /// @param[in] p_status CPGEO return code.
-    /// @param[in] p_operation Name used in diagnostics.
-    void check_cpgeo(cpgeo_status p_status, const char *p_operation);
-
     /// Closed triangular control surface with a shared CPGEO symmetry group.
     class CPGEOSurface final : public ControlPointSurface
     {
     public:
-        /// Geometry used only until the boundary part creates or restores the native model.
-        struct InitialMesh
-        {
-            std::vector<Point> m_points;                ///< Physical control points before projection.
-            std::vector<Face> m_faces;                  ///< Inward oriented triangles.
-            std::vector<int32_t> m_fixed;               ///< Pinned control indices on both caps.
-            std::vector<std::array<double, 4>> m_disks; ///< Fixed cap centers and radii.
-        };
-
-        InitialMesh m_initial;
-        std::vector<std::array<double, 16>> m_generators; ///< Ordered mirror and rotation generators.
+        cpgeo::TriangleMesh m_initial;                    ///< Initial control mesh transferred to the model.
+        std::vector<cpgeo::Index> m_fixed;                ///< Pinned control indices on both caps.
+        std::vector<std::array<double, 4>> m_disks;       ///< Fixed cap centers and radii.
+        std::vector<cpgeo::AffineTransform> m_generators; ///< Ordered mirror and rotation generators.
 
         /// Register a generator for the joint symmetry projection.
         ///

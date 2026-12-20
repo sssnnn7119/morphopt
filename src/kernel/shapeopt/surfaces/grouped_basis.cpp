@@ -1,9 +1,10 @@
 #include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/surfaces/bsp_surface.h"
 
 #include <torch/csrc/autograd/custom_function.h>
 
-#include <cstring>
-#include "shapeopt/surfaces/bsp_surface.h"
+#include <algorithm>
+#include <map>
 
 namespace morphopt
 {
@@ -72,10 +73,10 @@ namespace morphopt
         };
     }
 
-    GroupedBasis::GroupedBasis(const cpgeo_basis_value &p_basis, bool p_second, const at::Device &p_device)
+    GroupedBasis::GroupedBasis(const cpgeo::BasisValue &p_basis, bool p_second, const at::Device &p_device)
     {
-        const auto *offsets = p_basis.m_query_point_offsets;
-        const int64_t n = p_basis.m_query_count;
+        const auto &offsets = p_basis.m_query_point_offsets;
+        const auto n = static_cast<int64_t>(p_basis.query_count());
         std::vector<int64_t> counts(n);
         std::map<int64_t, int64_t> histogram;
         for (int64_t i = 0; i < n; ++i)
@@ -241,53 +242,49 @@ namespace morphopt
             }
             return;
         }
-        const auto &state = *p_mesh.m_snapshot;
+        const auto &state = p_mesh.m_snapshot;
         const auto &mesh = state.m_control_mesh;
         const auto &map = state.m_symmetry;
-        const auto n = int64_t(mesh.m_vertex_count);
+        const auto n = p_mesh.control_count();
         detail::require(!p_active || p_gradient.sizes() == at::IntArrayRef({n, 3}), "Missing control sensitivities");
-        m_origin = at::from_blob(const_cast<double *>(mesh.m_vertices), {n, 3}, at::kDouble).clone().to(p_device);
+        m_origin = p_mesh.control_points().to(p_device);
         if (p_active)
         {
             auto primary = at::arange(n, at::kLong);
             // The full linear map is necessary for rotations and combined mirror/rotation groups.
             auto linear = at::eye(3, at::kDouble).repeat({n, 1, 1});
             auto translation = at::zeros({n, 3}, at::kDouble);
-            for (size_t i = 0; i < map.m_relation_count; ++i)
+            for (const auto &[source, image, transform] : map.m_relations)
             {
-                const auto *relation = map.m_relations + 3 * i;
-                const auto *matrix = map.m_transforms + 16 * relation[2];
-                const auto image = relation[1];
-                primary.data_ptr<int64_t>()[image] = relation[0];
+                const auto &matrix = map.m_transforms[transform];
+                primary.data_ptr<int64_t>()[image] = source;
                 for (int axis = 0; axis < 3; ++axis)
                 {
-                    std::copy_n(matrix + 4 * axis, 3, linear.data_ptr<double>() + 9 * image + 3 * axis);
+                    std::copy_n(matrix.begin() + 4 * axis, 3, linear.data_ptr<double>() + 9 * image + 3 * axis);
                     translation.data_ptr<double>()[3 * image + axis] = matrix[4 * axis + 3];
                 }
             }
-            const auto &group = *state.m_options.m_constraints;
-            for (size_t i = 0; i < group.m_fixed_count; ++i)
+            for (const auto id : state.m_options.m_constraints.m_fixed_control_indices)
             {
-                const auto id = group.m_fixed_control_indices[i];
                 std::fill_n(linear.data_ptr<double>() + 9 * id, 9, 0.);
-                std::copy_n(mesh.m_vertices + 3 * id, 3, translation.data_ptr<double>() + 3 * id);
+                std::ranges::copy(mesh.m_vertices[id], translation.data_ptr<double>() + 3 * id);
             }
             this->m_primary = primary.to(p_device);
             this->m_linear = linear.to(p_device);
             this->m_translation = translation.to(p_device);
         }
         // ShapeDerivative contracts the projected controls, so autograd already applies the transpose.
-        std::vector<Point> points(n);
-        std::memcpy(points.data(), state.m_reference_nodes, n * sizeof(Point));
-        const auto *triangles = mesh.m_triangles;
+        auto points = state.m_reference_nodes;
+        const auto triangles = mesh.m_topology.triangles();
         std::map<std::pair<int, int>, int> midpoints;
-        for (int64_t i = 0; i < int64_t(mesh.m_triangle_count); ++i)
+        for (const auto &triangle : triangles)
         {
             for (int j = 0; j < 3; ++j)
             {
-                midpoints.emplace(std::minmax(triangles[3 * i + j], triangles[3 * i + (j + 1) % 3]), 0);
+                midpoints.emplace(std::minmax(triangle[j], triangle[(j + 1) % 3]), 0);
             }
         }
+        points.reserve(points.size() + midpoints.size());
         for (auto &[edge, id] : midpoints)
         {
             id = points.size();
@@ -303,11 +300,11 @@ namespace morphopt
             }
             points.push_back(point);
         }
-        const int64_t count = int64_t(mesh.m_triangle_count);
+        const auto count = triangles.size();
         std::vector<std::array<int64_t, 3>> faces(count * 4);
-        for (int64_t i = 0; i < count; ++i)
+        for (std::size_t i = 0; i < count; ++i)
         {
-            const int a = triangles[3 * i + 0], b = triangles[3 * i + 1], c = triangles[3 * i + 2];
+            const auto [a, b, c] = triangles[i];
             const int ab = midpoints.at(std::minmax(a, b)), bc = midpoints.at(std::minmax(b, c)),
                       ca = midpoints.at(std::minmax(c, a));
             faces[i] = {a, ca, ab};
@@ -315,7 +312,7 @@ namespace morphopt
             faces[2 * count + i] = {c, bc, ca};
             faces[3 * count + i] = {ab, ca, bc};
         }
-        m_basis.emplace(*p_mesh.basis(points, CPGEO_BASIS_FIRST), false, p_device);
+        m_basis.emplace(p_mesh.m_model->basis_reference(points, cpgeo::EvaluationOrder::first), false, p_device);
         m_faces =
             at::from_blob(faces.data(), {int64_t(faces.size()), 3}, at::kLong).to(p_device, at::kLong, false, true);
         const auto &indices = m_faces;
@@ -360,7 +357,7 @@ namespace morphopt
                 quadrature.push_back(det / (6 * length * length * length * factor * factor));
             }
         }
-        m_derivatives.emplace(*p_mesh.basis(sites, CPGEO_BASIS_SECOND), true, p_device);
+        m_derivatives.emplace(p_mesh.m_model->basis_reference(sites, cpgeo::EvaluationOrder::second), true, p_device);
         auto derivatives = (*m_derivatives)(m_origin);
         m_quadrature = at::cross(derivatives.select(1, 0), derivatives.select(1, 1), 1).norm(2, 1) *
                        at::tensor(quadrature, at::kDouble).to(p_device);

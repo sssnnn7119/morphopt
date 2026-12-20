@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import pyvista as pv
-from morphopt._bindings import cpgeo, torchfea
+from morphopt._bindings import CPGEO, torchfea
+from morphopt.postprocess import export_design_components
 
 EXECUTABLE = "morphopt.exe" if os.name == "nt" else "morphopt"
 
@@ -73,7 +74,9 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
     )
     geometry = log / "geometry/actuator"
     updater = log / "geometryupdater/actuator"
-    original = cpgeo.CPGEO.load(geometry / "Surface-0_iter-0.npz").snapshot()
+    initial = CPGEO.load(geometry / "Surface-0_iter-0.npz").snapshot()
+    fixed = initial.fixed_control_indices
+    original = initial.control_points[fixed]
     for i, row in enumerate(rows, 1):
         assert int(row["iteration"]) == i
         assert set(json.loads(row["time"])) == {"init", "fea", "sens", "update"}
@@ -149,22 +152,22 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
         assert state["started"] and state["design_gradient_norm"] > 0
         with np.load(updater / f"step_length_{i}.npz") as limits:
             for j in range(2):
-                surface = cpgeo.CPGEO.load(
-                    geometry / f"Surface-{j}_iter-{i}.npz"
-                ).snapshot()
+                surface = CPGEO.load(geometry / f"Surface-{j}_iter-{i}.npz").snapshot()
                 controls = surface.control_points
                 a, b, k = surface.correspondence.T
+                transforms = surface.transforms
+                assert surface.generators.shape == (2, 3, 4)
+                assert transforms.shape[1:] == (3, 4)
+                for generator in surface.generators:
+                    assert any(np.allclose(generator, m) for m in transforms)
+                if j == 0:
+                    np.testing.assert_array_equal(surface.fixed_control_indices, fixed)
+                    np.testing.assert_allclose(controls[fixed], original, atol=1e-10)
                 target = (
-                    np.einsum("nij,nj->ni", surface.transforms[k, :3, :3], controls[a])
-                    + surface.transforms[k, :3, 3]
+                    np.einsum("nij,nj->ni", transforms[k, :, :3], controls[a])
+                    + transforms[k, :, 3]
                 )
                 np.testing.assert_allclose(controls[b], target, atol=1e-9)
-                if j == 0:
-                    np.testing.assert_allclose(
-                        controls[surface.fixed_control_indices],
-                        original.control_points[original.fixed_control_indices],
-                        atol=1e-10,
-                    )
                 assert scene[f"surface_{j}"].n_cells > 0
                 before = scene[f"net_{j}"].points
                 assert len(before) == len(controls)
@@ -227,6 +230,13 @@ def run(
                     in log
                 )
         verify(root, 1)
+        outputs = export_design_components(
+            str(root),
+            1,
+            str(folder / "export"),
+            [{"category": "Part", "name": "actuator", "mode": "all_surfaces"}],
+        )
+        assert len(outputs) == 2 and all(pv.read(file).n_cells for file in outputs)
         return
     variable = variables["objective"]
     marker = folder / "fail_once"
@@ -269,6 +279,17 @@ def run(
     script.unlink()
     root = root.rename(folder / "moved run")
     checkpoint = (root / "log/history_record.csv").read_bytes()
+    # Resume from files rewritten by the public CPGEO API.
+    for index in range(2):
+        surface_path = root / f"log/geometry/actuator/Surface-{index}_iter-3.npz"
+        model = CPGEO.load(surface_path)
+        saved = folder / surface_path.name
+        model.save(saved)
+        with np.load(surface_path) as native, np.load(saved) as exported:
+            assert set(native.files) == set(exported.files)
+            for name in native.files:
+                np.testing.assert_array_equal(native[name], exported[name], strict=True)
+        saved.replace(surface_path)
     marker.touch()
     resume = [
         str(root / "scripts/morphopt" / EXECUTABLE),
