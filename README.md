@@ -236,7 +236,7 @@ Use Git, CMake 3.24 or newer, a C compiler, a C++20 compiler with `std::format` 
 ```sh
 git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
 cd MorphOpt
-python -m pip install torch==2.9.1 torchfea==2.0.4 cpgeo==2.1.6
+python -m pip install torch==2.9.1 torchfea==2.0.5 cpgeo==2.1.7
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
     -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
 cmake --build build --config Release --target morphopt -j 4

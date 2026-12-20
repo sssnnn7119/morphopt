@@ -218,6 +218,8 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(branch.parent, output)
             self.assertEqual(history.read_bytes(), first)
             log = (branch / "log/morphopt.log").read_text(encoding="utf-8")
+            self.assertNotIn("\x00", log)
+            self.assertRegex(log, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} \| ")
             self.assertIn('solver devices: ["cpu","cpu"]', log)
             with (branch / "log/history_record.csv").open(encoding="utf-8") as stream:
                 self.assertEqual(

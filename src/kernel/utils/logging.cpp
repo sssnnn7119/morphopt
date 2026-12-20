@@ -5,6 +5,7 @@
 #include <torchfea/controller.hpp>
 
 #include <chrono>
+#include <ctime>
 #include <format>
 #include <fstream>
 #include <iostream>
@@ -32,8 +33,9 @@ namespace morphopt
     {
         const auto now = std::chrono::system_clock::now();
         const auto local = detail::local_time(std::chrono::system_clock::to_time_t(now));
-        char time[24];
-        std::strftime(time, sizeof(time), "%Y-%m-%d %H:%M:%S", &local);
+        char buffer[24];
+        const auto length = std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &local);
+        const std::string_view time(buffer, length);
         if (output.is_open())
         {
             output << std::format(
