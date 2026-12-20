@@ -35,7 +35,8 @@ namespace morphopt
 
         /// Assign all materials to the current mesh.
         ///
-        /// @param[in,out] p_model Assembly definition with registered parts.
-        void set_materials(torchfea::AssemblyDefinition &p_model) const;
+        /// @param[in] p_model Assembly definition with registered parts.
+        /// @return Assembly with the current material assignments.
+        [[nodiscard]] torchfea::api::AssemblyDefinition set_materials(torchfea::api::AssemblyDefinition p_model) const;
     };
 }

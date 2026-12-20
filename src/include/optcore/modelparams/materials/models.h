@@ -1,14 +1,9 @@
 #pragma once
 
 #include <ATen/core/Tensor.h>
-#include <memory>
+#include <torchfea.hpp>
 #include <variant>
 #include <vector>
-
-namespace torchfea
-{
-    struct MaterialDefinition;
-}
 
 namespace morphopt
 {
@@ -92,7 +87,7 @@ namespace morphopt
         /// @param[in] p_model Law and field layout.
         /// @param[in] p_design Optional flat design in parameter order.
         /// @return TorchFEA definition retaining the supplied gradient graph.
-        static std::shared_ptr<torchfea::MaterialDefinition> create_material(const MaterialParameters &p_model,
-                                                                             const at::Tensor &p_design = {});
+        static torchfea::api::MaterialDefinition create_material(const MaterialParameters &p_model,
+                                                                 const at::Tensor &p_design = {});
     };
 }

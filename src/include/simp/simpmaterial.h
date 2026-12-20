@@ -4,11 +4,6 @@
 
 #include <array>
 
-namespace torchfea
-{
-    struct PartDefinition;
-}
-
 namespace morphopt
 {
     /// Spatially varying material parameterized by a clamped B-spline field of density logits.
@@ -65,14 +60,18 @@ namespace morphopt
 
         /// Bind the material law and initialize the quadrature used by the updater.
         ///
-        /// @param[in,out] p_model Assembly definition with the current mesh.
-        void set_materials(torchfea::AssemblyDefinition &p_model) const override;
+        /// @param[in] p_model Assembly definition with the current mesh.
+        /// @return Assembly with the current material assignments.
+        [[nodiscard]] torchfea::api::AssemblyDefinition set_materials(
+            torchfea::api::AssemblyDefinition p_model) const override;
 
         /// Rebind material ratios to differentiable design coordinates.
         ///
         /// @param[in] p_design Flattened field controls.
-        /// @param[in,out] p_model Local TorchFEA definition for the adjoint.
-        void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const override;
+        /// @param[in] p_model Local TorchFEA definition for the adjoint.
+        /// @return Assembly with the differentiable design applied.
+        [[nodiscard]] torchfea::api::AssemblyDefinition modify_assembly(
+            const at::Tensor &p_design, torchfea::api::AssemblyDefinition p_model) const override;
 
         /// Read independent coordinates for the adjoint.
         ///
@@ -125,6 +124,6 @@ namespace morphopt
         ///
         /// @param[in] p_part Current mesh, including the requested element order.
         /// @return Interpolation rows and reference volumes.
-        [[nodiscard]] Samples quadrature(const torchfea::PartDefinition &p_part) const;
+        [[nodiscard]] Samples quadrature(const torchfea::api::PartDefinition &p_part) const;
     };
 }

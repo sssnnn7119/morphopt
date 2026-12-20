@@ -4,13 +4,10 @@
 
 #include <string>
 
-#include <assembly/loads/contact.h>
-#include <assembly/loads/contact_self.h>
-
 namespace morphopt
 {
     /// Repulsive contact between two named surfaces.
-    class Contact : public FEAComponent<torchfea::ContactDefinition>
+    class Contact : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define contact with shared penalty settings across all steps.
@@ -35,7 +32,7 @@ namespace morphopt
     };
 
     /// Self-contact on a named instance surface.
-    class SelfContact : public FEAComponent<torchfea::ContactSelfDefinition>
+    class SelfContact : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define a SelfContact component.

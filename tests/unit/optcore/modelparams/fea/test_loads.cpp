@@ -9,14 +9,19 @@
 #include "optcore/modelparams/fea/spring.h"
 #include "optcore/modelparams/params.h"
 #include "optcore/modelparams/parts/box_part.h"
+#include "utils/tensor.h"
 
-#include <assembly/assembly.h>
-#include <assembly/loads/contact.h>
+#include <ATen/ops/tensor.h>
+#include <torchfea.hpp>
 
 #include <limits>
 
 namespace
 {
+    using torchfea::api::LoadParameters;
+    using torchfea::api::Tensor;
+    using torchfea::api::WorkCondition;
+
     /// Check all load definitions and the task-to-solver parameter ordering.
     void check_loads()
     {
@@ -46,51 +51,38 @@ namespace
         fea.add_component(
             make_unique<Contact>("contact", "left", "surface_xmax", "right", "surface_xmin", 2., .01, 50.));
         fea.add_component(make_unique<SelfContact>("self", "left", "skin", 1.25));
-        using std::make_shared;
-        const auto pressure = make_shared<torchfea::PressureParameters>(at::tensor(.5, at::kDouble));
-        const auto anchor = make_shared<torchfea::SpringRpPointParameters>(
-            at::tensor(30., at::kDouble), at::tensor(12., at::kDouble), at::tensor({2., 4., 7.}, at::kDouble));
-        torchfea::WorkCondition step{
-            "load",
-            {{"pressure", pressure},
-             {"gravity", make_shared<torchfea::BodyForceParameters>(at::tensor({0., 0., -1.}, at::kDouble))},
-             {"force", make_shared<torchfea::ConcentrateForceParameters>(at::tensor({1., 2., 3.}, at::kDouble))},
-             {"moment", make_shared<torchfea::MomentParameters>(at::tensor({4., 5., 6.}, at::kDouble))},
-             {"pull",
-              make_shared<torchfea::PenaltyDofParameters>(at::tensor(8., at::kDouble), at::tensor(.1, at::kDouble))},
-             {"anchor", anchor},
-             {"connector",
-              make_shared<torchfea::SpringRpRpParameters>(at::tensor(10., at::kDouble), at::tensor(5., at::kDouble))}}};
+        const auto length = Tensor::scalar(12.);
+        const auto rest = Tensor::scalar(5.);
+        WorkCondition step("load");
+        step.set_load_parameters("pressure", LoadParameters::pressure(Tensor::scalar(.5)));
+        step.set_load_parameters("gravity", LoadParameters::body_force(Tensor({0., 0., -1.}, {3})));
+        step.set_load_parameters("force", LoadParameters::concentrate_force(Tensor({1., 2., 3.}, {3})));
+        step.set_load_parameters("moment", LoadParameters::moment(Tensor({4., 5., 6.}, {3})));
+        step.set_load_parameters("pull", LoadParameters::penalty_dof(Tensor::scalar(8.), Tensor::scalar(.1)));
+        step.set_load_parameters(
+            "anchor", LoadParameters::spring_rp_point(Tensor::scalar(30.), &length, Tensor({2., 4., 7.}, {3})));
+        step.set_load_parameters("connector", LoadParameters::spring_rp_rp(Tensor::scalar(10.), &rest));
         fea.add_step(std::move(step));
-        fea.add_step({"unload", {}});
+        fea.add_step(WorkCondition("unload"));
         fea.validate(geometry);
-        auto definition = geometry.generate();
-        fea.add_to_assembly(definition);
+        const auto definition = fea.add_to_assembly(geometry.generate());
         const auto &work = fea.m_work_conditions.at("load");
-        if (work.m_load_parameters.at("pressure") != pressure || work.m_load_parameters.at("anchor") != anchor)
-        {
-            throw std::runtime_error("Work condition rebuilt native parameters");
-        }
-        if (definition.get_boundaries().size() != 2 || definition.get_constraints().size() != 1 ||
-            definition.get_reference_points().size() != 2 || definition.get_loads().size() != 11 ||
-            work.m_name != "load" || work.m_load_parameters.size() != 11)
+        if (definition.get_boundary_count() != 2 || definition.get_constraint_count() != 1 ||
+            definition.get_reference_point_count() != 2 || definition.get_load_count() != 11 ||
+            work.get_name() != "load" || work.get_load_count() != 11)
         {
             throw std::runtime_error("Incorrect assembly component count");
         }
-        const auto &contact = dynamic_cast<const Contact &>(fea.interface("contact")).m_definition;
-        if (contact != definition.get_loads().at("contact") || contact->m_instance_name2 != "right" ||
-            contact->m_surface_name1 != "surface_xmax")
+        const auto contact = definition.get_load("contact");
+        if (contact.get_contact_instance_name2() != "right" || contact.get_contact_surface_name1() != "surface_xmax")
         {
             throw std::runtime_error("Incorrect contact pair");
         }
 
-        auto next = geometry.generate();
-        fea.add_to_assembly(next);
-        if (next.get_loads() != definition.get_loads() || next.get_boundaries() != definition.get_boundaries() ||
-            next.get_constraints() != definition.get_constraints() ||
-            next.get_reference_points() != definition.get_reference_points())
+        auto next = fea.add_to_assembly(geometry.generate());
+        if (next.get_model_hash() != definition.get_model_hash())
         {
-            throw std::runtime_error("Repeated assembly did not reuse the registered definitions");
+            throw std::runtime_error("Repeated assembly changed the registered definitions");
         }
         // Rebinding the adjoint's reference point must leave the solved definition intact.
         const auto &point = dynamic_cast<const ReferencePoint &>(fea.interface("a"));
@@ -101,20 +93,27 @@ namespace
         }
         auto &moved = design["feamodel/a"];
         moved.add_(1.);
-        params.modify_assembly(design, next);
-        if (definition.get_reference_points().at("a") != point.m_definition ||
-            !point.m_definition->m_parameters.m_node.equal(at::tensor({0., 1., 1.}, at::kDouble)) ||
-            !next.get_reference_points().at("a")->m_parameters.m_node.equal(moved))
+        next = params.modify_assembly(design, std::move(next));
+        if (!to_aten(definition.get_reference_point("a").get_node()).equal(at::tensor({0., 1., 1.}, at::kDouble)) ||
+            !to_aten(point.m_definition.get_node()).equal(at::tensor({0., 1., 1.}, at::kDouble)) ||
+            !to_aten(next.get_reference_point("a").get_node()).equal(moved))
         {
             throw std::runtime_error("Reference point binding leaked across assemblies");
         }
         const auto check = [&](const std::string &p_name, const std::vector<double> &p_values)
         {
-            const auto &load = *work.m_load_parameters.at(p_name);
-            if (load.get_type() != definition.get_loads().at(p_name)->get_type() ||
-                !at::equal(load.m_values, at::tensor(p_values, at::kDouble)))
+            const auto load = work.get_load_parameters(p_name);
+            const auto expected = at::tensor(p_values, at::kDouble);
+            if (load.get_type() != definition.get_load(p_name).get_type() ||
+                !load_parameter_values(load).equal(expected))
             {
                 throw std::runtime_error("Incorrect step parameters for " + p_name);
+            }
+            const auto &component = fea.interface(p_name);
+            if (component.m_parameter_count &&
+                !load_parameter_values(component.load_parameters(p_values)).equal(expected))
+            {
+                throw std::runtime_error("Incorrect task parameter order for " + p_name);
             }
         };
         check("pressure", {.5});
@@ -129,17 +128,19 @@ namespace
         check("contact", {.01, 50., -.4, -.85, 2., .9});
         check("self", {1e-5, 40., -.8, -.85, 1.25, .9});
         const auto &unload = fea.m_work_conditions.at("unload");
-        if (unload.m_load_parameters.at("force")->m_values.abs().sum().item<double>() != 0. ||
-            unload.m_load_parameters.at("gravity")->m_values.abs().sum().item<double>() != 0. ||
-            unload.m_load_parameters.at("pressure")->m_values.item<double>() != 0.)
+        for (const auto *name : {"force", "gravity", "pressure"})
         {
-            throw std::runtime_error("Load amplitudes leaked into the next case");
+            if (load_parameter_values(unload.get_load_parameters(name)).abs().sum().item<double>() != 0.)
+            {
+                throw std::runtime_error("Load amplitudes leaked into the next case");
+            }
         }
         for (const auto *name : {"contact", "self"})
         {
-            if (unload.m_load_parameters.at(name) != work.m_load_parameters.at(name))
+            if (!load_parameter_values(unload.get_load_parameters(name))
+                     .equal(load_parameter_values(work.get_load_parameters(name))))
             {
-                throw std::runtime_error("Fixed contact parameters were rebuilt for the next case");
+                throw std::runtime_error("Fixed contact parameters changed between cases");
             }
         }
     }
@@ -151,11 +152,11 @@ namespace
         FEAParams fea;
         fea.add_component(std::make_unique<ReferencePoint>("tip", std::array{0., 0., 0.}));
         fea.add_component(std::make_unique<SpringToGround>("anchor", "tip"));
-        const auto reject = [&](torchfea::WorkCondition step)
+        const auto reject = [&](WorkCondition p_step)
         {
             try
             {
-                fea.add_step(std::move(step));
+                fea.add_step(std::move(p_step));
             }
             catch (const std::invalid_argument &)
             {
@@ -163,21 +164,24 @@ namespace
             }
             throw std::runtime_error("Accepted an invalid work condition");
         };
-        const auto point = at::tensor({1., 2., 3.}, at::kDouble);
-        auto spring =
-            std::make_shared<torchfea::SpringRpPointParameters>(at::tensor(2., at::kDouble), at::Tensor{}, point);
-        reject({"load", {{"unknown", spring}}});
-        reject({"load", {{"tip", spring}}});
-        reject({"load", {{"anchor", nullptr}}});
-        reject({"load", {{"anchor", std::make_shared<torchfea::PressureParameters>(at::tensor(1., at::kDouble))}}});
-        reject(
-            {"load",
-             {{"anchor", std::make_shared<torchfea::SpringRpPointParameters>(
-                             at::tensor(std::numeric_limits<double>::infinity(), at::kDouble), at::Tensor{}, point)}}});
-        fea.add_step({"load", {{"anchor", spring}}});
-        reject({"load", {}});
-        if (fea.m_steps.size() != 1 || fea.m_work_conditions.at("load").m_load_parameters.at("anchor") != spring ||
-            spring->get_rest_length().defined())
+        const auto make_step = [](const std::string &p_name, const LoadParameters &p_load)
+        {
+            WorkCondition step("load");
+            step.set_load_parameters(p_name, p_load);
+            return step;
+        };
+        const Tensor point({1., 2., 3.}, {3});
+        const auto spring = LoadParameters::spring_rp_point(Tensor::scalar(2.), nullptr, point);
+        reject(make_step("unknown", spring));
+        reject(make_step("tip", spring));
+        reject(make_step("anchor", LoadParameters::pressure(Tensor::scalar(1.))));
+        reject(make_step("anchor", LoadParameters::spring_rp_point(
+                                       Tensor::scalar(std::numeric_limits<double>::infinity()), nullptr, point)));
+        fea.add_step(make_step("anchor", spring));
+        reject(WorkCondition("load"));
+        const auto anchor = fea.m_work_conditions.at("load").get_load_parameters("anchor");
+        if (fea.m_steps.size() != 1 || anchor.get_spring_rp_point_rest_length() ||
+            !load_parameter_values(anchor).equal(at::tensor({2., 1., 2., 3.}, at::kDouble)))
         {
             throw std::runtime_error("Work condition changed the optional spring rest length");
         }
@@ -192,7 +196,7 @@ namespace
             FEAParams fea;
             fea.add_component(std::move(p_load));
             fea.add_component(std::make_unique<ReferencePoint>("a", std::array{0., 0., 0.}));
-            fea.add_step({"load", {}});
+            fea.add_step(WorkCondition("load"));
             try
             {
                 fea.validate({});
@@ -216,10 +220,9 @@ namespace
         params.m_feamodel.add_component(std::make_unique<Pressure>("pressure", "left", "skin"));
         DesignVariables design;
         design.insert("feamodel/pressure", at::tensor({1.}, at::kDouble));
-        torchfea::AssemblyDefinition assembly;
         try
         {
-            params.modify_assembly(design, assembly);
+            (void)params.modify_assembly(design, {});
         }
         catch (const std::invalid_argument &)
         {

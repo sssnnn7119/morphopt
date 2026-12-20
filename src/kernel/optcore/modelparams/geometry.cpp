@@ -1,5 +1,7 @@
 #include "optcore/modelparams/geometry.h"
 
+#include "utils/validation.h"
+
 namespace morphopt
 {
     void GeometryParams::add_part(std::shared_ptr<Part> p_part)
@@ -24,12 +26,19 @@ namespace morphopt
         return this->interface(it->second);
     }
 
-    torchfea::AssemblyDefinition GeometryParams::generate()
+    torchfea::api::AssemblyDefinition GeometryParams::generate()
     {
-        torchfea::AssemblyDefinition assembly;
-        for (auto &part : this->interfaces())
+        torchfea::api::AssemblyDefinition assembly;
+        for (const auto &part : this->interfaces())
         {
-            part->add_to_assembly(assembly);
+            assembly.set_part(part->m_name, part->build_part());
+            for (const auto &instance : part->instances())
+            {
+                const torchfea::api::Tensor translation(instance.m_translation, {3});
+                const torchfea::api::Tensor rotation(instance.m_rotation, {3});
+                assembly.set_instance(instance.m_name,
+                                      torchfea::api::InstanceDefinition(part->m_name, &translation, &rotation));
+            }
         }
         return assembly;
     }

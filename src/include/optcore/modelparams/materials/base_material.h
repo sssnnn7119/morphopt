@@ -6,12 +6,6 @@
 #include <filesystem>
 #include <string>
 
-namespace torchfea
-{
-    struct ElementDefinition;
-    struct Element3DDefinition;
-}
-
 namespace morphopt
 {
     /// Material definition and its target region.
@@ -25,8 +19,13 @@ namespace morphopt
 
         /// Assign the material using its current parameters.
         ///
-        /// @param[in,out] p_model Assembly definition with the current mesh.
-        virtual void set_materials(torchfea::AssemblyDefinition &p_model) const { this->modify_assembly({}, p_model); }
+        /// @param[in] p_model Assembly definition with the current mesh.
+        /// @return Assembly with the current material assignments.
+        [[nodiscard]] virtual torchfea::api::AssemblyDefinition set_materials(
+            torchfea::api::AssemblyDefinition p_model) const
+        {
+            return this->modify_assembly({}, std::move(p_model));
+        }
 
         /// Restore any persistent design state before assembly.
         ///
@@ -56,10 +55,11 @@ namespace morphopt
         /// Rebuild an immutable solid block, replacing only the material assignment.
         ///
         /// @param[in] p_block Original mesh connectivity and independent energies.
-        /// @param[in] p_law Optional uniform law. Omit for subsequent region assignments.
+        /// @param[in] p_law Uniform material law.
+        /// @param[in] p_name Material name in the replacement block.
         /// @return Mutable block of the original element family.
-        static std::shared_ptr<torchfea::Element3DDefinition> replace_material(
-            const torchfea::ElementDefinition &p_block,
-            const std::shared_ptr<torchfea::MaterialDefinition> &p_law = {});
+        static torchfea::api::ElementDefinition replace_material(const torchfea::api::ElementDefinition &p_block,
+                                                                 const torchfea::api::MaterialDefinition &p_law,
+                                                                 const std::string &p_name = "material_0");
     };
 }

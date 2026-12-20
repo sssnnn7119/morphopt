@@ -1,16 +1,18 @@
 #include "optcore/controller.h"
 
-#include "optcore/logging.h"
-#include "optcore/platform.h"
 #include "optcore/python_variable.h"
 #include "optcore/task_parser.h"
 #include "postprocess/snapshots.h"
+#include "utils/logging.h"
+#include "utils/platform.h"
+#include "utils/validation.h"
 
 #include <ATen/Context.h>
 #include <ATen/Parallel.h>
 
 #include <chrono>
 #include <cstdlib>
+#include <format>
 #include <iostream>
 #include <optional>
 
@@ -189,10 +191,10 @@ namespace morphopt
             m_params.reinitialize(m_run_dir / "log", index + 1);
         }
         info(std::format("Creating FEA model for iteration {}...", index));
-        this->m_objfun.m_fe = this->m_params.create_feamodel();
+        auto model = this->m_params.create_feamodel();
         auto t1 = Clock::now();
         info(std::format("Performing FEA for iteration {}...", index));
-        this->m_solver.solve(*this->m_objfun.m_fe, this->m_params.m_feamodel, p_device);
+        this->m_objfun.m_fe = this->m_solver.solve(std::move(model), this->m_params.m_feamodel, p_device);
         auto t2 = Clock::now();
         info(std::format("Performing sensitivity analysis for iteration {}...", index));
         const auto folder = m_run_dir / "log/femodel&results";

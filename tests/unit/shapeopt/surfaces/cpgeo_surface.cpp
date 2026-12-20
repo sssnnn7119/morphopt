@@ -1,10 +1,13 @@
 #include "optcore/task_parser.h"
 #include "shapeopt/boundary_part.h"
-#include "shapeopt/surfaces/npz.h"
+#include "shapeopt/surfaces/cpgeo_surface.h"
+#include "utils/npz.h"
 
 #include <ATen/ATen.h>
+#include <algorithm>
 #include <cmath>
 #include <random>
+#include <set>
 
 /// Check a spherical cavity's winding, optional symmetry and cap-free restart.
 ///
@@ -26,7 +29,7 @@ int main()
         const auto part = TaskParser::parse_part(definition);
         const auto &boundary = dynamic_cast<const BoundaryPart &>(*part);
         auto &sphere = dynamic_cast<CPGEOSurface &>(*boundary.m_surfaceinterfaces.at(0));
-        if (!sphere.m_is_updatable || !sphere.m_disks.empty() || !sphere.m_fixed.empty() ||
+        if (!sphere.m_is_updatable || sphere.has_caps() || !sphere.m_fixed.empty() ||
             boundary.m_node_sets != std::set<std::string>{"surface_0_All"})
         {
             throw std::runtime_error("Unexpected spherical surface sets or design flags");
@@ -35,37 +38,59 @@ int main()
         {
             sphere.add_constraint(CPGEOMirrorConstraint("xz", -2.));
         }
-        ControlMesh mesh(sphere, {});
-        const auto controls = mesh.control_points();
+        sphere.reinitialize();
+        if (!sphere.m_rebuilt || !sphere.m_initial.m_vertices.empty() || !sphere.m_initial.m_faces.empty() ||
+            sphere.cap_nodes() != BaseSurface::Caps{})
+        {
+            throw std::runtime_error("Sphere did not transfer the initial mesh to its live model");
+        }
+        const auto controls = sphere.control_points();
         const auto center = at::tensor({1., -2., 3.}, at::kDouble);
-        const auto radial = mesh.map_design_nodes(controls) - center;
+        const auto radial = sphere.map_design_nodes(controls) - center;
         // The fitted CPGEO surface is slightly smaller than the initial lattice.
         const double python_radius = symmetric ? 3.796515 : 3.815311;
-        if (!mesh.m_disks.empty() || mesh.m_faces.size() != 2 * mesh.m_nodes.size() - 4 ||
+        if (sphere.control_count() != controls.size(0) || sphere.m_faces.size() != 2 * sphere.m_nodes.size() - 4 ||
             std::abs(radial.norm(2, 1).mean().item<double>() - python_radius) > 1e-3 ||
-            !((mesh.node_normals(controls) * radial).sum(1) < 0).all().item<bool>())
+            !((sphere.node_normals(controls) * radial).sum(1) < 0).all().item<bool>())
         {
             throw std::runtime_error("Invalid spherical cavity geometry or normals");
         }
         const auto moved = controls + at::tensor({.01, 0., 0.}, at::kDouble);
-        mesh.set_control_points(moved);
-        mesh.reinitialize(sphere.m_init_size);
-        if (mesh.m_rebuilt || !at::allclose(mesh.control_points(), moved) ||
-            mesh.m_evaluated != mesh.m_model->evaluate_reference(mesh.m_snapshot.m_reference_nodes).m_positions)
+        // The grouped maps must retain query order and read the current trial controls on every call.
+        const auto geometry = sphere.grouped_basis(sphere.m_reference, false, controls.device());
+        const auto derivatives = sphere.grouped_basis(sphere.m_reference, true, controls.device());
+        const auto fields = geometry(controls);
+        if (!at::allclose(fields.select(1, 0), sphere.map_design_nodes(controls), 1e-10, 1e-10) ||
+            !at::allclose(geometry(moved).select(1, 0), sphere.map_design_nodes(moved), 1e-10, 1e-10) ||
+            !at::allclose(fields.narrow(1, 1, 2), derivatives(controls).narrow(1, 0, 2), 1e-10, 1e-10))
+        {
+            throw std::runtime_error("Grouped CPGEO positions or tangents differ from the reference samples");
+        }
+        sphere.set_control_points(moved);
+        if (!at::equal(sphere.control_points(), controls))
+        {
+            throw std::runtime_error("Accepted controls changed the frozen equilibrium before refresh");
+        }
+        sphere.reinitialize();
+        if (sphere.m_rebuilt || !at::allclose(sphere.control_points(), moved) ||
+            sphere.m_evaluated != sphere.evaluate(sphere.reference_nodes()))
         {
             throw std::runtime_error("A translation must refresh the control state without reconstruction");
         }
-        mesh.save(file);
+        sphere.save(file);
         const auto arrays = load_npz(file);
         // The checkpoint carries its own symmetry, even when the task has no generators.
-        auto definition_only = CPGEOSurface::initialize_sphere("surface_0", true, 4., 1., {1., -2., 3.});
-        ControlMesh restored(*definition_only, file);
+        auto restored = CPGEOSurface::initialize_sphere("surface_0", true, 4., 1., {1., -2., 3.});
+        restored->reinitialize(file);
         fs::remove(file);
-        if (restored.m_rebuilt || arrays.contains("cap_disks") || arrays.contains("fixed_control_indices") ||
+        const auto &before = *sphere.m_snapshot->m_options.m_constraints;
+        const auto &after = *restored->m_snapshot->m_options.m_constraints;
+        if (restored->m_rebuilt || restored->m_faces != sphere.m_faces || !restored->m_initial.m_vertices.empty() ||
+            arrays.contains("cap_disks") || arrays.contains("fixed_control_indices") ||
             arrays.contains("correspondence") != symmetric ||
-            restored.m_snapshot.m_options.m_constraints.m_generators !=
-                mesh.m_snapshot.m_options.m_constraints.m_generators ||
-            !at::allclose(restored.control_points(), moved))
+            !std::ranges::equal(std::span(before.m_generators, 12 * before.m_generator_count),
+                                std::span(after.m_generators, 12 * after.m_generator_count)) ||
+            !at::allclose(restored->control_points(), moved))
         {
             throw std::runtime_error("Sphere checkpoint lost the updated design");
         }

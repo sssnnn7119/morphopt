@@ -1,7 +1,6 @@
 #include "optcore/modelparams/materials/homogeneous_material.h"
 
-#include <assembly/assembly.h>
-#include <part/elements/dimension3/element_3d.h>
+#include "utils/validation.h"
 
 namespace morphopt
 {
@@ -10,21 +9,24 @@ namespace morphopt
         return m_sensitivity ? MaterialModels::parameters(m_material_parameters) : at::Tensor{};
     }
 
-    void HomogeneousMaterial::modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const
+    torchfea::api::AssemblyDefinition HomogeneousMaterial::modify_assembly(
+        const at::Tensor &p_design, torchfea::api::AssemblyDefinition p_model) const
     {
-        const auto &source = *p_model.get_parts().at(m_part_name);
-        const auto &blocks = source.get_elements();
-        detail::require(!blocks.empty() && (m_elementname.empty() || blocks.contains(m_elementname)),
-                        "Unknown material target: " + m_part_name + "/" + m_elementname);
-        auto part = std::make_shared<torchfea::PartDefinition>(source);
-        const auto law = MaterialModels::create_material(m_material_parameters, p_design);
-        for (const auto &[name, block] : blocks)
+        auto part = p_model.get_part(this->m_part_name);
+        const auto law = MaterialModels::create_material(this->m_material_parameters, p_design);
+        const auto count = part.get_element_count();
+        bool assigned = false;
+        for (std::size_t i = 0; i < count; ++i)
         {
-            if (m_elementname.empty() || name == m_elementname)
+            const auto name = part.get_element_name(i);
+            if (this->m_elementname.empty() || name == this->m_elementname)
             {
-                part->set_element(replace_material(*block, law), name);
+                part.set_element(name, replace_material(part.get_element(name), law));
+                assigned = true;
             }
         }
-        p_model.set_part(std::move(part), m_part_name);
+        detail::require(assigned, "Unknown material target: " + this->m_part_name + "/" + this->m_elementname);
+        p_model.set_part(this->m_part_name, part);
+        return p_model;
     }
 }

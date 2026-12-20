@@ -1,7 +1,7 @@
 #pragma once
 
 #include <string>
-#include <utility>
+#include <tuple>
 
 namespace at
 {
@@ -25,7 +25,7 @@ namespace morphopt
         /// @param[in] p_measure Record peak violation.
         /// @param[in] p_exponent Polynomial degree used for the base and excess terms.
         /// @return Active sample indices and their penalties in the same order.
-        std::pair<at::Tensor, at::Tensor> penalty(const at::Tensor &p_z, bool p_probe, bool p_measure,
-                                                  int p_exponent = 3);
+        std::tuple<at::Tensor, at::Tensor> penalty(const at::Tensor &p_z, bool p_probe, bool p_measure,
+                                                   int p_exponent = 3);
     };
 }

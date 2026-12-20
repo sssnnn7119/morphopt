@@ -1,12 +1,14 @@
 #pragma once
 
+#include "shapeopt/mesh_io.h"
 #include "shapeopt/surfaces/base_surface.h"
 #include "shapeopt/surfaces/cpgeo_constraints.h"
 
-#include <types/triangle_mesh.h>
-
 #include <array>
+#include <filesystem>
 #include <memory>
+#include <optional>
+#include <span>
 #include <vector>
 
 namespace morphopt
@@ -15,17 +17,21 @@ namespace morphopt
     class CPGEOSurface final : public ControlPointSurface
     {
     public:
-        cpgeo::TriangleMesh m_initial;                    ///< Initial control mesh transferred to the model.
-        std::vector<cpgeo::Index> m_fixed;                ///< Pinned control indices on both caps.
-        std::vector<std::array<double, 4>> m_disks;       ///< Fixed cap centers and radii.
-        std::vector<cpgeo::AffineTransform> m_generators; ///< Ordered mirror and rotation generators.
+        detail::TriangleMesh m_initial;                        ///< Control mesh consumed on first initialization.
+        std::vector<cpgeo::api::Index> m_fixed;                ///< Initial pinned control indices on both caps.
+        std::vector<std::array<double, 4>> m_disks;            ///< Fixed cap centers and radii.
+        std::vector<cpgeo::api::AffineTransform> m_generators; ///< Ordered mirror and rotation generators.
+        std::optional<cpgeo::api::CPGEO> m_model;              ///< Live model holding the latest accepted controls.
+        cpgeo::api::SurfaceSnapshot m_snapshot;                ///< Frozen control state for the current equilibrium.
+        std::vector<Point> m_evaluated;                        ///< Physical positions at the current reference knots.
+        std::vector<Point> m_reference; ///< Unit-sphere samples corresponding to the boundary nodes.
 
         /// Register a generator for the joint symmetry projection.
         ///
         /// @param[in] p_constraint Mirror or rotation acting on this surface.
         void add_constraint(const CPGEOSymmetryConstraint &p_constraint)
         {
-            m_generators.push_back(p_constraint.m_transform);
+            this->m_generators.push_back(p_constraint.m_transform);
         }
 
         /// Define a spherical control surface without end caps.
@@ -57,6 +63,91 @@ namespace morphopt
                                                                                double p_length, double p_seed,
                                                                                std::array<double, 3> p_location,
                                                                                double p_perturbation, bool p_fixed);
+
+        /// Check whether the surface defines fixed end caps.
+        ///
+        /// @return True for a cylinder with pinned end controls.
+        [[nodiscard]] bool has_caps() const override { return !this->m_disks.empty(); }
+
+        /// Identify the volume nodes supported by fixed controls on each cap.
+        ///
+        /// @return Sorted bottom and head node indices, empty for an uncapped surface.
+        [[nodiscard]] Caps cap_nodes() const override;
+
+        /// Build, restore or refresh the surface and its volume boundary samples.
+        ///
+        /// @param[in] p_checkpoint Optional NPZ archive for the first initialization.
+        void reinitialize(const std::filesystem::path &p_checkpoint = {}) override;
+
+        /// Copy a source surface into the follower frame after reconstruction.
+        ///
+        /// @param[in] p_source Initialized CPGEO surface with the current topology.
+        /// @param[in] p_relation Rigid transformation from the source to this surface.
+        void follow(const ControlPointSurface &p_source, const SurfaceRelationConstraint &p_relation) override;
+
+        /// Borrow the reference knots from the current equilibrium.
+        ///
+        /// @return Flat XYZ rows valid until the next refresh.
+        [[nodiscard]] std::span<const double> reference_nodes() const
+        {
+            return {this->m_snapshot->m_reference_nodes, 3 * this->m_snapshot->m_control_mesh.m_vertex_count};
+        }
+
+        /// Borrow the fixed control indices from the current equilibrium.
+        ///
+        /// @return Indices valid until the next refresh.
+        [[nodiscard]] std::span<const cpgeo::api::Index> fixed_indices() const
+        {
+            const auto &group = *this->m_snapshot->m_options.m_constraints;
+            return {group.m_fixed_control_indices, group.m_fixed_count};
+        }
+
+        /// Evaluate the live model at unit-sphere sample sites.
+        ///
+        /// @param[in] p_sites Flat reference coordinates in query order.
+        /// @return One physical point per query.
+        [[nodiscard]] std::vector<Point> evaluate(std::span<const double> p_sites) const;
+
+        /// Count the controls in the current equilibrium.
+        ///
+        /// @return Number of XYZ rows before symmetry projection.
+        [[nodiscard]] int64_t control_count() const override;
+
+        /// Copy the control coordinates used at equilibrium.
+        ///
+        /// @return CPU double tensor with one XYZ row per control.
+        [[nodiscard]] at::Tensor control_points() const override;
+
+        /// Bind accepted control coordinates to the live model.
+        ///
+        /// @param[in] p_points CPU double positions in control order.
+        void set_control_points(const at::Tensor &p_points) override;
+
+        /// Cache sparse CPGEO stencils grouped by support width on the evaluation device.
+        ///
+        /// @param[in] p_sites Unit-sphere coordinates in query order.
+        /// @param[in] p_second Select (u, v, uu, uv, vv) instead of (position, u, v).
+        /// @param[in] p_device Device shared by the fixed stencils and the trial controls.
+        /// @return A differentiable map from trial controls to samples in the original query order.
+        [[nodiscard]] BasisMap grouped_basis(const std::vector<Point> &p_sites, bool p_second,
+                                             const at::Device &p_device) const;
+
+        /// Evaluate inward unit normals at the sampled boundary nodes.
+        ///
+        /// @param[in] p_controls Differentiable control positions.
+        /// @return Normal vectors in boundary sampling order.
+        [[nodiscard]] at::Tensor node_normals(const at::Tensor &p_controls) const override;
+
+        /// Evaluate the frozen basis at the solved boundary samples.
+        ///
+        /// @param[in] p_controls Differentiable control positions.
+        /// @return Physical coordinates in boundary sampling order.
+        [[nodiscard]] at::Tensor map_design_nodes(const at::Tensor &p_controls) const override;
+
+        /// Archive the accepted controls, knots and symmetry data.
+        ///
+        /// @param[in] p_path Destination NPZ archive.
+        void save(const std::filesystem::path &p_path) const override;
 
     private:
         using ControlPointSurface::ControlPointSurface;

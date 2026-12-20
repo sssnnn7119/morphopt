@@ -81,6 +81,11 @@ def _environment(binary: Path | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env.setdefault("MORPHOPT_PYTHON", sys.executable)
     libraries = [(binary or _executable()).parent]
+    for name in ("torchfea", "cpgeo"):
+        spec = find_spec(name)
+        if spec and spec.origin:
+            package = Path(spec.origin).resolve().parent
+            libraries.append(package if name == "torchfea" else package / "lib")
     prefix = Path(sys.prefix)
     directories = [prefix / folder for folder in ("Library/bin", "lib", "bin", "")]
     if override := env.get("LIBTORCH_ROOT"):

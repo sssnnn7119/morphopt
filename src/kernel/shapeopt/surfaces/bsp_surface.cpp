@@ -1,10 +1,14 @@
 #include "shapeopt/surfaces/bsp_surface.h"
 
-#include "shapeopt/surfaces/bsp_basis.h"
+#include "shapeopt/surfaces/base_constraints.h"
+#include "utils/bsp_basis.h"
+#include "utils/npz.h"
+#include "utils/validation.h"
 
 #include <ATen/ATen.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <numbers>
 #include <numeric>
 #include <type_traits>
@@ -61,7 +65,121 @@ namespace morphopt
         return surface;
     }
 
-    std::pair<at::Tensor, at::Tensor> BspSurface::basis(int p_rows, int p_columns) const
+    BspSurface::Caps BspSurface::cap_nodes() const
+    {
+        Caps caps;
+        const auto &ids = this->m_volume_ids;
+        detail::require(ids.size() == static_cast<std::size_t>(this->control_count() + 2),
+                        "Missing volume node correspondence");
+        for (std::size_t i = 0; i < caps.size(); ++i)
+        {
+            const auto start = i == 0 ? ids.begin() : ids.end() - 2 - this->m_columns;
+            caps[i].assign(start, start + this->m_columns);
+            caps[i].push_back(ids[ids.size() - 2 + i]);
+        }
+        return caps;
+    }
+
+    at::Tensor BspSurface::map_design_nodes(const at::Tensor &p_controls) const
+    {
+        const auto side = Basis{this->m_indices, this->m_weights.narrow(0, 0, 1)}(p_controls).squeeze(1);
+        const auto n = this->m_columns;
+        return at::cat({side, side.narrow(0, 0, n).mean(0, true), side.narrow(0, side.size(0) - n, n).mean(0, true)});
+    }
+
+    at::Tensor BspSurface::node_normals(const at::Tensor &p_controls) const
+    {
+        const auto field = Basis{this->m_indices, this->m_weights.narrow(0, 0, 3)}(p_controls);
+        auto normals = at::cross(field.select(1, 2), field.select(1, 1), 1);
+        normals = normals / normals.norm(2, 1, true);
+        // A rigid follower can tilt the cylinder, so its cap normals follow the initial axis.
+        const auto &initial = this->m_initial_controls;
+        const auto width = this->m_columns;
+        auto axis = initial.narrow(0, initial.size(0) - width, width).mean(0) - initial.narrow(0, 0, width).mean(0);
+        axis = (axis / axis.norm()).to(normals.options());
+        return at::cat({normals, at::stack({axis, -axis})});
+    }
+
+    void BspSurface::sample_nodes()
+    {
+        const auto points = this->map_design_nodes(this->m_controls).contiguous();
+        this->m_nodes.resize(points.size(0));
+        std::memcpy(this->m_nodes.data(), points.data_ptr<double>(), points.nbytes());
+    }
+
+    void BspSurface::reinitialize(const std::filesystem::path &p_checkpoint)
+    {
+        if (!this->m_indices.defined())
+        {
+            const int rows = this->m_rows, columns = this->m_columns;
+            this->m_initial_controls = this->project(this->m_controls);
+            if (p_checkpoint.empty())
+            {
+                this->m_controls = this->m_initial_controls;
+            }
+            else
+            {
+                const auto state = load_npz(p_checkpoint);
+                const auto &controls = state.at("control_points");
+                detail::require(controls.sizes() == this->m_controls.sizes() &&
+                                    state.at("degree").item<int>() == this->m_degree &&
+                                    state.at("size").equal(at::tensor({rows, columns}, at::kLong)),
+                                "Mismatched BSP control net");
+                this->m_controls = controls.to(at::kDouble);
+            }
+            std::tie(this->m_indices, this->m_weights) = this->basis(rows, columns);
+            // Clockwise rings close without a duplicate seam. The final two vertices are cap centers.
+            this->m_faces.reserve(2 * rows * columns);
+            for (int j = 0; j < columns; ++j)
+            {
+                const int next = (j + 1) % columns;
+                for (int i = 0; i < rows - 1; ++i)
+                {
+                    const int a = i * columns + j, b = i * columns + next;
+                    this->m_faces.push_back({a, a + columns, b + columns});
+                    this->m_faces.push_back({a, b + columns, b});
+                }
+                const int top = (rows - 1) * columns;
+                this->m_faces.push_back({rows * columns, j, next});
+                this->m_faces.push_back({rows * columns + 1, top + next, top + j});
+            }
+        }
+        this->sample_nodes();
+    }
+
+    void BspSurface::follow(const ControlPointSurface &p_source, const SurfaceRelationConstraint &p_relation)
+    {
+        const auto &source = static_cast<const BspSurface &>(p_source);
+        this->m_volume_ids.clear();
+        this->m_faces = source.m_faces;
+        this->m_rebuilt = source.m_rebuilt;
+        this->m_rows = source.m_rows;
+        this->m_columns = source.m_columns;
+        this->m_degree = source.m_degree;
+        this->m_init_size = source.m_init_size;
+        this->m_initial_controls = p_relation.apply(source.m_initial_controls);
+        this->m_controls = p_relation.apply(source.m_controls);
+        this->m_indices = source.m_indices;
+        this->m_weights = source.m_weights;
+        this->sample_nodes();
+    }
+
+    void BspSurface::save(const std::filesystem::path &p_path) const
+    {
+        const auto degree = this->m_degree;
+        const auto rows = this->m_rows, columns = this->m_columns;
+        const auto axial = at::arange(-degree, rows + 1, at::kDouble) / (rows - degree);
+        const auto angular = at::arange(-degree, columns + degree + 1, at::kDouble) / columns;
+        save_npz(p_path,
+                 {{"control_points", this->m_controls},
+                  {"size", at::tensor({rows, columns}, at::kLong)},
+                  {"degree", at::tensor({degree}, at::kLong)},
+                  {"knots_0", axial.clamp(0, 1)},
+                  {"knots_1", angular}},
+                 {{"basis_types", {"BasisClamped", "BasisCircular"}}});
+    }
+
+    std::tuple<at::Tensor, at::Tensor> BspSurface::basis(int p_rows, int p_columns) const
     {
         detail::require(p_rows > 1 && p_columns > 0 && this->m_rows > this->m_degree &&
                             this->m_columns > this->m_degree,

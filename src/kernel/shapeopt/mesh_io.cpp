@@ -1,6 +1,6 @@
 #include "shapeopt/mesh_io.h"
 
-#include "optcore/platform.h"
+#include "utils/platform.h"
 
 #include <algorithm>
 #include <bit>
@@ -18,14 +18,14 @@
 namespace morphopt::detail
 {
     /// Each median splits its contiguous subtree along the widest coordinate.
-    void PointLocator::build(std::span<Node> p_nodes)
+    void PointLocator::build(std::size_t p_begin, std::size_t p_end)
     {
-        if (p_nodes.size() < 2)
+        if (p_end - p_begin < 2)
         {
             return;
         }
-        auto low = p_nodes.front().m_point, high = low;
-        for (const auto &node : p_nodes)
+        auto low = m_tree[p_begin].m_point, high = low;
+        for (const auto &node : std::span(m_tree).subspan(p_begin, p_end - p_begin))
         {
             for (int i = 0; i < 3; ++i)
             {
@@ -41,21 +41,20 @@ namespace morphopt::detail
                 axis = i;
             }
         }
-        const auto mid = p_nodes.size() / 2;
-        std::nth_element(p_nodes.begin(), p_nodes.begin() + mid, p_nodes.end(),
+        const auto mid = p_begin + (p_end - p_begin) / 2;
+        std::nth_element(m_tree.begin() + p_begin, m_tree.begin() + mid, m_tree.begin() + p_end,
                          [axis](const Node &a, const Node &b) { return a.m_point[axis] < b.m_point[axis]; });
-        p_nodes[mid].m_axis = axis;
-        build(p_nodes.first(mid));
-        build(p_nodes.subspan(mid + 1));
+        m_tree[mid].m_axis = axis;
+        build(p_begin, mid);
+        build(mid + 1, p_end);
     }
 
     /// Search the other side only if its splitting plane intersects the current best sphere.
-    void PointLocator::search(std::span<const Node> p_nodes, const double *p_query, double &p_best,
-                              std::int64_t &p_index)
+    PointLocator::Neighbor PointLocator::search(std::span<const Node> p_nodes, const double *p_query, Neighbor p_best)
     {
         if (p_nodes.empty())
         {
-            return;
+            return p_best;
         }
         const auto mid = p_nodes.size() / 2;
         const auto &node = p_nodes[mid];
@@ -65,10 +64,10 @@ namespace morphopt::detail
             const double delta = p_query[i] - node.m_point[i];
             distance += delta * delta;
         }
-        if (distance < p_best || (distance == p_best && node.m_index < p_index))
+        if (distance < p_best.m_squared_distance ||
+            (distance == p_best.m_squared_distance && node.m_index < p_best.m_index))
         {
-            p_best = distance;
-            p_index = node.m_index;
+            p_best = {distance, node.m_index};
         }
         const double split = p_query[node.m_axis] - node.m_point[node.m_axis];
         auto first = p_nodes.first(mid), second = p_nodes.subspan(mid + 1);
@@ -76,11 +75,12 @@ namespace morphopt::detail
         {
             std::swap(first, second);
         }
-        search(first, p_query, p_best, p_index);
-        if (split * split <= p_best)
+        p_best = search(first, p_query, p_best);
+        if (split * split <= p_best.m_squared_distance)
         {
-            search(second, p_query, p_best, p_index);
+            return search(second, p_query, p_best);
         }
+        return p_best;
     }
 
     PointLocator::PointLocator(const double *p_positions, std::int64_t p_count)
@@ -99,7 +99,7 @@ namespace morphopt::detail
             }
             m_tree.push_back({{xyz[0], xyz[1], xyz[2]}, i});
         }
-        build(m_tree);
+        build(0, m_tree.size());
     }
 
     std::int64_t PointLocator::nearest(const double *p_query) const
@@ -108,10 +108,7 @@ namespace morphopt::detail
         {
             throw std::invalid_argument("Expected a finite query point");
         }
-        double best = std::numeric_limits<double>::infinity();
-        std::int64_t index = 0;
-        search(m_tree, p_query, best, index);
-        return index;
+        return search(m_tree, p_query, {std::numeric_limits<double>::infinity(), 0}).m_index;
     }
 
     namespace
@@ -141,8 +138,7 @@ namespace morphopt::detail
         }
     }
 
-    void read_stl(const std::filesystem::path &p_path, std::vector<std::array<double, 3>> &p_vertices,
-                  std::vector<Triangle> &p_faces)
+    TriangleMesh read_stl(const std::filesystem::path &p_path)
     {
         std::ifstream file(p_path, std::ios::binary | std::ios::ate);
         const auto invalid = [&] { return std::runtime_error("Cannot read STL surface: " + utf8(p_path)); };
@@ -151,8 +147,7 @@ namespace morphopt::detail
         {
             throw invalid();
         }
-        std::vector<std::array<double, 3>> vertices;
-        std::vector<Triangle> faces;
+        TriangleMesh mesh;
         std::unordered_map<Vertex, std::int32_t, VertexHash> indices;
         const auto add = [&](const std::array<Vertex, 3> &facet)
         {
@@ -164,20 +159,20 @@ namespace morphopt::detail
                 {
                     throw invalid();
                 }
-                const auto [entry, inserted] = indices.try_emplace(v, vertices.size());
+                const auto [entry, inserted] = indices.try_emplace(v, mesh.m_vertices.size());
                 if (inserted)
                 {
-                    if (vertices.size() >= std::numeric_limits<std::int32_t>::max())
+                    if (mesh.m_vertices.size() >= std::numeric_limits<std::int32_t>::max())
                     {
                         throw std::runtime_error("STL vertex count exceeds the mesh index range");
                     }
-                    vertices.push_back({v[0], v[1], v[2]});
+                    mesh.m_vertices.push_back({v[0], v[1], v[2]});
                 }
                 face[i] = entry->second;
             }
             if (face[0] != face[1] && face[1] != face[2] && face[2] != face[0])
             {
-                faces.push_back(face);
+                mesh.m_faces.push_back(face);
             }
         };
 
@@ -192,7 +187,7 @@ namespace morphopt::detail
         std::array<Vertex, 3> facet;
         if (size == 84 + 50LL * n)
         {
-            faces.reserve(n);
+            mesh.m_faces.reserve(n);
             for (std::uint32_t i = 0; i < n; ++i)
             {
                 unsigned char record[50];
@@ -255,11 +250,10 @@ namespace morphopt::detail
                 file.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
             }
         }
-        if (faces.empty() || file.bad())
+        if (mesh.m_faces.empty() || file.bad())
         {
             throw invalid();
         }
-        p_vertices = std::move(vertices);
-        p_faces = std::move(faces);
+        return mesh;
     }
 }

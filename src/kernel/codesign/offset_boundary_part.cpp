@@ -1,7 +1,9 @@
 #include "codesign/offset_boundary_part.h"
 
-#include <part/elements/dimension3/c3d4.h>
-#include <part/elements/dimension3/c3d6.h>
+#include "utils/tensor.h"
+#include "utils/validation.h"
+
+#include <ATen/ATen.h>
 
 #include <cmath>
 #include <numeric>
@@ -33,18 +35,19 @@ namespace morphopt
     {
         std::vector<at::Tensor> normals;
         int64_t cursor = 0;
-        for (std::size_t i = 0; i < this->m_meshes.size(); ++i)
+        for (std::size_t i = 0; i < this->m_surfaceinterfaces.size(); ++i)
         {
-            const auto &mesh = this->m_meshes[i];
-            const bool active = p_design.defined() && this->m_surfaceinterfaces[i]->m_is_updatable;
+            const auto &surface = *this->m_surfaceinterfaces[i];
+            const bool active = p_design.defined() && surface.m_is_updatable;
             if (i > 0)
             {
-                const auto controls = active ? p_design.narrow(0, cursor, mesh.control_count()) : mesh.control_points();
-                normals.push_back(mesh.node_normals(controls));
+                const auto controls =
+                    active ? p_design.narrow(0, cursor, surface.control_count()) : surface.control_points();
+                normals.push_back(surface.node_normals(controls));
             }
             if (active)
             {
-                cursor += mesh.control_count();
+                cursor += surface.control_count();
             }
         }
         const auto base = p_nodes.index_select(0, at::tensor(this->m_cavity_ids, at::kLong));
@@ -53,42 +56,61 @@ namespace morphopt
         return at::cat({p_nodes, (base + depths * step).flatten(0, 1)});
     }
 
-    torchfea::PartDefinition OffsetBoundaryPart::build_part()
+    torchfea::api::PartDefinition OffsetBoundaryPart::build_part()
     {
-        detail::require(this->m_meshes.size() >= 2, "An offset shell requires at least one cavity");
-        auto part = BoundaryPart::build_part();
-        const auto count = part.m_parameters.get_node_count();
+        detail::require(this->m_surfaceinterfaces.size() >= 2, "An offset shell requires at least one cavity");
+        const auto base = BoundaryPart::build_part();
+        const auto points = to_aten(base.get_nodes());
+        const auto count = points.size(0);
         std::vector<int64_t> local(count, -1);
         this->m_cavity_ids.clear();
-        for (std::size_t i = 1; i < this->m_meshes.size(); ++i)
+        for (std::size_t i = 1; i < this->m_surfaceinterfaces.size(); ++i)
         {
-            for (const auto row : this->m_meshes[i].m_volume_ids)
+            for (const auto row : this->m_surfaceinterfaces[i]->m_volume_ids)
             {
                 local[row] = static_cast<int64_t>(this->m_cavity_ids.size());
                 this->m_cavity_ids.push_back(row);
             }
         }
         const auto width = static_cast<int64_t>(this->m_cavity_ids.size());
-        part.m_parameters.m_nodes = this->append_layers(part.m_parameters.m_nodes, {});
+        // The layer nodes change the size of the reference mesh.
+        torchfea::api::PartDefinition part(to_torchfea(this->append_layers(points, {})), base.get_order());
+        const auto tetrahedra = base.get_element("C3D4");
+        part.set_element("C3D4", tetrahedra);
+        for (std::size_t i = 0; i < base.get_node_set_count(); ++i)
+        {
+            const auto name = base.get_node_set_name(i);
+            const auto members = to_aten(base.get_node_set(name));
+            part.set_node_set(name, {members.const_data_ptr<int64_t>(), static_cast<std::size_t>(members.numel())});
+        }
+        for (std::size_t i = 0; i < base.get_surface_count(); ++i)
+        {
+            const auto name = base.get_surface_name(i);
+            part.set_surface(name, base.get_surface(name));
+        }
 
         // Use the C3D4 face order before TorchFEA promotes shared edges to quadratic nodes.
-        const auto &tets = part.get_elements().at("C3D4")->m_elems;
-        std::vector<std::vector<int64_t>> wedges;
+        constexpr std::array<std::array<int, 3>, 4> faces{{{0, 2, 1}, {0, 1, 3}, {1, 2, 3}, {0, 3, 2}}};
+        const auto connectivity = to_aten(tetrahedra.get_connectivity());
+        const auto tets = connectivity.accessor<int64_t, 2>();
+        std::vector<int64_t> wedges;
         for (int layer = 0; layer < this->m_num_layers; ++layer)
         {
             const auto upper = count + width * layer;
             int64_t first_node = upper;
-            for (std::size_t i = 1; i < this->m_meshes.size(); ++i)
+            for (std::size_t i = 1; i < this->m_surfaceinterfaces.size(); ++i)
             {
                 const auto &name = this->m_surfaceinterfaces[i]->m_name;
-                const auto &groups = part.get_surfaces().at(name + "_All")->m_groups;
-                const auto first_element = wedges.size();
-                for (const auto &group : groups)
+                const auto surface = base.get_surface(name + "_All");
+                const auto first_element = wedges.size() / 6;
+                for (std::size_t group = 0; group < surface.get_group_count(); ++group)
                 {
-                    const auto face = torchfea::C3D4::m_surface_nodes.at(group.m_face);
-                    for (const auto row : group.m_element_indices)
+                    const auto &face = faces.at(surface.get_face(group));
+                    const auto indices = to_aten(surface.get_indices(group));
+                    const std::span rows(indices.const_data_ptr<int64_t>(), static_cast<std::size_t>(indices.numel()));
+                    for (const auto row : rows)
                     {
-                        auto &wedge = wedges.emplace_back(6);
+                        std::array<int64_t, 6> wedge;
                         for (int j = 0; j < 3; ++j)
                         {
                             const auto node = tets[row][face[j]];
@@ -100,31 +122,36 @@ namespace morphopt
                             wedge[j + 3] = upper + index;
                             wedge[j] = layer == 0 ? node : wedge[j + 3] - width;
                         }
+                        wedges.insert(wedges.end(), wedge.begin(), wedge.end());
                     }
                 }
                 if (layer + 1 == this->m_num_layers)
                 {
-                    std::vector<int64_t> rows(wedges.size() - first_element);
+                    std::vector<int64_t> rows(wedges.size() / 6 - first_element);
                     std::iota(rows.begin(), rows.end(), static_cast<int64_t>(first_element));
-                    std::vector<int64_t> nodes(this->m_meshes[i].m_volume_ids.size());
+                    std::vector<int64_t> nodes(this->m_surfaceinterfaces[i]->m_volume_ids.size());
                     std::iota(nodes.begin(), nodes.end(), first_node);
                     first_node += static_cast<int64_t>(nodes.size());
-                    part.add_surface(torchfea::SurfaceDefinition({{"C3D6", std::move(rows), 1}}), name + "_offset");
-                    part.add_node_set(std::move(nodes), name + "_offset");
+                    torchfea::api::SurfaceDefinition offset;
+                    offset.add_group("C3D6", rows, 1);
+                    part.set_surface(name + "_offset", offset);
+                    part.set_node_set(name + "_offset", nodes);
                 }
             }
         }
         // Element3D::prepare validates every Jacobian after optional C3D6-to-C3D15 promotion.
-        part.add_element(torchfea::C3D6Definition(std::move(wedges)), "C3D6");
+        part.set_element("C3D6", torchfea::api::ElementDefinition::c3d6(wedges));
         return part;
     }
 
-    void OffsetBoundaryPart::modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const
+    torchfea::api::AssemblyDefinition OffsetBoundaryPart::modify_assembly(
+        const at::Tensor &p_design, torchfea::api::AssemblyDefinition p_model) const
     {
-        BoundaryPart::modify_assembly(p_design, p_model);
-        const auto &nodes = p_model.get_parts().at(this->m_name)->m_parameters.m_nodes;
+        p_model = BoundaryPart::modify_assembly(p_design, std::move(p_model));
+        const auto nodes = to_aten(p_model.get_part(this->m_name).get_nodes());
         const auto count = nodes.size(0) - static_cast<int64_t>(this->m_cavity_ids.size()) * this->m_num_layers;
         p_model.set_part_parameters(this->m_name,
-                                    torchfea::PartParameters(this->append_layers(nodes.narrow(0, 0, count), p_design)));
+                                    to_torchfea(this->append_layers(nodes.narrow(0, 0, count), p_design)));
+        return p_model;
     }
 }

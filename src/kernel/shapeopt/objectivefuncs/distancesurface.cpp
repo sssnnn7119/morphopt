@@ -1,10 +1,12 @@
 #include "shapeopt/objectivefuncs/distancesurface.h"
 
-#include "optcore/logging.h"
-#include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/surfaces/shape_samples.h"
+#include "utils/logging.h"
+#include "utils/validation.h"
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <map>
 
 namespace morphopt

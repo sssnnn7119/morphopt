@@ -1,6 +1,6 @@
 #pragma once
 
-#include "optcore/validation.h"
+#include "utils/validation.h"
 
 #include <ATen/core/Tensor.h>
 
@@ -10,9 +10,9 @@
 #include <utility>
 #include <vector>
 
-namespace torchfea
+namespace torchfea::api
 {
-    struct AssemblyDefinition;
+    class AssemblyDefinition;
 }
 
 namespace morphopt
@@ -47,8 +47,10 @@ namespace morphopt
         /// Bind a differentiable design to the temporary assembly at the solved point.
         ///
         /// @param[in] p_design Component variables in their original shape.
-        /// @param[in,out] p_model Local TorchFEA definition.
-        virtual void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const = 0;
+        /// @param[in] p_model Local TorchFEA definition.
+        /// @return Assembly with the differentiable design applied.
+        [[nodiscard]] virtual torchfea::api::AssemblyDefinition modify_assembly(
+            const at::Tensor &p_design, torchfea::api::AssemblyDefinition p_model) const = 0;
     };
 
     /// Own named interfaces in their original registration order.

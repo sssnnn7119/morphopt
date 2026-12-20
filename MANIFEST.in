@@ -1,10 +1,9 @@
 include CMakeLists.txt README.md README.zh-CN.md NOTICE.txt
-prune thirdparty
+graft thirdparty
 recursive-include cmake *.cmake
 recursive-include scripts/ci *.py
 recursive-include src *.cpp *.h *.in *.py *.manifest
 recursive-include python *.py py.typed *.json *.qss *.svg
-prune python/morphopt/_vendor
 recursive-include example CMakeLists.txt *.morph *.cpp *.py
 recursive-include tests CMakeLists.txt *.cpp *.py
 recursive-include tests/ui/assets *

@@ -91,12 +91,10 @@ namespace
     {
         const auto path = std::filesystem::temp_directory_path() /
                           ("morphopt-stl-" + std::to_string(std::random_device{}()) + ".stl");
-        std::vector<Vertex> vertices;
-        std::vector<Face> faces;
         const auto load = [&](const std::string &data)
         {
             std::ofstream(path, std::ios::binary) << data;
-            read_stl(path, vertices, faces);
+            return read_stl(path);
         };
         const std::string ascii =
             "solid first\r\nfacet normal 0 0 1\r\nouter loop\r\n"
@@ -108,7 +106,7 @@ namespace
         auto binary = binary_stl();
         for (const auto &data : {ascii, binary})
         {
-            load(data);
+            const auto [vertices, faces] = load(data);
             if (vertices != std::vector<Vertex>{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, .1f}, {0, 0, 2}} ||
                 faces != std::vector<Face>{{0, 1, 2}, {2, 1, 3}})
             {

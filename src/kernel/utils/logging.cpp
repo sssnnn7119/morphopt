@@ -1,9 +1,11 @@
-#include "optcore/logging.h"
-#include "optcore/platform.h"
+#include "utils/logging.h"
 
-#include <logging.h>
+#include "utils/platform.h"
+
+#include <torchfea/controller.hpp>
 
 #include <chrono>
+#include <format>
 #include <fstream>
 #include <iostream>
 
@@ -22,7 +24,8 @@ namespace morphopt
         }
         output.exceptions(std::ios::badbit | std::ios::failbit);
         output.open(p_log / "morphopt.log", std::ios::app);
-        torchfea::enable_logging(torchfea::LogLevel::info, p_log / "torchfea.log", torchfea::LogLevel::debug);
+        torchfea::api::enable_logging(TORCHFEA_LOG_INFO, detail::utf8(p_log / "torchfea.log").c_str(),
+                                      TORCHFEA_LOG_DEBUG);
     }
 
     void log_message(std::string_view p_component, std::string_view p_message, std::string_view p_level)

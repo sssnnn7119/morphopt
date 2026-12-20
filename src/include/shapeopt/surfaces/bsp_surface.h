@@ -3,8 +3,11 @@
 #include "shapeopt/surfaces/base_surface.h"
 
 #include <array>
+#include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -70,12 +73,65 @@ namespace morphopt
             int p_num_u_ratio = 1, int p_num_v_ratio = 1, int p_degree = 3, std::array<double, 3> p_init_location = {},
             double p_perturbation_l = -1.);
 
+        /// Identify the end regions available for boundary conditions.
+        ///
+        /// @return True for the two capped ends of the cylinder.
+        [[nodiscard]] bool has_caps() const override { return true; }
+
+        /// Collect the boundary nodes of the bottom and head caps.
+        ///
+        /// @return Volume indices of each end ring followed by its center.
+        [[nodiscard]] Caps cap_nodes() const override;
+
+        /// Count the points in the periodic control net.
+        ///
+        /// @return Number of distinct control points, excluding sampled cap centers.
+        [[nodiscard]] int64_t control_count() const override { return this->m_controls.size(0); }
+
+        /// Copy the accepted control coordinates.
+        ///
+        /// @return Independent CPU tensor in axial row order.
+        [[nodiscard]] at::Tensor control_points() const override { return this->m_controls.clone(); }
+
+        /// Accept an updated control net for the next boundary refresh.
+        ///
+        /// @param[in] p_points CPU double coordinates in axial row order.
+        void set_control_points(const at::Tensor &p_points) override { this->m_controls = p_points; }
+
+        /// Evaluate the side and the two cap centers on the volume sampling grid.
+        ///
+        /// @param[in] p_controls Differentiable control points in axial row order.
+        /// @return Physical coordinates in boundary node order.
+        [[nodiscard]] at::Tensor map_design_nodes(const at::Tensor &p_controls) const override;
+
+        /// Evaluate inward normals on the side and both caps.
+        ///
+        /// @param[in] p_controls Differentiable control points in axial row order.
+        /// @return Unit normals in boundary node order.
+        [[nodiscard]] at::Tensor node_normals(const at::Tensor &p_controls) const override;
+
+        /// Initialize or restore the control net, then sample the current boundary on each refresh.
+        ///
+        /// @param[in] p_checkpoint Optional NPZ control net for the first initialization.
+        void reinitialize(const std::filesystem::path &p_checkpoint = {}) override;
+
+        /// Adopt the source topology and transform its reference and current control nets.
+        ///
+        /// @param[in] p_source Initialized B-spline surface.
+        /// @param[in] p_relation Rigid transform from source to follower.
+        void follow(const ControlPointSurface &p_source, const SurfaceRelationConstraint &p_relation) override;
+
+        /// Archive the current control net and knot vectors.
+        ///
+        /// @param[in] p_path Destination NPZ checkpoint.
+        void save(const std::filesystem::path &p_path) const override;
+
         /// Compute the six basis stencils on a structured parameter grid.
         ///
         /// @param[in] p_rows Axial samples including both ends.
         /// @param[in] p_columns Circumferential samples including the seam once.
         /// @return Indices [support, samples] and weights [6, support, samples] for value, u, v, uu, uv and vv.
-        [[nodiscard]] std::pair<at::Tensor, at::Tensor> basis(int p_rows, int p_columns) const;
+        [[nodiscard]] std::tuple<at::Tensor, at::Tensor> basis(int p_rows, int p_columns) const;
 
         /// Register a projection in execution order.
         ///
@@ -94,5 +150,9 @@ namespace morphopt
 
         static constexpr int m_guard = 5;         ///< Number of rows with fixed axial coordinates at either end.
         std::vector<BspConstraint> m_constraints; ///< Projections in registration order.
+        at::Tensor m_indices, m_weights;          ///< Fixed sampling stencils for the volume boundary.
+
+        /// Refresh the physical boundary vertices from the accepted control net.
+        void sample_nodes();
     };
 }

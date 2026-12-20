@@ -1,12 +1,11 @@
 #include "simp/simpmaterial.h"
 
-#include "shapeopt/surfaces/bsp_basis.h"
-#include "shapeopt/surfaces/npz.h"
+#include "utils/bsp_basis.h"
+#include "utils/npz.h"
+#include "utils/tensor.h"
+#include "utils/validation.h"
 
-#include <assembly/assembly.h>
-#include <part/elements/dimension3/element_3d.h>
-#include <topology/fskew_penalty.h>
-#include <topology/weighted_material.h>
+#include <ATen/ATen.h>
 
 #include <algorithm>
 #include <cmath>
@@ -141,18 +140,23 @@ namespace morphopt
         return result;
     }
 
-    SIMP_BSPFieldMaterials::Samples SIMP_BSPFieldMaterials::quadrature(const torchfea::PartDefinition &p_part) const
+    SIMP_BSPFieldMaterials::Samples SIMP_BSPFieldMaterials::quadrature(
+        const torchfea::api::PartDefinition &p_part) const
     {
         // TorchFEA promotes the mesh before selecting the native integration rule.
-        torchfea::PartDefinition mesh(p_part.m_parameters, p_part.m_order);
-        const auto &source = *p_part.get_elements().at(this->m_elementname);
-        mesh.set_element(replace_material(source, MaterialModels::create_material(this->m_material_parameters)),
-                         this->m_elementname);
-        const auto part = mesh.create_component();
-        part->prepare();
-        const auto &element = dynamic_cast<const torchfea::Element3D &>(part->get_element(this->m_elementname));
-        auto result = this->basis(element.get_gaussian_points().reshape({-1, 3}));
-        result.m_volumes = element.get_weights();
+        torchfea::api::PartDefinition mesh(p_part.get_nodes(), p_part.get_order());
+        mesh.set_element(this->m_elementname,
+                         replace_material(p_part.get_element(this->m_elementname),
+                                          MaterialModels::create_material(this->m_material_parameters)));
+        torchfea::api::AssemblyDefinition model;
+        model.set_part(this->m_part_name, mesh);
+        torchfea::api::FEAController controller(model);
+        controller.initialize();
+        auto assembly = controller.get_assembly();
+        assembly.prepare();
+        const auto element = assembly.get_part(this->m_part_name).get_element(this->m_elementname);
+        auto result = this->basis(to_aten(element.get_gaussian_points()).reshape({-1, 3}));
+        result.m_volumes = to_aten(element.get_weights());
         return result;
     }
 
@@ -162,32 +166,39 @@ namespace morphopt
                 this->m_samples.m_volumes.to(p_device)};
     }
 
-    void SIMP_BSPFieldMaterials::set_materials(torchfea::AssemblyDefinition &p_model) const
+    torchfea::api::AssemblyDefinition SIMP_BSPFieldMaterials::set_materials(
+        torchfea::api::AssemblyDefinition p_model) const
     {
-        this->m_samples = this->quadrature(*p_model.get_parts().at(this->m_part_name));
-        this->modify_assembly(this->m_cps, p_model);
+        this->m_samples = this->quadrature(p_model.get_part(this->m_part_name));
+        return this->modify_assembly(this->m_cps, std::move(p_model));
     }
 
-    void SIMP_BSPFieldMaterials::modify_assembly(const at::Tensor &p_design,
-                                                 torchfea::AssemblyDefinition &p_model) const
+    torchfea::api::AssemblyDefinition SIMP_BSPFieldMaterials::modify_assembly(
+        const at::Tensor &p_design, torchfea::api::AssemblyDefinition p_model) const
     {
-        using namespace torchfea::topology;
-        auto part = std::make_shared<torchfea::PartDefinition>(*p_model.get_parts().at(this->m_part_name));
-        const auto samples = part->m_parameters.m_nodes.requires_grad() ? this->quadrature(*part) : this->m_samples;
+        auto part = p_model.get_part(this->m_part_name);
+        const auto samples = part.get_nodes().requires_grad() ? this->quadrature(part) : this->m_samples;
         const auto field = samples.evaluate(p_design).view_as(samples.m_volumes);
-        auto block = replace_material(*part->get_elements().at(this->m_elementname));
-        block->delete_energy("void");
-        block->add_material(WeightedMaterialDefinition(MaterialModels::create_material(this->m_material_parameters),
-                                                       WeightedMaterialParameters(this->get_material_ratio(field))),
-                            "matrix");
+        const auto law = torchfea::api::MaterialDefinition::weighted_material(
+            MaterialModels::create_material(this->m_material_parameters), to_torchfea(this->get_material_ratio(field)));
+        auto block = replace_material(part.get_element(this->m_elementname), law, "matrix");
+        for (std::size_t i = 0; i < block.get_energy_count(); ++i)
+        {
+            if (block.get_energy_name(i) == "void")
+            {
+                block.delete_energy("void");
+                break;
+            }
+        }
         if (this->m_voidpenalfactor > 0)
         {
             const auto t = ((-3 - field) / 3).clamp(0, 1);
             const auto penalty = t.pow(3) * (t * (6 * t - 15) + 10) * this->m_voidpenalfactor;
-            block->add_energy(FSkewPenaltyDefinition(FSkewPenaltyParameters(penalty)), "void");
+            block.add_energy(torchfea::api::ElementEnergyDefinition::f_skew_penalty(to_torchfea(penalty)), "void");
         }
-        part->set_element(std::move(block), this->m_elementname);
-        p_model.set_part(std::move(part), this->m_part_name);
+        part.set_element(this->m_elementname, block);
+        p_model.set_part(this->m_part_name, part);
+        return p_model;
     }
 
     double SIMP_BSPFieldMaterials::mumax() const

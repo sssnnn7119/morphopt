@@ -1,6 +1,6 @@
 #pragma once
+
 #include <filesystem>
-#include <format>
 #include <string_view>
 
 namespace morphopt
@@ -11,6 +11,7 @@ namespace morphopt
     void open_log(const std::filesystem::path &p_log);
 
     /// Emit a diagnostic with a stable component name.
+    ///
     /// @param[in] p_component Component emitting this message.
     /// @param[in] p_message Formatted text.
     /// @param[in] p_level Log severity.

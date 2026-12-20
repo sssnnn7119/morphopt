@@ -1,7 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(MorphOpt LANGUAGES C CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-option(MORPHOPT_PYTHON_PACKAGE "Build the Python UI and objective bindings" OFF)
 include(GNUInstallDirs)
 
 include(cmake/Dependencies.cmake)
@@ -15,20 +14,20 @@ file(GLOB_RECURSE kernel_sources CONFIGURE_DEPENDS "src/kernel/*.cpp")
 add_library(morphopt_kernel STATIC ${kernel_sources})
 target_compile_features(morphopt_kernel PUBLIC cxx_std_20)
 target_include_directories(morphopt_kernel PUBLIC src/include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_include_directories(morphopt_kernel SYSTEM PUBLIC "${torchfea_SOURCE_DIR}/thirdparty"
+target_include_directories(morphopt_kernel SYSTEM PUBLIC "${PROJECT_SOURCE_DIR}/thirdparty"
     PRIVATE "${MORPHOPT_QHULL_INCLUDE}")
-target_precompile_headers(morphopt_kernel PRIVATE <controller.h> <nlohmann/json.hpp>)
+target_precompile_headers(morphopt_kernel PRIVATE <torchfea.hpp> <ATen/ATen.h> <nlohmann/json.hpp>)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND "stdc++" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
     # Some LibTorch builds export their own std::filesystem symbols. Resolve
     # those from the compiler's standard library before loading libtorch.so.
     target_link_libraries(morphopt_kernel PUBLIC stdc++)
-    if(TARGET torchfea_capi)
-        target_link_libraries(torchfea_capi PRIVATE stdc++)
-    endif()
 endif()
-target_link_libraries(morphopt_kernel PUBLIC cpgeo_kernel torchfea_cad torchfea_sensitivity torchfea_topology
+target_link_libraries(morphopt_kernel PUBLIC CPGEO::cpp TorchFEA::cpp torch
     "${MORPHOPT_QHULL}" Threads::Threads ${CMAKE_DL_LIBS}
-    PRIVATE libzip::zip torchfea_zlib)
+    PRIVATE libzip::zip morphopt_zlib)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND IS_DIRECTORY "${TORCH_INSTALL_PREFIX}/../torch.libs")
+    target_link_options(morphopt_kernel PUBLIC "LINKER:-rpath-link,${TORCH_INSTALL_PREFIX}/../torch.libs")
+endif()
 if(MSVC)
     target_compile_options(morphopt_kernel PUBLIC /utf-8 /bigobj /Zc:__cplusplus /Zc:preprocessor)
     target_compile_definitions(morphopt_kernel PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
@@ -44,23 +43,6 @@ target_link_libraries(morphopt PRIVATE morphopt_cli)
 # CMake resolves build-tree dependencies and removes build paths on installation.
 install(TARGETS morphopt RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT morphopt)
 install(FILES NOTICE.txt DESTINATION share/licenses/morphopt)
-
-if(MORPHOPT_PYTHON_PACKAGE)
-    # Only the desktop application, result readers and Python callbacks use ctypes.
-    # The native CLI always links the two kernels statically.
-    add_custom_target(morphopt_python ALL DEPENDS morphopt torchfea_capi cpgeo_capi)
-    foreach(name IN ITEMS torchfea cpgeo)
-        install(DIRECTORY "${${name}_SOURCE_DIR}/python/${name}" DESTINATION _vendor
-            COMPONENT morphopt FILES_MATCHING PATTERN "*.py" PATTERN "*.pyi" PATTERN "py.typed"
-            PATTERN "__pycache__" EXCLUDE)
-    endforeach()
-    install(TARGETS torchfea_capi
-        LIBRARY DESTINATION _vendor/torchfea COMPONENT morphopt
-        RUNTIME DESTINATION _vendor/torchfea COMPONENT morphopt)
-    install(TARGETS cpgeo_capi
-        LIBRARY DESTINATION _vendor/cpgeo/lib COMPONENT morphopt
-        RUNTIME DESTINATION _vendor/cpgeo/lib COMPONENT morphopt)
-endif()
 
 include(CTest)
 add_subdirectory(example)

@@ -3,6 +3,8 @@
 #include "optcore/objfunc.h"
 #include "simp/simpmaterial.h"
 
+#include <ATen/ATen.h>
+
 #include <fstream>
 #include <random>
 

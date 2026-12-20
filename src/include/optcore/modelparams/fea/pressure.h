@@ -4,12 +4,10 @@
 
 #include <string>
 
-#include <assembly/loads/pressure.h>
-
 namespace morphopt
 {
     /// Pressure on a named instance surface.
-    class Pressure : public FEAComponent<torchfea::PressureDefinition>
+    class Pressure : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define a Pressure component.

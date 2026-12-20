@@ -43,7 +43,7 @@ namespace morphopt
         /// @param[in] p_objective Owned model of the design change.
         void add_objective(std::unique_ptr<BaseObjective> p_objective)
         {
-            register_objective(m_obj_funcs, std::move(p_objective));
+            this->m_obj_funcs.push_back(this->register_objective(this->m_obj_funcs, std::move(p_objective)));
         }
 
         /// Restore the objective histories before the next outer iteration.

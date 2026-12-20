@@ -1,9 +1,8 @@
 #include "optcore/workspace.h"
+#include "utils/tensor.h"
 
-#include <assembly/boundarys/boundary_condition_rp.h>
-#include <assembly/loads/concentrate_force.h>
-#include <assembly/loads/moment.h>
-#include <assembly/reference_point.h>
+#include <ATen/ATen.h>
+#include <torchfea.hpp>
 #include <torch/csrc/autograd/autograd.h>
 
 #include <cmath>
@@ -71,9 +70,9 @@ namespace
         {
             steps.push_back("case_" + std::to_string(i + 1));
         }
-        const Workspace workspace(
-            Workspace::Kind::Pose, "tip",
-            {{0.06, {{"force", 0}, {"extra", 0}}}, {0.06, {{"force", 1}}}, {0.06, {{"force", 2}}}}, steps, 2);
+        const std::vector<Workspace::Input> inputs{
+            {0.06, {{"x1", 1}, {"x2", 1}}}, {0.06, {{"z", 1}}}, {0.06, {{"ry", 1}}}};
+        const Workspace workspace(Workspace::Kind::Pose, "tip", inputs, steps, 2);
         check(workspace.samples().at(0).m_point[0], 0.);
         check(workspace.samples().at(0).m_point[1], 0.01267949192431123);
         check(workspace.samples().at(9).m_point[0], 0.04732050807568877);
@@ -81,35 +80,61 @@ namespace
         check(workspace.samples().at(9).m_point[2], 0.01267949192431123);
         check(workspace.samples().at(23).m_point[2], 0.06);
 
-        torchfea::AssemblyDefinition model;
-        model.add_reference_point(
-            torchfea::ReferencePointDefinition(torchfea::ReferencePointParameters(at::zeros({3}, at::kDouble))), "tip");
-        model.add_boundary(torchfea::BoundaryConditionRpDefinition("tip", {1, 3, 5}), "guide");
-        model.add_load(torchfea::ConcentrateForceDefinition("tip"), "force");
-        model.add_load(torchfea::MomentDefinition("tip"), "extra");
-        auto assembly = model.create_component();
-        assembly->initialize();
-        assembly->prepare();
-        std::vector<torchfea::StaticResult> solved(steps.size());
-        morphopt::ObjectiveFunction::States states;
+        using namespace torchfea::api;
+        const Tensor origin({0., 0., 0.}, {3});
+        const std::int64_t fixed[] = {1, 3, 5};
+        AssemblyDefinition model;
+        model.set_reference_point("tip", ReferencePointDefinition(origin));
+        model.set_boundary("guide", BoundaryDefinition::boundary_condition_rp("tip", fixed));
+        model.set_load("x1", LoadDefinition::penalty_dof("tip", 0, "rp"));
+        model.set_load("x2", LoadDefinition::penalty_dof("tip", 0, "rp"));
+        model.set_load("z", LoadDefinition::penalty_dof("tip", 2, "rp"));
+        model.set_load("ry", LoadDefinition::penalty_dof("tip", 4, "rp"));
+
+        // Two parallel springs prescribe X. Their target derivatives are 0.4 and 0.6.
+        FEAController controller(model);
+        auto solver = controller.get_solver();
         for (std::size_t i = 0; i < steps.size(); ++i)
         {
-            auto &result = solved[i];
-            result.m_gc = at::tensor(workspace.samples()[i].m_point, at::kDouble);
-            result.m_work_condition.m_load_parameters["force"] =
-                std::make_shared<torchfea::ConcentrateForceParameters>(result.m_gc);
-            result.m_work_condition.m_load_parameters["extra"] =
-                std::make_shared<torchfea::MomentParameters>(result.m_gc);
-            auto &state = states.try_emplace(steps[i], *assembly, result).first->second;
-            state.m_jacobian["force"] = at::diag(at::tensor({0.4, 1., 1.}, at::kDouble));
-            state.m_jacobian["extra"] = at::tensor({0.6, 0., 0.}, at::kDouble).view({3, 1});
+            const auto &[x, z, ry] = workspace.samples()[i].m_point;
+            WorkCondition step(steps[i]);
+            step.set_load_parameters("x1", LoadParameters::penalty_dof(Tensor::scalar(.4), Tensor::scalar(x)));
+            step.set_load_parameters("x2", LoadParameters::penalty_dof(Tensor::scalar(.6), Tensor::scalar(x)));
+            step.set_load_parameters("z", LoadParameters::penalty_dof(Tensor::scalar(1.), Tensor::scalar(z)));
+            step.set_load_parameters("ry", LoadParameters::penalty_dof(Tensor::scalar(1.), Tensor::scalar(ry)));
+            solver.add_step(step);
         }
-        check(workspace(states).item<double>(), 0.06 * 0.06 * 0.06);
-        // The same states cannot sweep 3D translations because the Y translation is fixed.
-        const Workspace translations(Workspace::Kind::Space, "tip",
-                                     {{0.06, {{"force", 0}}}, {0.06, {{"force", 1}}}, {0.06, {{"force", 2}}}}, steps,
-                                     2);
-        check(translations(states).item<double>(), 0.);
+        controller.initialize();
+        controller.solve();
+        StaticSensitivityAnalyzer analyzer(controller.get_definition());
+        for (const auto &step : steps)
+        {
+            analyzer.add_result(solver.get_result(step));
+        }
+
+        const Workspace translations(Workspace::Kind::Space, "tip", inputs, steps, 2);
+        const auto bind = [](AssemblyDefinition &p_model, const Tensor &p_leaf)
+        { p_model.set_reference_point("tip", ReferencePointDefinition(p_leaf)); };
+        const auto objective = [&](std::span<const StaticSensitivityState> p_states)
+        {
+            morphopt::ObjectiveFunction::States states;
+            for (std::size_t i = 0; i < steps.size(); ++i)
+            {
+                states.emplace(steps[i], p_states[i]);
+            }
+            // Y is fixed, so translation volume vanishes while the X-Z-Ry pose spans the box.
+            check(translations(states).item<double>(), 0.);
+            const auto pose = workspace(states);
+            check(pose.item<double>(), 0.06 * 0.06 * 0.06);
+            return morphopt::to_torchfea(pose);
+        };
+        const auto gradient =
+            analyzer.get_jacobian_sensitivity(steps, {"x1", "x2", "z", "ry"}, origin, bind, objective);
+        // Penalty coordinates are relative to the reference point's initial position.
+        for (const auto value : gradient.copy_to_cpu())
+        {
+            check(value, 0.);
+        }
     }
 }
 

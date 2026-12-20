@@ -168,7 +168,7 @@ def _write_surfaces(
         if kind == "BspSurface":
             _write_bsp_step(source, target)
         elif kind == "CPGEOSurface" and (ext == "stp" or index < len(surfaces)):
-            from ..._bindings import CPGEO
+            from cpgeo import CPGEO
 
             model = CPGEO.load(source)
             if ext == "stp":

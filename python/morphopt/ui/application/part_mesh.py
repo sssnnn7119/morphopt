@@ -7,7 +7,8 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..._bindings import torchfea
+import torchfea
+
 from ...cli import _environment, _executable
 from ..model.node_types.parts import BoundaryPartNode
 from ..model.problem import InstanceNode, PartNode, ProblemDefinition, SurfaceNode

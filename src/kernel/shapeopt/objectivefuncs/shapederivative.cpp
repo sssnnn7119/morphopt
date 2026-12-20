@@ -1,6 +1,6 @@
 #include "shapeopt/objectivefuncs/shapederivative.h"
 
-#include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/surfaces/shape_samples.h"
 
 namespace morphopt
 {

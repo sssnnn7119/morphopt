@@ -22,7 +22,7 @@ MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlin
 
 ### Python launcher
 
-The MorphOpt package installs the desktop app (`morphopt-ui`), command line (`morphopt`) and Python launcher together. All three use the same C++ executable. Use Python 3.12 or newer and PyTorch 2.9.1. The [release wheels](.github/CI.md) include private TorchFEA and CPGEO Python bindings and their native runtimes. There is no need to install either package separately. The CLI links Qhull statically in these wheels. The desktop app handles rendering with PyVista and VTK. CPU execution is available on all three targets. CUDA requires a compatible PyTorch build and driver on Windows or Linux.
+The MorphOpt package installs the desktop app (`morphopt-ui`), command line (`morphopt`) and Python launcher together. All three use the same C++ executable. Use Python 3.12 or newer and PyTorch 2.9.1. pip automatically installs `torchfea` and `cpgeo` in the same Python environment. The [release wheels](.github/CI.md) link Qhull statically. The CLI loads the TorchFEA and CPGEO shared libraries supplied by their Python packages. The desktop app uses PyVista and VTK for rendering. CPU execution is available on all three targets. CUDA requires a compatible PyTorch build and driver on Windows or Linux.
 
 Use `python -m pip install morphopt` for a published release. To run this checkout, prepare the [native dependencies](#build-from-source) and install from the repository root.
 
@@ -169,7 +169,9 @@ The second argument limits this run to 100 outer updates. Omit it for an unlimit
 
 ### Define an objective in Python
 
-Install MorphOpt in the Python environment that runs your objective. The launcher uses its own interpreter for callbacks. The standalone executable looks for `python3` on Linux and macOS or `python.exe` on Windows. Set `MORPHOPT_PYTHON` to choose a different interpreter.
+The launcher runs callbacks with its own Python interpreter by default. The standalone executable looks for `python3` on Linux and macOS or `python.exe` on Windows. Set `MORPHOPT_PYTHON` to select an interpreter explicitly.
+
+The objective process imports `torchfea`, `torch`, NumPy and any other modules your script uses from the selected environment. Installing MorphOpt with pip provides the standard dependencies. Select the same interpreter in your editor so code completion matches the packages used during optimization.
 
 ```sh
 export MORPHOPT_PYTHON="$(python -c 'import sys; print(sys.executable)')"
@@ -234,23 +236,21 @@ Use Git, CMake 3.24 or newer, a C compiler, a C++20 compiler with `std::format` 
 ```sh
 git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
 cd MorphOpt
+python -m pip install torch==2.9.1 torchfea==2.0.4 cpgeo==2.1.6
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
     -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
 cmake --build build --config Release --target morphopt -j 4
 ```
 
-On first configure, CMake uses `FetchContent` to shallow-clone [TorchFEA](https://github.com/sssnnn7119/torchfea) and [CPGEO](https://github.com/sssnnn7119/cpgeo). Local builds and CI share the tags in [cmake/Dependencies.cmake](cmake/Dependencies.cmake). To upgrade a dependency, edit its `GIT_TAG` and reconfigure. Once both checkouts are present, pass `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` to reconfigure offline.
+[CMake](cmake/Dependencies.cmake) discovers both SDKs in the selected Python environment. MorphOpt includes `<torchfea.hpp>` and `<cpgeo.hpp>` and links their shared libraries through `TorchFEA::cpp` and `CPGEO::cpp`. No source checkout or private headers are required for either dependency. Native tasks run without Python, VTK or a display server.
 
-MorphOpt adds both projects with `add_subdirectory`. The CLI links `torchfea_kernel` and `cpgeo_kernel` statically and reuses TorchFEA’s bundled libzip and zlib. Only Python package builds also build the shared libraries `torchfea_capi` and `cpgeo_capi`. Native tasks run without Python, VTK or a display server.
+### Use standalone C++ SDKs
 
-### Use local sources or a standalone LibTorch SDK
-
-For an offline build, set `TORCHFEA_SRC` and `CPGEO_SRC` to the absolute paths of your local checkouts and `LIBTORCH_ROOT` to the SDK directory. Replace the configure command above with the following command. Each source override is independent. You can also use `-DPython3_EXECUTABLE` in place of `-DLIBTORCH_ROOT` to use PyTorch.
+Set `TORCHFEA_PREFIX` and `CPGEO_PREFIX` to the CMake installation prefixes. Point `LIBTORCH_ROOT` to a LibTorch SDK matching the TorchFEA build and ABI. MorphOpt shares ATen tensors and their autograd history with TorchFEA. Replace the configure step above with the following command.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-    -DFETCHCONTENT_SOURCE_DIR_TORCHFEA="$TORCHFEA_SRC" \
-    -DFETCHCONTENT_SOURCE_DIR_CPGEO="$CPGEO_SRC" \
+    -DCMAKE_PREFIX_PATH="$TORCHFEA_PREFIX;$CPGEO_PREFIX" \
     -DLIBTORCH_ROOT="$LIBTORCH_ROOT"
 ```
 
@@ -260,7 +260,7 @@ To install the CLI, set `INSTALL_PREFIX` to your destination. CMake removes the 
 cmake --install build --config Release --component morphopt --prefix "$INSTALL_PREFIX"
 ```
 
-When running an installed or archived binary directly, expose LibTorch and other shared libraries through `PATH` on Windows, `LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS. CUDA requires a compatible PyTorch or LibTorch build and driver. TorchFEA loads Gmsh and MKL on demand. The bending example needs Gmsh 4.15. To select specific libraries, set `TORCHFEA_GMSH_LIBRARY` and `PYPARDISO_MKL_RT` to their full file paths. TorchFEA can use Eigen SparseLU when MKL PARDISO is unavailable.
+When running an installed or archived binary directly, expose TorchFEA, CPGEO, LibTorch and their runtime dependencies through `PATH` on Windows, `LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS. CUDA requires a compatible PyTorch or LibTorch build and driver. TorchFEA loads Gmsh and MKL on demand. The bending example needs Gmsh 4.15. To select specific libraries, set `TORCHFEA_GMSH_LIBRARY` and `PYPARDISO_MKL_RT` to their full file paths. TorchFEA can use Eigen SparseLU when MKL PARDISO is unavailable.
 
 ### Install the Python package from source
 
@@ -271,7 +271,15 @@ python -m pip install -e .
 python -m pip wheel --no-deps --wheel-dir dist .
 ```
 
-Packaging enables `-DMORPHOPT_PYTHON_PACKAGE=ON` to build the private bindings for the UI, postprocessing and custom objectives. Native CMake builds default to `OFF`. Set `MORPHOPT_BUILD_DIRECTORY` to choose the build directory for packaging. At runtime, the launcher locates the required libraries and accepts `MORPHOPT_EXECUTABLE` as an override for the packaged executable.
+The UI, result readers and Python objectives import the packages installed in the active environment. The `torchfea` and `cpgeo` packages each supply their own native library. Set `MORPHOPT_BUILD_DIRECTORY` to choose the build directory for packaging. At runtime, the launcher locates the required libraries and accepts `MORPHOPT_EXECUTABLE` as an override for the packaged executable.
+
+For local development before a dependency release, install the matching packages into the same environment. These commands assume sibling checkouts at the versions in [pyproject.toml](pyproject.toml). Disabling build isolation lets MorphOpt use the SDKs just installed.
+
+```sh
+python -m pip install "setuptools>=70.1" "cmake>=3.24" wheel torch==2.9.1
+python -m pip install --no-build-isolation -e ../cpgeo -e ../torchfea
+python -m pip install --no-build-isolation -e .
+```
 
 ## Tests
 

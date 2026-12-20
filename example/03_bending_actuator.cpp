@@ -11,9 +11,13 @@
 #include "shapeopt/objectivefuncs/shapederivative.h"
 #include "shapeopt/objectivefuncs/surfacefairness.h"
 #include "shapeopt/strategies.h"
+#include "shapeopt/surfaces/cpgeo_surface.h"
 #include "shapeopt/update_boundary_part.h"
+#include "utils/tensor.h"
 
+#include <ATen/TensorOperators.h>
 #include <iostream>
+#include <torchfea.hpp>
 
 using namespace morphopt;
 
@@ -56,10 +60,14 @@ Controller define_task()
     fea.add_component(make_unique<SelfContact>("self_contact_surface_1", "actuator-1", "surface_1_All"));
 
     // 4. Define two independent pressure cases. The self-contact loads use their default parameters.
-    fea.add_step({"load_case_1",
-                  {{"pressure_1", std::make_shared<torchfea::PressureParameters>(at::tensor(0.06, at::kDouble))}}});
-    fea.add_step({"load_case_2",
-                  {{"pressure_1", std::make_shared<torchfea::PressureParameters>(at::tensor(-0.06, at::kDouble))}}});
+    torchfea::api::WorkCondition inflate("load_case_1");
+    inflate.set_load_parameters("pressure_1",
+                                torchfea::api::LoadParameters::pressure(torchfea::api::Tensor::scalar(0.06)));
+    fea.add_step(std::move(inflate));
+    torchfea::api::WorkCondition deflate("load_case_2");
+    deflate.set_load_parameters("pressure_1",
+                                torchfea::api::LoadParameters::pressure(torchfea::api::Tensor::scalar(-0.06)));
+    fea.add_step(std::move(deflate));
     Solver solver({{"load_case_1"}, {"load_case_2"}});
 
     // 5. Assign the material and enable sensitivity analysis for its parameters.
@@ -75,9 +83,9 @@ Controller define_task()
         auto rotation_y = [&](const std::string &p_step)
         {
             const auto &state = p_states.at(p_step);
-            const auto &assembly = state.apply();
+            const auto assembly = state.apply();
             const auto begin = assembly.get_rgc_slice("RP_1").first;
-            return assembly.gc_to_rgc(state.m_gc).select(0, begin + 4);
+            return morphopt::to_aten(assembly.gc_to_rgc(state.get_gc())).select(0, begin + 4);
         };
         return -rotation_y("load_case_1") + rotation_y("load_case_2");
     };

@@ -3,12 +3,9 @@
 #include <ATen/core/Tensor.h>
 #include <array>
 #include <cstddef>
-#include <vector>
 
 namespace morphopt
 {
-    struct ControlMesh;
-
     /// A follower receives the topology and rigidly transformed controls of a source surface.
     class SurfaceRelationConstraint
     {
@@ -23,15 +20,16 @@ namespace morphopt
         /// @param[in] p_pose Translation followed by an axis-angle rotation vector in radians.
         SurfaceRelationConstraint(std::size_t p_source, std::size_t p_target, std::array<double, 6> p_pose = {});
 
-        /// Refresh the follower after reconstruction and before volume meshing.
+        /// Inspect the rigid map for transforming a follower's symmetry generators.
         ///
-        /// @param[in,out] p_meshes Initialized meshes in surface registration order.
-        void reinitialize(std::vector<ControlMesh> &p_meshes) const;
+        /// @return CPU double affine matrix with three rows and four columns.
+        [[nodiscard]] const at::Tensor &pose() const { return this->m_pose; }
 
-        /// Replace the follower trial with a differentiable transform of its source.
+        /// Transform the source trial into follower coordinates.
         ///
-        /// @param[in,out] p_controls Projected absolute control coordinates by surface.
-        void apply(std::vector<at::Tensor> &p_controls) const;
+        /// @param[in] p_source Projected absolute control coordinates of the source.
+        /// @return Differentiable follower controls on the source device.
+        [[nodiscard]] at::Tensor apply(const at::Tensor &p_source) const;
 
     private:
         at::Tensor m_pose;               ///< Rigid 3 by 4 transform on the CPU.

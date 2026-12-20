@@ -1,13 +1,14 @@
 #include "shapeopt/boundary_part.h"
 
-#include "shapeopt/surfaces/control_mesh.h"
-#include "shapeopt/surfaces/bsp_surface.h"
-#include "shapeopt/surfaces/mesh_surface.h"
+#include "utils/tensor.h"
+#include "utils/validation.h"
 
-#include <cad/boundary.h>
+#include <ATen/ATen.h>
+#include <algorithm>
 #include <random>
 #include <map>
-#include <set>
+#include <span>
+#include <typeinfo>
 
 namespace morphopt
 {
@@ -26,8 +27,7 @@ namespace morphopt
         detail::require(p_surface && p_surface->m_name == prefix, "Expected surface name: " + prefix);
         m_surface_sets.insert(prefix + "_All");
         m_node_sets.insert(prefix + "_All");
-        if (const auto *cpgeo = dynamic_cast<const CPGEOSurface *>(p_surface.get());
-            (cpgeo && !cpgeo->m_disks.empty()) || dynamic_cast<const BspSurface *>(p_surface.get()))
+        if (p_surface->has_caps())
         {
             m_node_sets.insert(prefix + "_Bottom");
             m_node_sets.insert(prefix + "_Head");
@@ -84,34 +84,37 @@ namespace morphopt
     at::Tensor BoundaryPart::obtain_design_sensitivity_vars() const
     {
         std::vector<at::Tensor> controls;
-        for (size_t i = 0; i < m_meshes.size(); ++i)
+        for (const auto &surface : this->m_surfaceinterfaces)
         {
-            if (m_surfaceinterfaces[i]->m_is_updatable)
+            // A parsed task can supply material and load variables before any surface is sampled.
+            if (surface->m_is_updatable && !surface->m_nodes.empty())
             {
-                controls.push_back(m_meshes[i].control_points());
+                controls.push_back(surface->control_points());
             }
         }
         return controls.empty() ? at::Tensor{} : at::cat(controls);
     }
 
-    void BoundaryPart::modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const
+    torchfea::api::AssemblyDefinition BoundaryPart::modify_assembly(const at::Tensor &p_design,
+                                                                    torchfea::api::AssemblyDefinition p_model) const
     {
-        auto nodes = p_model.get_parts().at(m_name)->m_parameters.m_nodes;
+        auto nodes = to_aten(p_model.get_part(this->m_name).get_nodes());
         int64_t offset = 0;
-        for (size_t i = 0; i < m_meshes.size(); ++i)
+        for (const auto &surface : this->m_surfaceinterfaces)
         {
-            if (!m_surfaceinterfaces[i]->m_is_updatable)
+            if (!surface->m_is_updatable || surface->m_nodes.empty())
             {
                 continue;
             }
-            const auto &mesh = m_meshes[i];
-            auto count = mesh.control_count();
-            auto points = mesh.map_design_nodes(p_design.narrow(0, offset, count));
-            nodes = nodes.index_copy(0, at::tensor(mesh.m_volume_ids, at::kLong), points);
+            const auto &design_surface = dynamic_cast<const ControlPointSurface &>(*surface);
+            const auto count = design_surface.control_count();
+            const auto points = design_surface.map_design_nodes(p_design.narrow(0, offset, count));
+            nodes = nodes.index_copy(0, at::tensor(surface->m_volume_ids, at::kLong), points);
             offset += count;
         }
         detail::require(offset == p_design.size(0), "Control count mismatch for " + m_name);
-        p_model.set_part_parameters(m_name, torchfea::PartParameters(nodes));
+        p_model.set_part_parameters(this->m_name, to_torchfea(nodes));
+        return p_model;
     }
 
     void BoundaryPart::reinitialize(const fs::path &p_folder, int p_step)
@@ -119,194 +122,98 @@ namespace morphopt
         fs::create_directories(p_folder);
         for (std::size_t i = 0; i < this->m_surfaceinterfaces.size(); ++i)
         {
-            const auto &surface = m_surfaceinterfaces[i];
-            const auto stem = "Surface-" + std::to_string(i) + "_iter-";
-            if (i < this->m_meshes.size())
+            const auto &registered = this->m_surfaceinterfaces[i];
+            registered->m_volume_ids.clear();
+            auto *surface = dynamic_cast<ControlPointSurface *>(registered.get());
+            if (!surface || surface->m_is_follower)
             {
-                if (surface->m_is_follower)
-                {
-                    continue;
-                }
-                auto &mesh = m_meshes[i];
-                if (mesh.m_bsp)
-                {
-                    mesh.sample_bsp();
-                }
-                else if (!mesh.is_discrete())
-                {
-                    mesh.reinitialize(static_cast<const CPGEOSurface &>(*surface).m_init_size);
-                }
                 continue;
             }
             fs::path checkpoint;
-            if (p_step > 1 && !surface->m_is_follower)
+            if (p_step > 1 && surface->m_nodes.empty())
             {
-                checkpoint = p_folder / (stem + std::to_string(p_step - 1) + ".npz");
+                checkpoint =
+                    p_folder / ("Surface-" + std::to_string(i) + "_iter-" + std::to_string(p_step - 1) + ".npz");
             }
-            if (const auto *mesh = dynamic_cast<const MeshSurface *>(surface.get()))
-            {
-                m_meshes.emplace_back(*mesh);
-            }
-            else if (auto bsp = std::dynamic_pointer_cast<BspSurface>(surface))
-            {
-                m_meshes.emplace_back(std::move(bsp), checkpoint);
-            }
-            else
-            {
-                m_meshes.emplace_back(dynamic_cast<CPGEOSurface &>(*surface), checkpoint);
-            }
+            surface->reinitialize(checkpoint);
         }
-        for (const auto &relation : m_relations)
+        for (const auto &relation : this->m_relations)
         {
-            relation.reinitialize(m_meshes);
+            const auto &source =
+                static_cast<const ControlPointSurface &>(*this->m_surfaceinterfaces[relation.m_source]);
+            auto &target = static_cast<ControlPointSurface &>(*this->m_surfaceinterfaces[relation.m_target]);
+            target.follow(source, relation);
         }
         if (p_step == 1)
         {
-            save(p_folder, 0);
+            this->save(p_folder, 0);
         }
     }
 
     void BoundaryPart::save(const fs::path &p_folder, int p_step) const
     {
-        for (std::size_t i = 0; i < this->m_meshes.size(); ++i)
+        for (std::size_t i = 0; i < this->m_surfaceinterfaces.size(); ++i)
         {
-            this->m_meshes[i].save(p_folder /
-                                   ("Surface-" + std::to_string(i) + "_iter-" + std::to_string(p_step) + ".npz"));
-        }
-    }
-
-    namespace
-    {
-        /// Bind the unmodified CAD boundary and find the two fixed end regions.
-        /// @param[in,out] p_mesh Surface with volume correspondence to populate.
-        /// @param[in] p_spec Registered boundary surface.
-        /// @param[in,out] p_part Meshed TorchFEA definition.
-        void bind_nodes(ControlMesh &p_mesh, const BaseSurface &p_spec, torchfea::PartDefinition &p_part)
-        {
-            const auto &rows = p_part.get_node_sets().at(p_spec.m_name + "_All");
-            const auto nodes = p_part.m_parameters.m_nodes.accessor<double, 2>();
-            std::map<Point, int64_t> indices;
-            for (auto row : rows)
+            if (const auto *surface = dynamic_cast<const ControlPointSurface *>(this->m_surfaceinterfaces[i].get()))
             {
-                Point point{nodes[row][0], nodes[row][1], nodes[row][2]};
-                indices.emplace(point, row);
-            }
-            detail::require(indices.size() == p_mesh.m_nodes.size() && indices.size() == rows.size(),
-                            "Unexpected CAD node count");
-            p_mesh.m_volume_ids.clear();
-            for (const auto &point : p_mesh.m_nodes)
-            {
-                auto entry = indices.find(point);
-                detail::require(entry != indices.end(), "CAD changed a boundary point");
-                p_mesh.m_volume_ids.push_back(entry->second);
-                indices.erase(entry);
-            }
-            if (p_mesh.is_discrete())
-            {
-                return;
-            }
-            if (p_mesh.m_bsp)
-            {
-                const auto n = p_mesh.m_bsp->m_columns;
-                const auto &ids = p_mesh.m_volume_ids;
-                for (int i = 0; i < 2; ++i)
-                {
-                    const auto start = i ? ids.end() - 2 - n : ids.begin();
-                    std::vector<int64_t> cap(start, start + n);
-                    cap.push_back(ids[ids.size() - 2 + i]);
-                    p_part.add_node_set(std::move(cap), p_spec.m_name + (i ? "_Head" : "_Bottom"));
-                }
-                return;
-            }
-            if (p_mesh.m_disks.empty())
-            {
-                return;
-            }
-            const auto spacing = static_cast<const CPGEOSurface &>(p_spec).m_init_size;
-            const auto &state = p_mesh.m_snapshot;
-            std::vector<bool> fixed(state.m_control_mesh.m_vertices.size());
-            for (const auto index : state.m_options.m_constraints.m_fixed_control_indices)
-            {
-                fixed[index] = true;
-            }
-            Point axis{};
-            for (int k = 0; k < 3; ++k)
-            {
-                axis[k] = p_mesh.m_disks[1][k] - p_mesh.m_disks[0][k];
-            }
-            const auto length = std::hypot(axis[0], axis[1], axis[2]);
-            for (auto &value : axis)
-            {
-                value /= length;
-            }
-            for (size_t i = 0; i < 2; ++i)
-            {
-                const auto &disk = p_mesh.m_disks.at(i);
-                auto inside = [&](const Point &p)
-                {
-                    const double x = p[0] - disk[0], y = p[1] - disk[1], z = p[2] - disk[2];
-                    const auto axial = x * axis[0] + y * axis[1] + z * axis[2];
-                    return std::abs(axial) < .5 * std::min(spacing, length) &&
-                           x * x + y * y + z * z - axial * axial <= (disk[3] + .001) * (disk[3] + .001);
-                };
-                std::vector<int64_t> ids;
-                for (size_t j = 0; j < p_mesh.m_nodes.size(); ++j)
-                {
-                    if (!inside(p_mesh.m_nodes[j]))
-                    {
-                        continue;
-                    }
-                    const auto &q = p_mesh.m_reference[j];
-                    double best = -2;
-                    size_t nearest = 0;
-                    for (size_t k = 0; k < fixed.size(); ++k)
-                    {
-                        const auto &r = state.m_reference_nodes[k];
-                        double dot = q[0] * r[0] + q[1] * r[1] + q[2] * r[2];
-                        if (dot > best)
-                        {
-                            best = dot;
-                            nearest = k;
-                        }
-                    }
-                    if (fixed[nearest] && inside(state.m_control_mesh.m_vertices[nearest]))
-                    {
-                        ids.push_back(p_mesh.m_volume_ids[j]);
-                    }
-                }
-                detail::require(ids.size() >= 3, "Insufficient end cap nodes");
-                std::sort(ids.begin(), ids.end());
-                p_part.add_node_set(std::move(ids), p_spec.m_name + (i ? "_Head" : "_Bottom"));
+                surface->save(p_folder / ("Surface-" + std::to_string(i) + "_iter-" + std::to_string(p_step) + ".npz"));
             }
         }
     }
 
-    torchfea::PartDefinition BoundaryPart::build_part()
+    torchfea::api::PartDefinition BoundaryPart::build_part()
     {
-        torchfea::cad::CADBoundary boundary;
-        for (size_t i = 0; i < m_meshes.size(); ++i)
+        torchfea::api::CADBoundary boundary;
+        for (std::size_t i = 0; i < this->m_surfaceinterfaces.size(); ++i)
         {
-            auto &mesh = m_meshes[i];
-            torchfea::cad::TriangleMesh shell{
-                at::from_blob(mesh.m_nodes.data(), {int64_t(mesh.m_nodes.size()), 3}, at::kDouble),
-                at::from_blob(mesh.m_faces.data(), {int64_t(mesh.m_faces.size()), 3}, at::kInt),
-                {}};
-            const auto set = m_surfaceinterfaces[i]->m_name + "_All";
+            auto &surface = *this->m_surfaceinterfaces[i];
+            const auto nodes =
+                to_torchfea(at::from_blob(surface.m_nodes.data(), {int64_t(surface.m_nodes.size()), 3}, at::kDouble));
+            const auto faces =
+                to_torchfea(at::from_blob(surface.m_faces.data(), {int64_t(surface.m_faces.size()), 3}, at::kInt));
+            const auto set = surface.m_name + "_All";
             if (i == 0)
             {
-                boundary.set_exterior(std::move(shell), set);
+                boundary.set_exterior(nodes, faces, set.c_str());
             }
             else
             {
-                boundary.add_cavity(std::move(shell), set);
+                (void)boundary.add_cavity(nodes, faces, set.c_str());
             }
         }
         static thread_local std::mt19937 rng(std::random_device{}());
-        auto part =
-            boundary.mesh(m_fea_seed_size * std::uniform_real_distribution<double>(0.9, 1.1)(rng), m_mesh_order);
-        for (size_t i = 0; i < m_meshes.size(); ++i)
+        const auto size = this->m_fea_seed_size * std::uniform_real_distribution<double>(0.9, 1.1)(rng);
+        auto part = boundary.mesh_data(size).to_part(static_cast<uint8_t>(this->m_mesh_order));
+        const auto coordinates = to_aten(part.get_nodes());
+        const auto nodes = coordinates.accessor<double, 2>();
+        for (const auto &surface : this->m_surfaceinterfaces)
         {
-            bind_nodes(m_meshes[i], *m_surfaceinterfaces[i], part);
+            // CAD may reorder vertices. Match each sample to its volume row before binding the end sets.
+            const auto selection = to_aten(part.get_node_set(surface->m_name + "_All"));
+            const std::span rows(selection.const_data_ptr<int64_t>(), static_cast<std::size_t>(selection.numel()));
+            std::map<Point, int64_t> indices;
+            for (const auto row : rows)
+            {
+                indices.emplace(Point{nodes[row][0], nodes[row][1], nodes[row][2]}, row);
+            }
+            detail::require(indices.size() == surface->m_nodes.size() && indices.size() == rows.size(),
+                            "Unexpected CAD node count");
+            auto &ids = surface->m_volume_ids;
+            ids.clear();
+            ids.reserve(rows.size());
+            for (const auto &point : surface->m_nodes)
+            {
+                const auto entry = indices.find(point);
+                detail::require(entry != indices.end(), "CAD changed a boundary point");
+                ids.push_back(entry->second);
+                indices.erase(entry);
+            }
+            if (surface->has_caps())
+            {
+                const auto caps = dynamic_cast<const ControlPointSurface &>(*surface).cap_nodes();
+                part.set_node_set(surface->m_name + "_Bottom", caps[0]);
+                part.set_node_set(surface->m_name + "_Head", caps[1]);
+            }
         }
         return part;
     }

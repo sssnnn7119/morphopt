@@ -161,7 +161,7 @@ def test_geometry_editor_updates_part_and_surface_choices(multi_part_inp):
 
 
 def test_inp_choices_do_not_construct_a_finite_element_model(tmp_path, monkeypatch):
-    from morphopt._bindings import torchfea
+    import torchfea
 
     def forbid_import(*args, **kwargs):
         pytest.fail("Discovering INP names must not construct a finite element model")

@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 import pyvista as pv
 from morphopt import check
-from morphopt._bindings import cad
 from morphopt.ui.application import ProblemLibrary
 from morphopt.ui.application.cad import cad_part_from_node
 from morphopt.ui.application.fields import fields_for_node
@@ -28,6 +27,7 @@ from morphopt.ui.model.problem import (
     PartNode,
     SurfaceNode,
 )
+from torchfea import cad
 
 
 @pytest.fixture

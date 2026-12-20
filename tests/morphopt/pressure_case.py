@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from morphopt._bindings import torchfea
+import torchfea
 
 
 def solve(

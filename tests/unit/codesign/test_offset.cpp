@@ -1,11 +1,12 @@
-#include "shapeopt/objectivefuncs/shapederivative.h"
 #include "codesign/constraints.h"
 #include "codesign/update_offset_boundary_part.h"
 #include "optcore/modelparams/materials/homogeneous_material.h"
-#include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/objectivefuncs/shapederivative.h"
+#include "shapeopt/surfaces/cpgeo_surface.h"
+#include "shapeopt/surfaces/shape_samples.h"
+#include "utils/tensor.h"
 
-#include <assembly/assembly.h>
-#include <part/elements/dimension3/element_3d.h>
+#include <ATen/ATen.h>
 #include <torch/csrc/autograd/autograd.h>
 
 namespace
@@ -30,20 +31,18 @@ namespace
     /// @param[in,out] p_part Geometry with initialized surface sampling.
     void check_mesh(OffsetBoundaryPart &p_part)
     {
-        torchfea::AssemblyDefinition model;
-        p_part.add_to_assembly(model);
-        const auto &mesh = *model.get_parts().at("actuator");
-        const auto &offset = mesh.get_node_sets().at("surface_1_offset");
-        const auto &base = p_part.m_meshes[1].m_volume_ids;
-        const auto &wedges = mesh.get_elements().at("C3D6")->m_elems;
-        const auto &top = mesh.get_surfaces().at("surface_1_offset")->m_groups.at(0);
-        if (offset.size() != base.size() || top.m_face != 1 || top.m_element_indices.size() * 2 != wedges.size() ||
-            wedges.front()[3] != wedges[wedges.size() / 2][0])
+        const auto mesh = p_part.build_part();
+        const auto rows = to_aten(mesh.get_node_set("surface_1_offset"));
+        const auto &base = p_part.m_surfaceinterfaces[1]->m_volume_ids;
+        const auto wedges = to_aten(mesh.get_element("C3D6").get_connectivity());
+        const auto top = mesh.get_surface("surface_1_offset");
+        if (rows.numel() != static_cast<int64_t>(base.size()) || top.get_face(0) != 1 ||
+            top.get_indices(0).numel() * 2 != static_cast<std::size_t>(wedges.size(0)) ||
+            wedges[0][3].item<int64_t>() != wedges[wedges.size(0) / 2][0].item<int64_t>())
         {
             throw std::runtime_error("Incorrect shell layer correspondence");
         }
-        const auto rows = at::tensor(offset, at::kLong);
-        const auto &nodes = mesh.m_parameters.m_nodes;
+        const auto nodes = to_aten(mesh.get_nodes());
         const auto delta = nodes.index_select(0, rows) - nodes.index_select(0, at::tensor(base, at::kLong));
         if ((delta.norm(2, 1) - p_part.m_shell_thickness).abs().max().item<double>() > 1e-10)
         {
@@ -51,24 +50,42 @@ namespace
         }
 
         HomogeneousMaterial law("elastic", "actuator", MaterialModels::LinearElasticParams{1., .3}, 1.);
-        law.set_materials(model);
-        const auto assembly = model.create_component();
-        assembly->initialize();
-        assembly->prepare();
-        const auto &shell =
-            dynamic_cast<const torchfea::Element3D &>(assembly->get_part("actuator").get_element("C3D6"));
-        if (shell.get_definition().get_type() != "C3D15" || !shell.get_weights().gt(0).all().item<bool>())
+        torchfea::api::AssemblyDefinition model;
+        model.set_part(p_part.m_name, mesh);
+        model.set_instance(p_part.m_name, torchfea::api::InstanceDefinition(p_part.m_name));
+        model = law.set_materials(std::move(model));
+        torchfea::api::FEAController controller(model);
+        controller.initialize();
+        auto assembly = controller.get_assembly();
+        assembly.prepare();
+        const auto shell = assembly.get_part("actuator").get_element("C3D6");
+        if (shell.get_definition().get_type() != "C3D15" || !to_aten(shell.get_weights()).gt(0).all().item<bool>())
         {
             throw std::runtime_error("Invalid promoted shell wedges");
+        }
+
+        // Each wedge must follow TorchFEA's oriented corner nodes even after C3D4 promotion.
+        const auto core = assembly.get_part("actuator").get_element("C3D4");
+        const auto tets = to_aten(mesh.get_element("C3D4").get_connectivity());
+        const auto cavity = mesh.get_surface("surface_1_All");
+        int64_t first = 0;
+        for (std::size_t i = 0; i < cavity.get_group_count(); ++i)
+        {
+            const auto corners = to_aten(core.get_surface_nodes(cavity.get_face(i))).narrow(0, 0, 3);
+            const auto faces = tets.index_select(0, to_aten(cavity.get_indices(i))).index_select(1, corners);
+            if (!wedges.narrow(0, first, faces.size(0)).narrow(1, 0, 3).equal(faces))
+            {
+                throw std::runtime_error("Wedge winding differs from the TorchFEA cavity");
+            }
+            first += faces.size(0);
         }
 
         auto controls = p_part.obtain_design_sensitivity_vars().requires_grad_(true);
         const auto direction = at::sin(at::arange(controls.numel(), at::kDouble)).view_as(controls);
         const auto energy = [&](const Tensor &p_controls)
         {
-            auto design = model;
-            p_part.modify_assembly(p_controls, design);
-            const auto &points = design.get_parts().at("actuator")->m_parameters.m_nodes;
+            const auto design = p_part.modify_assembly(p_controls, model.clone());
+            const auto points = to_aten(design.get_part("actuator").get_nodes());
             return points.index_select(0, rows).square().sum();
         };
         const auto gradient = torch::autograd::grad({energy(controls)}, {controls}).front();
@@ -99,7 +116,7 @@ namespace
         gap->m_hard_violation_beta = 0.;
         update.add_constraint(std::move(gap));
         update.reinitialize("cpu", at::ones_like(p_part->obtain_design_sensitivity_vars()));
-        const auto count = p_part->m_meshes[1].control_count();
+        const auto count = p_part->m_surfaceinterfaces[1]->control_count();
         const auto grid = at::arange(count * 3, at::kDouble).view({count, 3});
         const auto direction = at::cos(.1 * grid);
         const auto origin = (.01 * at::sin(grid)).requires_grad_(true);

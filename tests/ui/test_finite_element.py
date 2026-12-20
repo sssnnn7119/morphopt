@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-from morphopt._bindings import torchfea
+import torchfea
 from morphopt.postprocess import (
     FiniteElementResults,
     IterationModel,

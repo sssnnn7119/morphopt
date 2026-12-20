@@ -1,6 +1,7 @@
 #include "optcore/workspace.h"
 
-#include "optcore/validation.h"
+#include "utils/tensor.h"
+#include "utils/validation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -170,7 +171,7 @@ namespace morphopt
         // All equilibria use the same reduced coordinate layout. Fixed rows have zero load derivative.
         const auto &layout = p_states.at(this->m_steps.front()).apply();
         const auto begin = layout.get_rgc_slice(this->m_reference_point).first;
-        const auto &free = layout.get_free_rgc_indices();
+        const auto free = layout.get_free_rgc_indices().copy_indices_to_cpu();
         std::vector<int64_t> rows;
         std::vector<int64_t> outputs;
         for (std::size_t i = 0; i < axes.size(); ++i)
@@ -192,14 +193,14 @@ namespace morphopt
         {
             const auto &state = p_states.at(step);
             const auto &assembly = state.apply();
-            motion.push_back(assembly.gc_to_rgc(state.m_gc).index_select(0, components));
+            motion.push_back(to_aten(assembly.gc_to_rgc(state.get_gc())).index_select(0, components));
             std::vector<at::Tensor> columns;
             for (const auto &input : this->m_inputs)
             {
                 at::Tensor column;
                 for (const auto &[load, parameter] : input.m_parameters)
                 {
-                    auto entry = state.m_jacobian.at(load).select(1, parameter).index_select(0, indices);
+                    auto entry = to_aten(state.get_jacobian(load)).select(1, parameter).index_select(0, indices);
                     column = column.defined() ? column + entry : entry;
                 }
                 columns.push_back(std::move(column));

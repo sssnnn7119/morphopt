@@ -22,7 +22,7 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 
 ### Python 启动器
 
-安装 MorphOpt 会同时提供桌面界面 `morphopt-ui`、命令行 `morphopt` 和 Python 启动器。三者共用同一个 C++ 可执行文件。请使用 Python 3.12 及以上版本和 PyTorch 2.9.1。[发布的 wheel](.github/CI.md) 内置私有的 TorchFEA 和 CPGEO Python 绑定及其运行库，无需单独安装这两个包。wheel 中的命令行程序静态链接 Qhull。桌面界面使用 PyVista 和 VTK 渲染。三个平台都支持 CPU，Windows 和 Linux 使用 CUDA 时需要相应的 PyTorch 和驱动。
+安装 MorphOpt 会同时提供桌面界面 `morphopt-ui`、命令行 `morphopt` 和 Python 启动器。三者共用同一个 C++ 可执行文件。请使用 Python 3.12 及以上版本和 PyTorch 2.9.1。pip 会在同一 Python 环境中自动安装 `torchfea` 和 `cpgeo`。[发布的 wheel](.github/CI.md) 中的命令行程序动态链接这两个包提供的共享库，静态链接 Qhull。桌面界面使用 PyVista 和 VTK 渲染。三个平台都支持 CPU，Windows 和 Linux 使用 CUDA 时需要相应的 PyTorch 和驱动。
 
 从软件源安装已发布的版本时，运行 `python -m pip install morphopt`。要使用当前仓库中的开发版，请先按[源码构建说明](#从源码构建)准备原生依赖，再在仓库根目录运行以下命令。
 
@@ -169,7 +169,9 @@ controller.optimize("cuda:0", 100);
 
 ### 用 Python 定义目标函数
 
-请在执行目标函数的 Python 环境中安装 MorphOpt。启动器默认使用当前解释器执行回调，独立可执行文件在 Linux 和 macOS 上查找 `python3`，在 Windows 上查找 `python.exe`。可通过 `MORPHOPT_PYTHON` 指定其他解释器。
+启动器默认使用当前解释器执行回调。独立可执行文件在 Linux 和 macOS 上查找 `python3`，在 Windows 上查找 `python.exe`。可通过 `MORPHOPT_PYTHON` 显式指定解释器。
+
+目标函数子进程从所选解释器的环境中导入 `torchfea`、`torch`、NumPy 和脚本用到的其他模块。通过 pip 安装 MorphOpt 时会自动安装标准依赖。编辑器也选用同一个解释器，即可让代码补全和实际运行使用相同的包。
 
 ```sh
 export MORPHOPT_PYTHON="$(python -c 'import sys; print(sys.executable)')"
@@ -234,23 +236,21 @@ run_dir=outputs/03_bending_actuator/03_bending_actuator_TYYYYMMDD_HHMMSS
 ```sh
 git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
 cd MorphOpt
+python -m pip install torch==2.9.1 torchfea==2.0.4 cpgeo==2.1.6
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
     -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
 cmake --build build --config Release --target morphopt -j 4
 ```
 
-首次配置时，CMake 通过 `FetchContent` 从 GitHub 浅克隆 [TorchFEA](https://github.com/sssnnn7119/torchfea) 和 [CPGEO](https://github.com/sssnnn7119/cpgeo)。本地和 CI 共用 [cmake/Dependencies.cmake](cmake/Dependencies.cmake) 中的 Git 标签。升级依赖时，修改对应的 `GIT_TAG` 并重新配置。首次拉取完成后，可传入 `-DFETCHCONTENT_UPDATES_DISCONNECTED=ON` 离线复用已有源码。
+[CMake](cmake/Dependencies.cmake) 从所选 Python 环境发现两个 SDK。MorphOpt 包含 `<torchfea.hpp>` 和 `<cpgeo.hpp>`，通过 `TorchFEA::cpp` 和 `CPGEO::cpp` 链接各自的动态库。两个库的源码和私有头文件都无需下载。原生任务运行时无需 Python、VTK 或显示服务。
 
-MorphOpt 通过 `add_subdirectory` 引入两个子项目。命令行程序静态链接 `torchfea_kernel` 和 `cpgeo_kernel`，并复用 TorchFEA 自带的 libzip 和 zlib。仅在构建 Python 包时额外编译 `torchfea_capi` 和 `cpgeo_capi` 两个动态库。原生任务无需 Python、VTK 或图形显示服务。
+### 使用独立的 C++ SDK
 
-### 使用本地源码或独立的 LibTorch SDK
-
-离线构建时，将 `TORCHFEA_SRC` 和 `CPGEO_SRC` 设为本地源码目录的绝对路径，将 `LIBTORCH_ROOT` 设为 SDK 目录。用下面的命令替换上面的配置命令。两个源码路径可以分别指定。若要使用 PyTorch，也可以将 `-DLIBTORCH_ROOT` 换成 `-DPython3_EXECUTABLE`。
+将 `TORCHFEA_PREFIX` 和 `CPGEO_PREFIX` 设为各自的 CMake 安装前缀，`LIBTORCH_ROOT` 设为与 TorchFEA 构建时版本和 ABI 匹配的 LibTorch SDK。MorphOpt 和 TorchFEA 共享 ATen 张量及其自动微分图。以下命令可替换上面的配置步骤。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-    -DFETCHCONTENT_SOURCE_DIR_TORCHFEA="$TORCHFEA_SRC" \
-    -DFETCHCONTENT_SOURCE_DIR_CPGEO="$CPGEO_SRC" \
+    -DCMAKE_PREFIX_PATH="$TORCHFEA_PREFIX;$CPGEO_PREFIX" \
     -DLIBTORCH_ROOT="$LIBTORCH_ROOT"
 ```
 
@@ -260,7 +260,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --install build --config Release --component morphopt --prefix "$INSTALL_PREFIX"
 ```
 
-直接运行已安装或已归档的程序时，将 LibTorch 等动态库所在目录加入系统搜索路径。Windows 使用 `PATH`，Linux 使用 `LD_LIBRARY_PATH`，macOS 使用 `DYLD_LIBRARY_PATH`。使用 CUDA 需准备对应的 PyTorch 或 LibTorch 和兼容的驱动。TorchFEA 在运行时按需加载 Gmsh 和 MKL。弯曲算例需要 Gmsh 4.15。如需指定库文件，可将 `TORCHFEA_GMSH_LIBRARY` 和 `PYPARDISO_MKL_RT` 设为相应文件的完整路径。未找到 MKL PARDISO 时，TorchFEA 可使用 Eigen SparseLU。
+直接运行已安装或已归档的程序时，将 TorchFEA、CPGEO、LibTorch 等动态库所在目录加入系统搜索路径。Windows 使用 `PATH`，Linux 使用 `LD_LIBRARY_PATH`，macOS 使用 `DYLD_LIBRARY_PATH`。使用 CUDA 需准备对应的 PyTorch 或 LibTorch 和兼容的驱动。TorchFEA 在运行时按需加载 Gmsh 和 MKL。弯曲算例需要 Gmsh 4.15。如需指定库文件，可将 `TORCHFEA_GMSH_LIBRARY` 和 `PYPARDISO_MKL_RT` 设为相应文件的完整路径。未找到 MKL PARDISO 时，TorchFEA 可使用 Eigen SparseLU。
 
 ### 从源码安装 Python 包
 
@@ -271,7 +271,15 @@ python -m pip install -e .
 python -m pip wheel --no-deps --wheel-dir dist .
 ```
 
-打包时自动启用 `-DMORPHOPT_PYTHON_PACKAGE=ON`，为桌面界面、后处理和自定义目标函数构建私有绑定。原生 CMake 构建默认关闭此选项。可通过 `MORPHOPT_BUILD_DIRECTORY` 指定打包使用的构建目录。运行时，启动器会定位所需的动态库，也可以通过 `MORPHOPT_EXECUTABLE` 指定替代包内程序的可执行文件。
+桌面界面、后处理和 Python 自定义目标函数直接导入当前环境中安装的包。`torchfea` 和 `cpgeo` 各自提供所需的原生动态库。可通过 `MORPHOPT_BUILD_DIRECTORY` 指定打包使用的构建目录。运行时，启动器会定位所需的动态库，也可以通过 `MORPHOPT_EXECUTABLE` 指定替代包内程序的可执行文件。
+
+如需使用尚未发布的本地版本，先在同一环境里安装构建工具、匹配的 PyTorch 和两个依赖包。下面假设三个仓库在同一父目录，依赖版本与 [pyproject.toml](pyproject.toml) 一致。关闭构建隔离可以直接使用刚安装的 SDK。
+
+```sh
+python -m pip install "setuptools>=70.1" "cmake>=3.24" wheel torch==2.9.1
+python -m pip install --no-build-isolation -e ../cpgeo -e ../torchfea
+python -m pip install --no-build-isolation -e .
+```
 
 ## 测试
 

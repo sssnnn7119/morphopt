@@ -1,6 +1,7 @@
 #include "optcore/modelparams/materialsparams.h"
 
 #include "optcore/modelparams/geometry.h"
+#include "utils/validation.h"
 
 #include <map>
 #include <set>
@@ -39,11 +40,12 @@ namespace morphopt
         require(assigned.size() == p_geometry.interfaces().size(), "Missing material assignment");
     }
 
-    void MaterialsParams::set_materials(torchfea::AssemblyDefinition &p_model) const
+    torchfea::api::AssemblyDefinition MaterialsParams::set_materials(torchfea::api::AssemblyDefinition p_model) const
     {
         for (const auto &material : this->interfaces())
         {
-            material->set_materials(p_model);
+            p_model = material->set_materials(std::move(p_model));
         }
+        return p_model;
     }
 }

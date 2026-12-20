@@ -1,4 +1,4 @@
-#include "shapeopt/surfaces/bsp_basis.h"
+#include "utils/bsp_basis.h"
 
 #include <algorithm>
 #include <stdexcept>

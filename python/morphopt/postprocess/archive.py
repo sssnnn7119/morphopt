@@ -12,7 +12,7 @@ from .history import History
 from .snapshots import SavedComponent, Snapshot, snapshot_path
 
 if TYPE_CHECKING:
-    from .._bindings import torchfea
+    import torchfea
 
 
 class OptimizationArchive:
@@ -294,7 +294,7 @@ def load_solved_model(
         tuple[torchfea.FEAController, torchfea.solver.StaticResult]: Initialized controller and
             validated solution.
     """
-    from .._bindings import torchfea
+    import torchfea
 
     controller = torchfea.load_model(model_path, devices="cpu")
     controller.initialize()

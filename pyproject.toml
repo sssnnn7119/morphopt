@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=70.1", "cmake>=3.24", "torch==2.9.1"]
+requires = ["setuptools>=70.1", "cmake>=3.24", "torch==2.9.1", "torchfea==2.0.4", "cpgeo==2.1.6"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -15,8 +15,8 @@ classifiers = [
 ]
 dependencies = [
     "torch==2.9.1",
-    "gmsh>=4.15,<4.16",
-    "mkl>=2025.0; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "torchfea==2.0.4",
+    "cpgeo==2.1.6",
     "numpy>=2.0",
     "PySide6-Essentials>=6.8,<7",
     "pyvista>=0.47.1",
@@ -40,7 +40,6 @@ include-package-data = false
 [tool.setuptools.packages.find]
 where = ["python"]
 include = ["morphopt", "morphopt.*"]
-exclude = ["morphopt._vendor*"]
 namespaces = false
 
 [tool.setuptools.package-data]

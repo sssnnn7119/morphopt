@@ -1,6 +1,7 @@
 #include "simp/update_simpmaterial.h"
 
-#include "shapeopt/surfaces/npz.h"
+#include "utils/npz.h"
+#include "utils/validation.h"
 
 #include <numbers>
 

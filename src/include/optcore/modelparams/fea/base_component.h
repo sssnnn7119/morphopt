@@ -2,9 +2,11 @@
 
 #include "optcore/modelparams/baseparam.h"
 
-#include <assembly/assembly.h>
+#include <torchfea.hpp>
 
 #include <concepts>
+#include <optional>
+#include <span>
 
 namespace morphopt
 {
@@ -16,124 +18,91 @@ namespace morphopt
     {
     public:
         const std::size_t m_parameter_count; ///< Number of adjustable columns in a task file.
-        std::shared_ptr<const torchfea::LoadParameters> m_default_parameters; ///< Native inputs for omitted loads.
+        std::optional<torchfea::api::LoadParameters> m_default_parameters; ///< Native inputs for omitted loads.
 
         /// Resolve geometry and reference point targets after registration.
         ///
         /// @param[in] p_geometry Complete assembly geometry.
         /// @param[in] p_fea Registered components and load cases.
-        virtual void validate(const GeometryParams &p_geometry, const FEAParams &p_fea) const = 0;
+        virtual void validate(const GeometryParams &p_geometry, const FEAParams &p_fea) const;
 
         /// Attach the component to the assembly for the current mesh.
         ///
-        /// @param[in,out] p_assembly Definition receiving the registered component.
-        virtual void add_to_assembly(torchfea::AssemblyDefinition &p_assembly) const = 0;
+        /// @param[in] p_assembly Definition receiving the registered component.
+        /// @return Assembly with the registered FEA definitions.
+        [[nodiscard]] virtual torchfea::api::AssemblyDefinition add_to_assembly(
+            torchfea::api::AssemblyDefinition p_assembly) const = 0;
 
-        /// Pack a flat array of amplitudes using the definition's native parameter type.
+        /// Pack adjustable task amplitudes in native Jacobian order.
         ///
-        /// @param[in] p_values Amplitudes in solver order.
-        /// @return Native inputs, or nullptr for components without loads.
-        virtual std::shared_ptr<const torchfea::LoadParameters> load_parameters(
-            const std::vector<double> &p_values) const = 0;
+        /// @param[in] p_values One amplitude for each adjustable column.
+        /// @return Native load inputs for the current case.
+        [[nodiscard]] torchfea::api::LoadParameters load_parameters(std::span<const double> p_values) const;
 
     protected:
-        /// Record the component name and task parameter layout.
+        using LoadBuilder = torchfea::api::LoadParameters (*)(std::span<const double>);
+
+        /// Record a component's endpoints and task parameter layout.
         ///
         /// @param[in] p_name Unique component name.
-        /// @param[in] p_count Number of adjustable load amplitudes.
-        BaseFEAComponent(std::string p_name, std::size_t p_count)
-            : BaseModelComponent(std::move(p_name)), m_parameter_count(p_count)
-        {
-        }
+        /// @param[in] p_points Reference points required by the definition.
+        /// @param[in] p_defaults Default amplitudes for adjustable loads.
+        /// @param[in] p_builder Native parameter factory for adjustable loads.
+        BaseFEAComponent(std::string p_name, std::vector<std::string> p_points, const std::vector<double> &p_defaults,
+                         LoadBuilder p_builder);
 
-        /// Check an endpoint against the complete component collection.
-        ///
-        /// @param[in] p_fea Registered components.
-        /// @param[in] p_name Name of the required reference point.
-        void require_reference_point(const FEAParams &p_fea, const std::string &p_name) const;
+    private:
+        std::vector<std::string> m_points; ///< Endpoints resolved after all components are registered.
+        LoadBuilder m_builder;             ///< Absent for components without adjustable amplitudes.
     };
 
     /// Share one immutable TorchFEA definition across successive meshes.
     ///
-    /// @tparam Definition Concrete reference point, boundary, constraint or load definition.
+    /// @tparam Definition Reference point, boundary, constraint or load definition.
     template <typename Definition> class FEAComponent : public BaseFEAComponent
     {
     public:
-        const std::shared_ptr<const Definition> m_definition; ///< Native target and topology.
+        const Definition m_definition; ///< Native target and topology.
 
         /// Attach the same definition to the appropriate assembly collection.
         ///
-        /// @param[in,out] p_assembly Definition of the current design.
-        void add_to_assembly(torchfea::AssemblyDefinition &p_assembly) const final
+        /// @param[in] p_assembly Definition of the current design.
+        /// @return Assembly with the registered FEA definitions.
+        [[nodiscard]] torchfea::api::AssemblyDefinition add_to_assembly(
+            torchfea::api::AssemblyDefinition p_assembly) const final
         {
-            if constexpr (std::derived_from<Definition, torchfea::LoadDefinition>)
+            if constexpr (std::same_as<Definition, torchfea::api::LoadDefinition>)
             {
-                p_assembly.set_load(this->m_definition, this->m_name);
+                p_assembly.set_load(this->m_name, this->m_definition);
             }
-            else if constexpr (std::derived_from<Definition, torchfea::BoundaryDefinition>)
+            else if constexpr (std::same_as<Definition, torchfea::api::BoundaryDefinition>)
             {
-                p_assembly.set_boundary(this->m_definition, this->m_name);
+                p_assembly.set_boundary(this->m_name, this->m_definition);
             }
-            else if constexpr (std::derived_from<Definition, torchfea::ConstraintDefinition>)
+            else if constexpr (std::same_as<Definition, torchfea::api::ConstraintDefinition>)
             {
-                p_assembly.set_constraint(this->m_definition, this->m_name);
+                p_assembly.set_constraint(this->m_name, this->m_definition);
             }
             else
             {
-                p_assembly.set_reference_point(this->m_definition, this->m_name);
+                p_assembly.set_reference_point(this->m_name, this->m_definition);
             }
-        }
-
-        /// Resolve the endpoints of reference point loads and constraints.
-        ///
-        /// @param[in] p_geometry Complete assembly geometry.
-        /// @param[in] p_fea Registered components.
-        void validate([[maybe_unused]] const GeometryParams &p_geometry, const FEAParams &p_fea) const override
-        {
-            if constexpr (requires { this->m_definition->m_rp_name; })
-            {
-                this->require_reference_point(p_fea, this->m_definition->m_rp_name);
-            }
-            else if constexpr (requires {
-                                   this->m_definition->m_rp_name1;
-                                   this->m_definition->m_rp_name2;
-                               })
-            {
-                this->require_reference_point(p_fea, this->m_definition->m_rp_name1);
-                this->require_reference_point(p_fea, this->m_definition->m_rp_name2);
-            }
-        }
-
-        /// Use the parameter type declared by the load definition.
-        ///
-        /// @param[in] p_values Amplitudes in native Jacobian column order.
-        /// @return Native inputs for a load, or nullptr for a structural component.
-        std::shared_ptr<const torchfea::LoadParameters> load_parameters(const std::vector<double> &p_values) const final
-        {
-            if constexpr (std::derived_from<Definition, torchfea::LoadDefinition>)
-            {
-                auto parameters = std::make_shared<typename Definition::Parameters>();
-                parameters->m_values = at::tensor(p_values, at::kDouble);
-                return parameters;
-            }
-            return {};
+            return p_assembly;
         }
 
     protected:
-        /// Construct the native definition once, before any mesh is generated.
+        /// Retain the native definition and its task parameter layout.
         ///
         /// @param[in] p_name Registered component name.
+        /// @param[in] p_definition Native definition owned by the component.
+        /// @param[in] p_points Required reference point names.
         /// @param[in] p_defaults Adjustable task amplitudes, empty for fixed components.
-        /// @param[in] p_args Constructor arguments for the native definition.
-        template <typename... Args>
-        FEAComponent(std::string p_name, std::vector<double> p_defaults, Args &&...p_args)
-            : BaseFEAComponent(std::move(p_name), p_defaults.size()),
-              m_definition(std::make_shared<Definition>(std::forward<Args>(p_args)...))
+        /// @param[in] p_builder Native parameter factory for adjustable loads.
+        FEAComponent(std::string p_name, Definition p_definition, std::vector<std::string> p_points = {},
+                     const std::vector<double> &p_defaults = {}, LoadBuilder p_builder = nullptr)
+            : BaseFEAComponent(std::move(p_name), std::move(p_points), p_defaults, p_builder),
+              m_definition(std::move(p_definition))
         {
-            if (!p_defaults.empty())
-            {
-                this->m_default_parameters = this->load_parameters(p_defaults);
-            }
         }
     };
 }

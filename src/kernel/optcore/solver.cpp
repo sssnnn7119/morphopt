@@ -1,5 +1,7 @@
 #include "optcore/solver.h"
 
+#include "utils/validation.h"
+
 #include <set>
 
 namespace morphopt
@@ -31,30 +33,28 @@ namespace morphopt
         }
     }
 
-    void Solver::solve(torchfea::FEAController &p_fe, const FEAParams &p_fea, const std::string &p_main) const
+    torchfea::api::FEAController Solver::solve(torchfea::api::FEAController p_fe, const FEAParams &p_fea,
+                                               const std::string &p_main) const
     {
-        torchfea::StaticOptions options;
+        torchfea::api::StaticOptions options;
         options.m_tolerance = 1e-4;
-        options.m_worker_devices.clear();
-        for (const auto &device : devices(p_main))
-        {
-            options.m_worker_devices.emplace_back(device);
-        }
-        p_fe.set_solver(std::make_unique<torchfea::StaticImplicitSolver>(options));
-        auto &solver = p_fe.get_solver();
+        options.m_worker_devices = this->devices(p_main);
+        p_fe.set_solver(options);
+        auto solver = p_fe.get_solver();
         for (const auto &group : this->m_task_step_list)
         {
-            std::optional<std::string> parent;
+            const char *parent = nullptr;
             for (const auto &step : group)
             {
                 solver.add_step(p_fea.m_work_conditions.at(step), parent);
-                parent = step;
+                parent = step.c_str();
             }
         }
         p_fe.solve();
         for (const auto &step : p_fea.m_steps)
         {
-            detail::require(solver.get_result(step).m_converged, "FEA did not converge: " + step);
+            detail::require(solver.get_result(step).get_info().m_converged, "FEA did not converge: " + step);
         }
+        return p_fe;
     }
 }

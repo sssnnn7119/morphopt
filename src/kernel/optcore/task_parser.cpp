@@ -16,7 +16,6 @@
 #include "optcore/modelparams/parts/box_part.h"
 #include "optcore/modelparams/parts/cad_part.h"
 #include "optcore/modelparams/parts/inp_part.h"
-#include "optcore/validation.h"
 #include "optcore/workspace.h"
 #include "shapeopt/objectivefuncs/boundarys.h"
 #include "shapeopt/objectivefuncs/distancesurface.h"
@@ -34,6 +33,7 @@
 #include "simp/objectivefuncs/volfrac.h"
 #include "simp/simpmaterial.h"
 #include "simp/update_simpmaterial.h"
+#include "utils/validation.h"
 
 #include <algorithm>
 #include <cctype>
@@ -45,6 +45,7 @@
 #include <numeric>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <typeinfo>
 
 namespace morphopt
@@ -65,28 +66,11 @@ namespace morphopt
 
     Controller TaskParser::parse(std::optional<ObjectiveFunction> p_objective) const
     {
-        const bool compiled = p_objective.has_value();
-        auto document = m_document;
-        auto &root = document.at("root");
-        require(text(root, "kind") == "problem", "Expected problem root");
-        const std::set<std::string> kinds{"geometry", "loads", "steps", "materials", "solver", "updater", "objective"};
-        auto nodes = Json::object();
-        History history;
-        for (auto &node : root.at("children"))
-        {
-            const auto kind = text(node, "kind");
-            require(kinds.contains(kind) && !nodes.contains(kind), "Unknown or duplicate component: " + kind);
-            auto &runtime = nodes[kind];
-            runtime = node;
-            if (kind == "geometry" || (!compiled && kind == "objective"))
-            {
-                prepare_assets(runtime, node, history);
-            }
-        }
+        auto [nodes, history] = prepare_assets(p_objective.has_value());
         auto params = parse_params(nodes);
         Solver solver(nodes.at("solver").at("params").value("task_step_list", std::vector<std::vector<std::string>>{}));
         auto updater = parse_updaters(nodes.at("updater").at("params"), params);
-        if (!compiled)
+        if (!p_objective)
         {
             const auto &settings = nodes.at("objective").at("params");
             p_objective.emplace(settings.contains("objective_function")
@@ -95,15 +79,7 @@ namespace morphopt
         }
         Controller task(text(m_document, "label"), text(m_document, "result_folder"), std::move(params),
                         std::move(solver), std::move(updater), std::move(*p_objective));
-        if (!compiled)
-        {
-            if (std::filesystem::path(task.m_result_folder).is_absolute())
-            {
-                document["result_folder"] = "outputs/" + task.m_label;
-            }
-            history.m_definition = document.dump(2) + "\n";
-            task.m_history = std::move(history);
-        }
+        task.m_history = std::move(history);
         return task;
     }
 
@@ -157,84 +133,113 @@ namespace morphopt
         return result;
     }
 
-    void TaskParser::prepare_assets(Json &p_node, Json &p_archive, History &p_history) const
+    TaskParser::PreparedTask TaskParser::prepare_assets(bool p_compiled) const
     {
-        if (p_node.at("kind") == "objective")
+        auto document = m_document;
+        auto &root = document.at("root");
+        require(text(root, "kind") == "problem", "Expected problem root");
+        auto &children = root.at("children");
+        std::set<std::string> kinds{"geometry", "loads", "steps", "materials", "solver", "updater", "objective"};
+        auto nodes = Json::object();
+        History history;
+        const auto file = [&](const std::string &p_name)
         {
-            auto &params = p_node.at("params");
-            if (!params.contains("objective_function"))
-            {
-                return;
-            }
-            auto &archived = p_archive.at("params").at("objective_function").at("variables");
-            for (auto &[name, variable] : params.at("objective_function").at("variables").items())
-            {
-                if (variable.at("type") != "python")
-                {
-                    continue;
-                }
-                require(variable.contains("file") != variable.contains("source"),
-                        "Python variable " + name + " requires exactly one of file or source");
-                fs::path filename = name + ".py";
-                if (variable.contains("file"))
-                {
-                    filename = m_directory / text(variable, "file");
-                    variable.erase("file");
-                    variable["source"] = read_asset(filename, "Python");
-                }
-                auto &saved = archived.at(name);
-                saved.erase("source");
-                saved["file"] = p_history.add_asset(filename, text(variable, "source"));
-            }
-            return;
-        }
-
-        // Keep the model readers on the original inputs and give the restart task portable names.
-        auto file = [&](Json &params, Json &saved, const char *key)
-        {
-            const auto path = (m_directory / text(params, key)).lexically_normal();
-            params[key] = path.string();
-            saved[key] = p_history.add_asset(path, path);
+            const auto path = (m_directory / p_name).lexically_normal();
+            return std::tuple{path.string(), history.add_asset(path, path)};
         };
-        auto &parts = p_node.at("children");
-        for (std::size_t i = 0; i < parts.size(); ++i)
+        for (auto &archive : children)
         {
-            auto &part = parts.at(i);
-            auto &copy = p_archive.at("children").at(i);
-            if (part.at("params").at("type") == "INPPart")
+            const auto kind = text(archive, "kind");
+            require(kinds.erase(kind) == 1, "Unknown or duplicate component: " + kind);
+            if (!p_compiled && kind == "objective" && archive.at("params").contains("objective_function"))
             {
-                file(part.at("params"), copy.at("params"), "mesh_file");
-            }
-            auto &children = part.at("children");
-            for (std::size_t j = 0; j < children.size(); ++j)
-            {
-                auto &child = children.at(j);
-                auto &params = child.at("params");
-                auto &saved = copy.at("children").at(j).at("params");
-                if (child.at("kind") == "surface" && params.at("type") == "mesh_surface")
+                auto &runtime = nodes[kind] = archive;
+                auto &variables = runtime.at("params").at("objective_function").at("variables");
+                auto &archived = archive.at("params").at("objective_function").at("variables");
+                for (auto &[name, variable] : variables.items())
                 {
-                    file(params, saved, "path_stl");
-                }
-                else if (child.at("kind") == "cad_operation" && params.at("operation_type") == "StepImport")
-                {
-                    saved.erase("filename");
-                    if (params.contains("file"))
+                    if (variable.at("type") != "python")
                     {
-                        file(params, saved, "file");
+                        continue;
                     }
-                    else
+                    require(variable.contains("file") != variable.contains("source"),
+                            "Python variable " + name + " requires exactly one of file or source");
+                    fs::path filename = name + ".py";
+                    if (variable.contains("file"))
                     {
-                        auto name = params.value("filename", "");
-                        if (name.empty())
+                        filename = m_directory / text(variable, "file");
+                        variable.erase("file");
+                        variable["source"] = read_asset(filename, "Python");
+                    }
+                    auto &saved = archived.at(name);
+                    saved.erase("source");
+                    saved["file"] = history.add_asset(filename, text(variable, "source"));
+                }
+            }
+            if (kind != "geometry")
+            {
+                continue;
+            }
+            auto &runtime = nodes[kind] = archive;
+            auto &parts = runtime.at("children");
+            for (std::size_t i = 0; i < parts.size(); ++i)
+            {
+                auto &part = parts.at(i);
+                auto &copy = archive.at("children").at(i);
+                if (part.at("params").at("type") == "INPPart")
+                {
+                    std::tie(part.at("params").at("mesh_file"), copy.at("params").at("mesh_file")) =
+                        file(text(part.at("params"), "mesh_file"));
+                }
+                auto &features = part.at("children");
+                for (std::size_t j = 0; j < features.size(); ++j)
+                {
+                    auto &child = features.at(j);
+                    auto &params = child.at("params");
+                    auto &saved = copy.at("children").at(j).at("params");
+                    if (child.at("kind") == "surface" && params.at("type") == "mesh_surface")
+                    {
+                        std::tie(params.at("path_stl"), saved.at("path_stl")) = file(text(params, "path_stl"));
+                    }
+                    else if (child.at("kind") == "cad_operation" && params.at("operation_type") == "StepImport")
+                    {
+                        saved.erase("filename");
+                        if (params.contains("file"))
                         {
-                            name = text(params, "operation_id") + ".step";
+                            std::tie(params.at("file"), saved.at("file")) = file(text(params, "file"));
                         }
-                        saved.erase("data");
-                        saved["file"] = p_history.add_asset(name, read_step(params));
+                        else
+                        {
+                            auto name = params.value("filename", "");
+                            if (name.empty())
+                            {
+                                name = text(params, "operation_id") + ".step";
+                            }
+                            saved.erase("data");
+                            saved["file"] = history.add_asset(name, read_step(params));
+                        }
                     }
                 }
             }
         }
+        if (!p_compiled)
+        {
+            if (fs::path(text(document, "result_folder")).is_absolute())
+            {
+                document["result_folder"] = "outputs/" + text(document, "label");
+            }
+            history.m_definition = document.dump(2) + "\n";
+        }
+        // Once the archive is serialized, untouched sections can be moved without copying their subtrees.
+        for (auto &node : children)
+        {
+            const auto kind = text(node, "kind");
+            if (!nodes.contains(kind))
+            {
+                nodes[kind] = std::move(node);
+            }
+        }
+        return {std::move(nodes), p_compiled ? History{} : std::move(history)};
     }
 
     Params TaskParser::parse_params(const Json &p_nodes)
@@ -253,16 +258,15 @@ namespace morphopt
         for (const auto &[name, values] : steps.items())
         {
             require(values.is_object(), "Invalid load case: " + name);
-            torchfea::WorkCondition step{name, {}};
+            torchfea::api::WorkCondition step(name);
             for (const auto &[load, fields] : values.items())
             {
                 require(params.m_feamodel.has_interface(load), "Unknown load: " + load);
                 const auto &component = params.m_feamodel.interface(load);
                 const auto amplitudes = fields.get<std::vector<double>>();
-                require(amplitudes.size() == component.m_parameter_count, "Invalid parameter count for " + load);
-                if (!amplitudes.empty())
+                if (component.m_parameter_count != 0 || !amplitudes.empty())
                 {
-                    step.m_load_parameters.emplace(load, component.load_parameters(amplitudes));
+                    step.set_load_parameters(load, component.load_parameters(amplitudes));
                 }
             }
             params.m_feamodel.add_step(std::move(step));
@@ -354,64 +358,143 @@ namespace morphopt
         }
         for (const auto &child : p_part.at("children"))
         {
-            if (child.at("kind") != "surface")
+            if (child.at("kind") == "surface")
             {
-                continue;
+                part->add_surface(parse_surface(child.at("params"), part->m_surfaceinterfaces.size(), rules));
             }
-            const auto &params = child.at("params");
-            const auto surface = text(params, "type");
-            const auto index = part->m_surfaceinterfaces.size();
-            const auto name = "surface_" + std::to_string(index);
-            if (surface == "mesh_surface")
-            {
-                require(!params.value("is_updatable", false), "STL surfaces are fixed");
-                part->add_surface(MeshSurface::initialize_from_stl_file(name, text(params, "path_stl")));
-                continue;
-            }
-            require(surface == "cpgeo_cylinder" || surface == "cpgeo_sphere" || surface == "bsp_cylinder",
-                    "Unsupported surface: " + surface);
-            const bool active = params.value("is_updatable", true);
-            const auto radius = positive(params, "r0"), size = positive(params, "seed_size");
-            const auto location = xyz(params, "init_location");
-            if (surface == "cpgeo_sphere")
-            {
-                part->add_surface(CPGEOSurface::initialize_sphere(name, active, radius, size, location));
-                continue;
-            }
-            const auto length = positive(params, "length");
-            const auto wave = params.value("perturbation_L", -1.);
-            if (surface == "cpgeo_cylinder")
-            {
-                part->add_surface(CPGEOSurface::initialize_cylinder(name, active, radius, length, size, location, wave,
-                                                                    params.at("fix_end_caps").get<bool>()));
-                continue;
-            }
-            // Derive grid divisibility from the registered symmetries before generating the net.
-            int u = 1, v = 1;
-            for (const auto *rule : rules)
-            {
-                if (rule->at("surface_index") != index)
-                {
-                    continue;
-                }
-                if (rule->at("type") == "BspRotation")
-                {
-                    u = std::lcm(u, count(rule->at("params"), "order"));
-                }
-                else if (rule->at("type") == "BspZPeriodic")
-                {
-                    v = std::lcm(v, count(rule->at("params"), "periods"));
-                }
-            }
-            part->add_surface(BspSurface::initialize_cylinder(
-                name, active, radius, length, size, u > 1 ? u : params.value("num_U_ratio", 1),
-                v > 1 ? v : params.value("num_V_ratio", 1), params.value("degree", 3), location, wave));
         }
+        // A relation may refer to a later surface, so bind rules only after all surfaces exist.
         for (const auto *rule : rules)
         {
-            bind_symmetry(*part, *rule);
+            const auto rule_type = text(*rule, "type");
+            const auto &params = rule->at("params");
+            const auto &surfaces = part->m_surfaceinterfaces;
+            const auto index = [&](const char *p_field)
+            {
+                const auto &value = rule->at(p_field);
+                require(value.is_number_integer() && value >= 0 && value < surfaces.size(),
+                        "Invalid " + std::string(p_field) + " for " + rule_type + " on " + part_name);
+                return value.get<std::size_t>();
+            };
+            const auto id = index("surface_index");
+            auto *surface = surfaces[id].get();
+            if (rule_type == "CPGEORelation" || rule_type == "BspRelation")
+            {
+                const auto target = index("related_surface_index");
+                const auto &expected = rule_type == "BspRelation" ? typeid(BspSurface) : typeid(CPGEOSurface);
+                require(typeid(*surface) == expected,
+                        "Surface type does not match " + rule_type + " on " + surface->m_name);
+                part->add_relation(
+                    SurfaceRelationConstraint(id, target, params.value("pose", std::array<double, 6>{})));
+            }
+            else if (rule_type.starts_with("Bsp"))
+            {
+                auto *bsp = dynamic_cast<BspSurface *>(surface);
+                require(bsp != nullptr, "Expected a B-spline surface for " + rule_type + " on " + surface->m_name);
+                if (rule_type == "BspMirror")
+                {
+                    bsp->add_constraint(BspMirrorConstraint{text(params, "plane"), params.value("offset", 0.)});
+                }
+                else if (rule_type == "BspRotation")
+                {
+                    bsp->add_constraint(BspRotationalSymmetryConstraint{count(params, "order")});
+                }
+                else if (rule_type == "BspZMirror")
+                {
+                    bsp->add_constraint(BspZMirrorConstraint{});
+                }
+                else if (rule_type == "BspZAntisymmetry")
+                {
+                    bsp->add_constraint(BspZAntisymmetryConstraint{});
+                }
+                else if (rule_type == "BspZPeriodic")
+                {
+                    bsp->add_constraint(BspZPeriodicityConstraint{count(params, "periods")});
+                }
+                else
+                {
+                    throw std::invalid_argument("Unsupported symmetry: " + rule_type);
+                }
+            }
+            else if (rule_type == "CPGEOMirror" || rule_type == "CPGEORotation")
+            {
+                auto *cpgeo = dynamic_cast<CPGEOSurface *>(surface);
+                require(cpgeo != nullptr, "Expected a CPGEO surface for " + rule_type + " on " + surface->m_name);
+                if (rule_type == "CPGEOMirror")
+                {
+                    cpgeo->add_constraint(
+                        CPGEOMirrorConstraint(text(params, "plane"), params.at("offset").get<double>()));
+                    continue;
+                }
+                std::array<double, 3> axis{};
+                if (params.at("axis").is_string())
+                {
+                    const auto direction = text(params, "axis");
+                    const auto dim = std::string_view("xyz").find(direction);
+                    require(direction.size() == 1 && dim < 3, "Invalid rotation axis");
+                    axis[dim] = 1;
+                }
+                else
+                {
+                    axis = xyz(params, "axis");
+                }
+                cpgeo->add_constraint(
+                    CPGEORotationalSymmetryConstraint(axis, count(params, "order"), xyz(params, "center")));
+            }
+            else
+            {
+                throw std::invalid_argument("Unsupported symmetry: " + rule_type);
+            }
         }
         return part;
+    }
+
+    std::unique_ptr<BaseSurface> TaskParser::parse_surface(const Json &p_params, std::size_t p_index,
+                                                           const std::vector<const Json *> &p_rules)
+    {
+        const auto surface = text(p_params, "type");
+        const auto name = "surface_" + std::to_string(p_index);
+        if (surface == "mesh_surface")
+        {
+            require(!p_params.value("is_updatable", false), "STL surfaces are fixed");
+            return MeshSurface::initialize_from_stl_file(name, text(p_params, "path_stl"));
+        }
+        require(surface == "cpgeo_cylinder" || surface == "cpgeo_sphere" || surface == "bsp_cylinder",
+                "Unsupported surface: " + surface);
+        const bool active = p_params.value("is_updatable", true);
+        const auto radius = positive(p_params, "r0"), size = positive(p_params, "seed_size");
+        const auto location = xyz(p_params, "init_location");
+        if (surface == "cpgeo_sphere")
+        {
+            return CPGEOSurface::initialize_sphere(name, active, radius, size, location);
+        }
+        const auto length = positive(p_params, "length");
+        const auto wave = p_params.value("perturbation_L", -1.);
+        if (surface == "cpgeo_cylinder")
+        {
+            return CPGEOSurface::initialize_cylinder(name, active, radius, length, size, location, wave,
+                                                     p_params.at("fix_end_caps").get<bool>());
+        }
+        // Derive grid divisibility from the registered symmetries before generating the net.
+        int u = 1, v = 1;
+        for (const auto *rule : p_rules)
+        {
+            if (rule->at("surface_index") != p_index)
+            {
+                continue;
+            }
+            if (rule->at("type") == "BspRotation")
+            {
+                u = std::lcm(u, count(rule->at("params"), "order"));
+            }
+            else if (rule->at("type") == "BspZPeriodic")
+            {
+                v = std::lcm(v, count(rule->at("params"), "periods"));
+            }
+        }
+        return BspSurface::initialize_cylinder(
+            name, active, radius, length, size, u > 1 ? u : p_params.value("num_U_ratio", 1),
+            v > 1 ? v : p_params.value("num_V_ratio", 1), p_params.value("degree", 3), location, wave);
     }
 
     std::shared_ptr<Part> TaskParser::parse_fixed_part(const Json &p_part, std::vector<Part::Instance> p_instances)
@@ -432,11 +515,12 @@ namespace morphopt
                                              count(settings, "mesh_order"), std::move(p_instances));
         }
         detail::require(type == "CADPart", "Unsupported part: " + type);
-        torchfea::cad::CADHistory history(positive(settings, "mesh_size"));
-        if (!exterior.empty())
-        {
-            history.m_exterior_surface = exterior;
-        }
+        const auto surface = exterior.empty() ? "extern" : exterior;
+        Json history = {{"version", 1},
+                        {"mesh_size", positive(settings, "mesh_size")},
+                        {"exterior_surface", surface},
+                        {"operations", Json::array()},
+                        {"sets", Json::array()}};
 
         // TorchFEA stores each operation's numeric arguments in constructor order.
         static const std::map<std::string, std::vector<std::string>> fields{
@@ -457,32 +541,37 @@ namespace morphopt
                 continue;
             }
             const auto &params = node.at("params");
-            torchfea::cad::CADOperation op;
-            op.m_type = text(params, "operation_type");
-            if (op.m_type == "StepImport")
+            const auto operation = text(params, "operation_type");
+            Json op = {{"type", operation},
+                       {"id", text(params, "operation_id")},
+                       {"values", Json::array()},
+                       {"inputs", Json::array()},
+                       {"step", ""}};
+            if (operation == "StepImport")
             {
-                op.m_step = read_step(params);
+                op["step"] = read_step(params);
             }
-            else if (op.m_type == "Fuse" || op.m_type == "Cut" || op.m_type == "Intersect" || op.m_type == "Fragment")
+            else if (operation == "Fuse" || operation == "Cut" || operation == "Intersect" || operation == "Fragment")
             {
-                op.m_inputs = {text(params, "object_id"), text(params, "tool_id")};
+                op["inputs"] = {text(params, "object_id"), text(params, "tool_id")};
             }
             else
             {
-                const auto args = fields.find(op.m_type);
-                detail::require(args != fields.end(), "Unsupported CAD operation: " + op.m_type);
+                const auto args = fields.find(operation);
+                detail::require(args != fields.end(), "Unsupported CAD operation: " + operation);
                 if (params.contains("input_id"))
                 {
-                    op.m_inputs.push_back(text(params, "input_id"));
+                    op["inputs"].push_back(text(params, "input_id"));
                 }
                 for (const auto &key : args->second)
                 {
-                    op.m_values.push_back(params.at(key).get<double>());
+                    op["values"].push_back(params.at(key).get<double>());
                 }
             }
-            history.add_operation(std::move(op), text(params, "operation_id"));
+            history["operations"].push_back(std::move(op));
         }
-        return std::make_shared<CADPart>(name, history, count(settings, "mesh_order"), std::move(p_instances));
+        return std::make_shared<CADPart>(name, torchfea::api::CADHistory(history.dump()), count(settings, "mesh_order"),
+                                         std::move(p_instances), surface);
     }
 
     std::unique_ptr<BaseFEAComponent> TaskParser::parse_component(const Json &p_node)
@@ -621,7 +710,7 @@ namespace morphopt
         throw std::invalid_argument("Unsupported material model: " + model);
     }
 
-    Updaters TaskParser::parse_updaters(const Json &p_settings, Params &p_params)
+    Updaters TaskParser::parse_updaters(const Json &p_settings, const Params &p_params)
     {
         Updaters updates;
         for (const auto &update : p_settings.at("geometry"))
@@ -824,86 +913,6 @@ namespace morphopt
         return update;
     }
 
-    void TaskParser::bind_symmetry(BoundaryPart &p_part, const Json &p_constraint)
-    {
-        const auto type = text(p_constraint, "type");
-        const auto &params = p_constraint.at("params");
-        const auto &surfaces = p_part.m_surfaceinterfaces;
-        const auto index = [&](const char *p_field)
-        {
-            const auto &value = p_constraint.at(p_field);
-            require(value.is_number_integer() && value >= 0 && value < surfaces.size(),
-                    "Invalid " + std::string(p_field) + " for " + type + " on " + p_part.m_name);
-            return value.get<std::size_t>();
-        };
-        const auto id = index("surface_index");
-        auto *surface = surfaces[id].get();
-        if (type == "CPGEORelation" || type == "BspRelation")
-        {
-            const auto target = index("related_surface_index");
-            const auto &expected = type == "BspRelation" ? typeid(BspSurface) : typeid(CPGEOSurface);
-            require(typeid(*surface) == expected, "Surface type does not match " + type + " on " + surface->m_name);
-            p_part.add_relation(SurfaceRelationConstraint(id, target, params.value("pose", std::array<double, 6>{})));
-        }
-        else if (type.starts_with("Bsp"))
-        {
-            auto *bsp = dynamic_cast<BspSurface *>(surface);
-            require(bsp != nullptr, "Expected a B-spline surface for " + type + " on " + surface->m_name);
-            if (type == "BspMirror")
-            {
-                bsp->add_constraint(BspMirrorConstraint{text(params, "plane"), params.value("offset", 0.)});
-            }
-            else if (type == "BspRotation")
-            {
-                bsp->add_constraint(BspRotationalSymmetryConstraint{count(params, "order")});
-            }
-            else if (type == "BspZMirror")
-            {
-                bsp->add_constraint(BspZMirrorConstraint{});
-            }
-            else if (type == "BspZAntisymmetry")
-            {
-                bsp->add_constraint(BspZAntisymmetryConstraint{});
-            }
-            else if (type == "BspZPeriodic")
-            {
-                bsp->add_constraint(BspZPeriodicityConstraint{count(params, "periods")});
-            }
-            else
-            {
-                throw std::invalid_argument("Unsupported symmetry: " + type);
-            }
-        }
-        else if (type == "CPGEOMirror" || type == "CPGEORotation")
-        {
-            auto *cpgeo = dynamic_cast<CPGEOSurface *>(surface);
-            require(cpgeo != nullptr, "Expected a CPGEO surface for " + type + " on " + surface->m_name);
-            if (type == "CPGEOMirror")
-            {
-                cpgeo->add_constraint(CPGEOMirrorConstraint(text(params, "plane"), params.at("offset").get<double>()));
-                return;
-            }
-            std::array<double, 3> axis{};
-            if (params.at("axis").is_string())
-            {
-                const auto direction = text(params, "axis");
-                const auto dim = std::string_view("xyz").find(direction);
-                require(direction.size() == 1 && dim < 3, "Invalid rotation axis");
-                axis[dim] = 1;
-            }
-            else
-            {
-                axis = xyz(params, "axis");
-            }
-            cpgeo->add_constraint(
-                CPGEORotationalSymmetryConstraint(axis, count(params, "order"), xyz(params, "center")));
-        }
-        else
-        {
-            throw std::invalid_argument("Unsupported symmetry: " + type);
-        }
-    }
-
     std::vector<std::pair<char, std::string>> TaskParser::parse_terms(const std::string &p_expression,
                                                                       const Json &p_variables)
     {
@@ -956,11 +965,11 @@ namespace morphopt
         std::vector<std::string> steps;
         std::map<std::string, Displacement> displacements;
         std::map<std::string, PythonVariable> python;
-        auto append = [](auto &p_names, const std::string &p_name)
+        const auto append_step = [&steps](const std::string &p_name)
         {
-            if (std::ranges::find(p_names, p_name) == p_names.end())
+            if (std::ranges::find(steps, p_name) == steps.end())
             {
-                p_names.push_back(p_name);
+                steps.push_back(p_name);
             }
         };
         for (const auto &[name, variable] : variables.items())
@@ -974,7 +983,7 @@ namespace morphopt
                 const auto step = text(variable, "step");
                 const auto point = text(variable, "reference_point");
                 require(p_fea.has_interface<ReferencePoint>(point), "Unknown reference point: " + point);
-                append(steps, step);
+                append_step(step);
                 displacements.emplace(name,
                                       Displacement{step, point, static_cast<int>(component - components.begin())});
             }
@@ -983,13 +992,13 @@ namespace morphopt
                 PythonVariable callback;
                 callback.m_function = text(variable, "function");
                 callback.m_source = text(variable, "source");
-                variable.at("steps").get_to(callback.m_steps);
+                callback.m_steps = variable.at("steps").get<std::vector<std::string>>();
                 std::set<std::string> seen_steps;
                 require(!callback.m_steps.empty(), "Expected distinct steps: " + name);
                 for (const auto &step : callback.m_steps)
                 {
                     require(seen_steps.insert(step).second, "Expected distinct steps: " + name);
-                    append(steps, step);
+                    append_step(step);
                 }
                 std::set<std::pair<std::string, std::size_t>> seen_loads;
                 const auto &parameters = variable.at("loads");

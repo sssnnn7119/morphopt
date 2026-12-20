@@ -1,5 +1,5 @@
 #include "shapeopt/strategies.h"
-#include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/surfaces/shape_samples.h"
 
 #include <stdexcept>
 
@@ -23,11 +23,12 @@ int main()
     blocks[1].m_area = at::ones({2}, at::kDouble);
     blocks[2].m_origin = surface.m_origin.narrow(0, 2, 1);
     blocks[2].m_area = at::ones({1}, at::kDouble);
-    SensitivityShapeUpdate{}.weight_samples(blocks);
-    if (!at::equal(surface.m_gradient, gradient) ||
-        !at::equal(surface.m_area, at::tensor({10., 4., 4.}, at::kDouble)) ||
-        !at::equal(surface.m_quadrature, at::tensor({24., 15., 15.}, at::kDouble)) ||
-        !at::equal(blocks[1].m_area, at::tensor({5., 5.}, at::kDouble)) || blocks[2].m_area.item<double>() != 1.)
+    const auto weighted = SensitivityShapeUpdate{}.weight_samples(blocks);
+    if (!at::equal(weighted[0].m_gradient, gradient) ||
+        !at::equal(weighted[0].m_area, at::tensor({10., 4., 4.}, at::kDouble)) ||
+        !at::equal(weighted[0].m_quadrature, at::tensor({24., 15., 15.}, at::kDouble)) ||
+        !at::equal(weighted[1].m_area, at::tensor({5., 5.}, at::kDouble)) || weighted[2].m_area.item<double>() != 1. ||
+        !surface.m_area.eq(2.).all().item<bool>() || !surface.m_quadrature.eq(6.).all().item<bool>())
     {
         throw std::runtime_error("Incorrect local sensitivity weights");
     }

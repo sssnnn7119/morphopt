@@ -1,6 +1,6 @@
 #include "shapeopt/barriers.h"
 
-#include "optcore/validation.h"
+#include "utils/validation.h"
 
 #include <ATen/ATen.h>
 
@@ -8,7 +8,7 @@ namespace morphopt
 {
     using at::Tensor;
 
-    std::pair<Tensor, Tensor> Barrier::penalty(const Tensor &p_z, bool p_probe, bool p_measure, int p_exponent)
+    std::tuple<Tensor, Tensor> Barrier::penalty(const Tensor &p_z, bool p_probe, bool p_measure, int p_exponent)
     {
         if (p_measure && p_z.numel())
         {

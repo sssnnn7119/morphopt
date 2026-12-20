@@ -1,11 +1,16 @@
-#include "shapeopt/surfaces/npz.h"
-#include "optcore/platform.h"
-#include "optcore/validation.h"
+#include "utils/npz.h"
+
+#include "utils/platform.h"
+#include "utils/validation.h"
 
 #include <ATen/ATen.h>
 #include <zip.h>
+
+#include <algorithm>
 #include <cstring>
+#include <memory>
 #include <sstream>
+#include <stdexcept>
 
 namespace morphopt
 {

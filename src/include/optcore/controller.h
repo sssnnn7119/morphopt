@@ -4,6 +4,7 @@
 #include "optcore/objfunc.h"
 #include "optcore/solver.h"
 #include "optcore/updaters.h"
+#include "utils/json.h"
 
 namespace morphopt
 {

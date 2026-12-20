@@ -12,9 +12,11 @@
 #include "simp/objectivefuncs/volfrac.h"
 #include "simp/simpmaterial.h"
 #include "simp/update_simpmaterial.h"
+#include "utils/tensor.h"
 
 #include <cmath>
 #include <iostream>
+#include <torchfea.hpp>
 
 using namespace morphopt;
 
@@ -24,9 +26,6 @@ using namespace morphopt;
 Controller define_task()
 {
     using std::make_unique;
-    using torchfea::cad::Box;
-    using torchfea::cad::Cut;
-    using torchfea::cad::Fuse;
 
     // 1. Set the task name and output directory.
     const std::string label = "05_gripper";
@@ -34,17 +33,28 @@ Controller define_task()
 
     // 2. Cut the opening and add the clamp, input pad and jaw in the order used by the face sets below.
     Params params;
-    torchfea::cad::CADHistory history(/*mesh_size=*/0.6);
-    history.m_exterior_surface = "extern";
-    history.add_operation(Box(0., 0., 0., 40., 20., 1.), "domain");
-    history.add_operation(Box(28., 0., 0., 12., 7., 1.), "opening");
-    history.add_operation(Cut("domain", "opening"), "cut_opening");
-    history.add_operation(Box(-1., 16., 0., 1., 4., 1.), "clamp");
-    history.add_operation(Fuse("cut_opening", "clamp"), "join_clamp");
-    history.add_operation(Box(-1., 0., 0., 1., 2., 1.), "input");
-    history.add_operation(Fuse("join_clamp", "input"), "join_input");
-    history.add_operation(Box(37., 6., 0., 3., 1., 1.), "jaw");
-    history.add_operation(Fuse("join_input", "jaw"), "join_jaw");
+    Json document = {{"version", 1},
+                     {"mesh_size", 0.6},
+                     {"exterior_surface", "extern"},
+                     {"operations", Json::array()},
+                     {"sets", Json::array()}};
+    // Box values are the lower corner followed by the three side lengths.
+    auto add_operation = [&](const char *p_type, const char *p_id, const std::vector<double> &p_values,
+                             const std::vector<std::string> &p_inputs = {})
+    {
+        document["operations"].push_back(
+            {{"type", p_type}, {"id", p_id}, {"values", p_values}, {"inputs", p_inputs}, {"step", ""}});
+    };
+    add_operation("Box", "domain", {0., 0., 0., 40., 20., 1.});
+    add_operation("Box", "opening", {28., 0., 0., 12., 7., 1.});
+    add_operation("Cut", "cut_opening", {}, {"domain", "opening"});
+    add_operation("Box", "clamp", {-1., 16., 0., 1., 4., 1.});
+    add_operation("Fuse", "join_clamp", {}, {"cut_opening", "clamp"});
+    add_operation("Box", "input", {-1., 0., 0., 1., 2., 1.});
+    add_operation("Fuse", "join_input", {}, {"join_clamp", "input"});
+    add_operation("Box", "jaw", {37., 6., 0., 3., 1., 1.});
+    add_operation("Fuse", "join_jaw", {}, {"join_input", "jaw"});
+    const torchfea::api::CADHistory history(document.dump());
     std::vector<Part::Instance> instances{{"upper", {}, {}}};
     params.m_geometry.add_part(std::make_shared<CADPart>("gripper", history, /*order=*/2, std::move(instances)));
 
@@ -68,12 +78,16 @@ Controller define_task()
     fea.add_component(make_unique<SpringToGround>("spring_1", "RP_tip"));
 
     // 5. Pull the input by one unit against a spring anchored at the initial jaw position.
-    const auto pull = std::make_shared<torchfea::PenaltyDofParameters>(
-        /*stiffness=*/at::tensor(1000., at::kDouble), /*target=*/at::tensor(-1., at::kDouble));
-    const auto spring = std::make_shared<torchfea::SpringRpPointParameters>(
-        /*stiffness=*/at::tensor(0.01, at::kDouble), /*rest_length=*/at::tensor(0., at::kDouble),
-        /*anchor=*/at::tensor({38.5, 6., 0.5}, at::kDouble));
-    fea.add_step({"close", {{"pull_x", pull}, {"spring_1", spring}}});
+    torchfea::api::WorkCondition close("close");
+    const auto pull = torchfea::api::LoadParameters::penalty_dof(
+        /*stiffness=*/torchfea::api::Tensor::scalar(1000.), /*target=*/torchfea::api::Tensor::scalar(-1.));
+    const auto rest_length = torchfea::api::Tensor::scalar(0.);
+    const auto spring = torchfea::api::LoadParameters::spring_rp_point(
+        /*stiffness=*/torchfea::api::Tensor::scalar(0.01), &rest_length,
+        /*anchor=*/torchfea::api::Tensor({38.5, 6., 0.5}, {3}));
+    close.set_load_parameters("pull_x", pull);
+    close.set_load_parameters("spring_1", spring);
+    fea.add_step(std::move(close));
     Solver solver;
 
     // 6. Start the linear B-spline density field at 30% solid throughout the design domain.
@@ -89,8 +103,8 @@ Controller define_task()
         [](const ObjectiveFunction::States &p_states, [[maybe_unused]] const DesignVariables &p_design)
     {
         const auto &state = p_states.at("close");
-        const auto &assembly = state.apply();
-        const auto motion = assembly.gc_to_rgc(state.m_gc);
+        const auto assembly = state.apply();
+        const auto motion = morphopt::to_aten(assembly.gc_to_rgc(state.get_gc()));
         const auto tip_y = motion.select(0, assembly.get_rgc_slice("RP_tip").first + 1);
         const auto input_x = motion.select(0, assembly.get_rgc_slice("RP_input").first);
         const auto value = tip_y.item<double>();

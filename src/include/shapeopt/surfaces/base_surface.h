@@ -4,19 +4,52 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace morphopt
 {
+    class SurfaceRelationConstraint;
+    namespace fs = std::filesystem;
+
     using Point = std::array<double, 3>;
     using Face = std::array<std::int32_t, 3>;
 
-    /// Common selection state of a boundary surface.
+    /// A registered boundary with its current triangulation and volume correspondence.
     class BaseSurface : public BaseModelComponent
     {
     public:
-        bool m_is_follower = false; ///< Coordinates are determined by another surface.
-        bool m_is_updatable;        ///< Include this surface in the design variables.
+        using Caps = std::array<std::vector<int64_t>, 2>; ///< Bottom and head node sets in volume order.
+
+        bool m_is_follower = false;        ///< Coordinates are determined by another surface.
+        bool m_is_updatable;               ///< Include this surface in the design variables.
+        bool m_rebuilt = false;            ///< The control net was reconstructed for this solve.
+        std::vector<Point> m_nodes;        ///< Physical boundary vertices in sampling order.
+        std::vector<Face> m_faces;         ///< Oriented triangle indices into the boundary vertices.
+        std::vector<int64_t> m_volume_ids; ///< Volume node corresponding to each boundary vertex.
+
+        /// Identify surfaces that provide named end selections.
+        ///
+        /// @return Whether both end caps are present.
+        [[nodiscard]] virtual bool has_caps() const { return false; }
+
+        /// Count the points used by the shape subproblem.
+        ///
+        /// @return Number of control points or fixed vertices.
+        [[nodiscard]] virtual int64_t control_count() const = 0;
+
+        /// Copy the point coordinates at the solved configuration.
+        ///
+        /// @return CPU double tensor with one xyz row per control or fixed vertex.
+        [[nodiscard]] virtual at::Tensor control_points() const = 0;
+
+        /// Evaluate cavity normals at the volume boundary.
+        ///
+        /// @param[in] p_controls Control coordinates or fixed vertices.
+        /// @return Unit normals in boundary sampling order.
+        [[nodiscard]] virtual at::Tensor node_normals(const at::Tensor &p_controls) const = 0;
 
     protected:
         /// Assign the part-local surface name and update flag.
@@ -26,11 +59,59 @@ namespace morphopt
         BaseSurface(const std::string &p_name, bool p_updatable);
     };
 
-    /// Surface whose geometry is parameterized by a control mesh.
+    /// Surface whose geometry is parameterized by a control net.
     class ControlPointSurface : public BaseSurface
     {
     public:
+        /// A fixed-width map from control coordinates to surface samples.
+        struct Basis
+        {
+            at::Tensor m_indices; ///< Control indices in [support, sample] order.
+            at::Tensor m_weights; ///< Fixed weights in [component, support, sample] order.
+
+            /// Gather the control field once and accumulate repeated indices in backward.
+            ///
+            /// @param[in] p_controls Differentiable coordinates in [control, xyz] order.
+            /// @return Values in [sample, component, xyz] order matching the input weights.
+            [[nodiscard]] at::Tensor operator()(const at::Tensor &p_controls) const;
+        };
+
+        /// A reusable map for one fixed stencil or multiple CPGEO support widths.
+        using BasisMap = std::function<at::Tensor(const at::Tensor &)>;
+
         double m_init_size; ///< Initial control spacing and reference sampling size.
+
+        /// Initialize or refresh the surface for the next solve.
+        ///
+        /// @param[in] p_checkpoint Optional archived control net for the first solve after resume.
+        virtual void reinitialize(const fs::path &p_checkpoint = {}) = 0;
+
+        /// Refresh this registered follower after its source has been sampled.
+        ///
+        /// @param[in] p_source Initialized surface of the same concrete type.
+        /// @param[in] p_relation Rigid transformation from source to follower.
+        virtual void follow(const ControlPointSurface &p_source, const SurfaceRelationConstraint &p_relation) = 0;
+
+        /// Resolve the two end selections after volume meshing.
+        ///
+        /// @return Volume rows on the bottom and head, empty for an uncapped surface.
+        [[nodiscard]] virtual Caps cap_nodes() const = 0;
+
+        /// Map a differentiable design to the frozen sampling sites.
+        ///
+        /// @param[in] p_controls Trial control coordinates.
+        /// @return Physical coordinates in boundary sampling order.
+        [[nodiscard]] virtual at::Tensor map_design_nodes(const at::Tensor &p_controls) const = 0;
+
+        /// Commit an accepted control net.
+        ///
+        /// @param[in] p_points CPU double coordinates in control order.
+        virtual void set_control_points(const at::Tensor &p_points) = 0;
+
+        /// Save the accepted control net for a later restart.
+        ///
+        /// @param[in] p_path Destination NPZ file.
+        virtual void save(const fs::path &p_path) const = 0;
 
     protected:
         /// Set the common properties of a control surface.

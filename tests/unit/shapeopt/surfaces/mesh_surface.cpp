@@ -1,4 +1,3 @@
-#include "shapeopt/surfaces/control_mesh.h"
 #include "shapeopt/surfaces/mesh_surface.h"
 
 #include <ATen/ATen.h>
@@ -71,12 +70,11 @@ int main()
         write_tetrahedron(file, binary);
         auto surface = morphopt::MeshSurface::initialize_from_stl_file("surface_0", file);
         std::filesystem::remove(file);
-        if (surface->m_is_updatable || surface->m_vertices.size() != 4 || surface->m_faces.size() != 4)
+        if (surface->m_is_updatable || surface->m_nodes.size() != 4 || surface->m_faces.size() != 4)
         {
             throw std::runtime_error("Expected four shared vertices in a fixed STL mesh");
         }
-        morphopt::ControlMesh mesh(*surface);
-        const auto [area, normals] = mesh.vertex_geometry();
+        const auto [area, normals] = surface->vertex_geometry();
         if (std::abs(area.sum().item<double>() - (3. + std::sqrt(3.)) / 2.) > 1e-12 ||
             !at::allclose(normals.norm(2, 1), at::ones_like(area)))
         {
@@ -86,7 +84,7 @@ int main()
         {
             for (std::size_t j = 0; j < 3; ++j)
             {
-                if (surface->m_vertices.at(surface->m_faces[i][j]) != vertices[faces[i][j]])
+                if (surface->m_nodes.at(surface->m_faces[i][j]) != vertices[faces[i][j]])
                 {
                     throw std::runtime_error("STL facet winding changed");
                 }

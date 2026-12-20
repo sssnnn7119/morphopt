@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import pyvista as pv
-from morphopt._bindings import CPGEO, torchfea
+import torchfea
+from cpgeo import CPGEO
 from morphopt.postprocess import export_design_components
 
 EXECUTABLE = "morphopt.exe" if os.name == "nt" else "morphopt"
@@ -250,6 +251,7 @@ def run(
         f"with Path({str(pids)!r}).open('a') as stream:\n    print(os.getpid(), file=stream)\n"
         f"atexit.register(Path({str(exited)!r}).write_text, str(os.getpid()))\n"
         + (source.parent / variable["file"]).read_text(encoding="utf-8")
+        + f"\nassert Path(torchfea.__file__).samefile({torchfea.__file__!r})\n"
     )
     script.write_text(code, encoding="utf-8")
     variable["file"] = str(script.relative_to(folder))

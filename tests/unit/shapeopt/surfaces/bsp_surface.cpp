@@ -4,6 +4,8 @@
 #include <torch/csrc/autograd/autograd.h>
 
 #include <cmath>
+#include <numeric>
+#include <random>
 #include <stdexcept>
 
 namespace
@@ -58,6 +60,62 @@ namespace
         {
             throw std::runtime_error("BSP cylinder normal must face outwards");
         }
+    }
+
+    /// Check volume-node order, differentiable cap centers and the retained fairness reference after restart.
+    void check_sampling()
+    {
+        auto surface = BspSurface::initialize_cylinder("boundary", true, 2., 16., 1.);
+        surface->reinitialize();
+        const auto count = surface->control_count();
+        const auto width = surface->m_columns;
+        check(count, 17 * 12);
+        check(surface->m_nodes.size(), count + 2);
+        check(surface->m_faces.size(), 2 * count);
+
+        surface->m_volume_ids.resize(surface->m_nodes.size());
+        std::iota(surface->m_volume_ids.begin(), surface->m_volume_ids.end(), int64_t{31});
+        const auto [bottom, head] = surface->cap_nodes();
+        const auto cap_size = static_cast<std::size_t>(width + 1);
+        if (!surface->has_caps() || bottom.size() != cap_size || head.size() != cap_size || bottom.front() != 31 ||
+            head.front() != 31 + count - width || bottom.back() != 31 + count || head.back() != 31 + count + 1)
+        {
+            throw std::runtime_error("BSP cap selections lost the volume node order");
+        }
+        const auto controls = surface->control_points().requires_grad_(true);
+        const auto nodes = surface->map_design_nodes(controls);
+        // At the periodic seam the bottom ring uses cubic weights [1, 4, 1] / 6 across the wrap.
+        const auto loss = nodes[width - 1][0] + nodes[-2][2] - nodes[-1][2];
+        const auto derivative = torch::autograd::grad({loss}, {controls}).front();
+        auto expected = at::zeros_like(controls);
+        expected.narrow(0, 0, 3).select(1, 0).copy_(at::tensor({1., 4., 1.}, at::kDouble) / 6.);
+        expected.narrow(0, 0, width).select(1, 2).fill_(1. / width);
+        expected.narrow(0, count - width, width).select(1, 2).fill_(-1. / width);
+        check((derivative - expected).abs().max().item<double>(), 0.);
+        const auto normals = surface->node_normals(controls);
+        const auto radial = nodes.narrow(0, 0, count).slice(1, 0, 2);
+        const auto inward = -radial / radial.norm(2, 1, true);
+        check((normals.narrow(0, 0, count).slice(1, 0, 2) - inward).abs().max().item<double>(), 0.);
+        check(normals[-2][2].item<double>(), 1.);
+        check(normals[-1][2].item<double>(), -1.);
+
+        const auto original = surface->control_points();
+        surface->set_control_points(original + at::tensor({3., 0., 0.}, at::kDouble));
+        surface->reinitialize();
+        check(surface->m_faces.size(), 2 * count);
+        check(surface->m_nodes.at(count)[0], 3.);
+        const auto path =
+            fs::temp_directory_path() / ("morphopt-bsp-" + std::to_string(std::random_device{}()) + ".npz");
+        surface->save(path);
+        auto restored = BspSurface::initialize_cylinder("boundary", true, 2., 16., 1.);
+        restored->reinitialize(path);
+        fs::remove(path);
+        if (!surface->m_initial_controls.equal(original) || !restored->m_initial_controls.equal(original) ||
+            !restored->m_controls.equal(surface->m_controls) || restored->m_faces != surface->m_faces)
+        {
+            throw std::runtime_error("BSP refresh or restart changed the reference net or topology");
+        }
+        check(restored->m_nodes.at(count)[0], 3.);
     }
 
     /// Check fixed rows, reflection, rotation and the differentiability of projected controls.
@@ -124,6 +182,7 @@ namespace
 int main()
 {
     check_basis();
+    check_sampling();
     check_symmetry();
     check_periodicity();
 }

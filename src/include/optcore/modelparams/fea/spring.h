@@ -4,14 +4,10 @@
 
 #include <cstdint>
 
-#include <assembly/loads/spring_rp_point.h>
-#include <assembly/loads/spring_rp_rp.h>
-#include <assembly/loads/penalty_dof.h>
-
 namespace morphopt
 {
     /// Axial spring between a reference point and a fixed anchor.
-    class SpringToGround : public FEAComponent<torchfea::SpringRpPointDefinition>
+    class SpringToGround : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define the load and its target.
@@ -22,7 +18,7 @@ namespace morphopt
     };
 
     /// Axial spring between two reference points.
-    class SpringBetweenRPs : public FEAComponent<torchfea::SpringRpRpDefinition>
+    class SpringBetweenRPs : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define the load and its target.
@@ -34,7 +30,7 @@ namespace morphopt
     };
 
     /// Penalty on a local generalized coordinate.
-    class PenaltyDoF : public FEAComponent<torchfea::PenaltyDofDefinition>
+    class PenaltyDoF : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define the load and its target.

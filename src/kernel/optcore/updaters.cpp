@@ -1,11 +1,13 @@
 #include "optcore/updaters.h"
 
-#include "optcore/logging.h"
+#include "utils/logging.h"
+#include "utils/validation.h"
 
 #include <ATen/ATen.h>
 #include <torch/csrc/autograd/autograd.h>
 
 #include <deque>
+#include <format>
 #include <limits>
 #include <optional>
 
@@ -141,13 +143,20 @@ namespace morphopt
         /// One fresh limited-memory optimizer per subproblem.
         struct LBFGS : BaseOpt
         {
+            /// A trial that satisfied the Armijo condition.
+            struct StepResult
+            {
+                Evaluation m_evaluation; ///< Accepted point, gradient and objective terms.
+                double m_displacement;   ///< Maximum absolute change in any coordinate.
+            };
+
             LBFGSHistory m_history; ///< Corrections under the current coefficients.
 
-            /// Attempt one step without modifying the accepted point on rejection.
+            /// Search for the next acceptable point.
             ///
-            /// @param[in,out] p_current Current evaluation, replaced on acceptance.
-            /// @return Maximum absolute displacement, zero on rejection.
-            [[nodiscard]] double step(Evaluation &p_current)
+            /// @param[in] p_current Last accepted evaluation.
+            /// @return Accepted evaluation and displacement, or no result on rejection.
+            [[nodiscard]] std::optional<StepResult> step(const Evaluation &p_current)
             {
                 const auto &gradient = p_current.m_gradient;
                 auto direction = this->m_history.inverse_hessian_product(-gradient);
@@ -173,14 +182,13 @@ namespace morphopt
                         {
                             this->m_history.observe(next - p_current.m_point, trial->m_gradient - gradient);
                         }
-                        p_current = std::move(*trial);
-                        return alpha * maximum;
+                        return StepResult{std::move(*trial), alpha * maximum};
                     }
                     alpha *= 0.2;
                     if (alpha * maximum < 1e-14)
                     {
                         this->m_history.clear();
-                        return 0.;
+                        return std::nullopt;
                     }
                 }
             }
@@ -228,8 +236,12 @@ namespace morphopt
         for (int steps = 1; steps <= this->m_max_step_iter; ++steps)
         {
             ++this->m_iteration_total;
-            const double displacement = optimizer.step(*current);
-            small = displacement < 1e-10 ? small + 1 : 0;
+            auto step = optimizer.step(*current);
+            if (step)
+            {
+                *current = std::move(step->m_evaluation);
+            }
+            small = (!step || step->m_displacement < 1e-10) ? small + 1 : 0;
             if (small > 10)
             {
                 log_message("optcore.updaters", std::format("Stopping after {} consecutive small steps.", small));

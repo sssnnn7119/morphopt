@@ -1,6 +1,8 @@
 #pragma once
 
 #include "optcore/strategies.h"
+#include "utils/json.h"
+
 #include <filesystem>
 
 #include <map>
@@ -17,8 +19,9 @@ namespace morphopt
     {
         /// Freeze the local factors before constraints cache their integration weights.
         ///
-        /// @param[in,out] p_blocks Current surfaces, controls and physical derivatives.
-        void weight_samples(std::vector<ShapeSamples> &p_blocks) const;
+        /// @param[in] p_blocks Current surfaces, controls and physical derivatives.
+        /// @return Samples with weighted integration areas and quadrature.
+        [[nodiscard]] std::vector<ShapeSamples> weight_samples(std::vector<ShapeSamples> p_blocks) const;
     };
 
     /// Tolerance schedule and penalty limits for the shape subproblem.
@@ -83,8 +86,8 @@ namespace morphopt
 
         /// Calibrate new constraints against the projected physical derivative.
         ///
-        /// @param[in,out] p_updater Trial terms and coefficients to refresh.
+        /// @param[in,out] p_updater Subproblem used to evaluate calibration probes.
         /// @param[in] p_physical Design gradient in control coordinates.
-        void constraint_weights(UpdaterBoundaryPart &p_updater, const at::Tensor &p_physical);
+        void calibrate_constraints(UpdaterBoundaryPart &p_updater, const at::Tensor &p_physical);
     };
 }

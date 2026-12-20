@@ -9,7 +9,7 @@ int main()
     FEAParams cases;
     for (const auto *name : {"A", "B", "C", "D"})
     {
-        cases.add_step({name, {}});
+        cases.add_step(torchfea::api::WorkCondition(name));
     }
     Solver solver(std::vector<std::vector<std::string>>{{"C", "B"}});
     if (solver.devices("cpu") != std::vector<std::string>{"cpu"} ||

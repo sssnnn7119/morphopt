@@ -2,7 +2,8 @@
 
 #include "codesign/offset_boundary_part.h"
 #include "shapeopt/objectivefuncs/distancesurface.h"
-#include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/surfaces/shape_samples.h"
+#include "utils/validation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -76,7 +77,7 @@ namespace morphopt
             {
                 continue;
             }
-            const auto d = (*block.m_derivatives)(p_values.m_controls[i]).unbind(1);
+            const auto d = block.m_derivatives(p_values.m_controls[i]).unbind(1);
             const auto u = i ? d[0] : -d[0];
             const auto &v = d[1];
             const auto uv = i ? d[3] : -d[3];

@@ -2,6 +2,8 @@
 
 #include "optcore/python_variable.h"
 #include "optcore/task_parser.h"
+#include "utils/platform.h"
+#include "utils/validation.h"
 
 #include <c10/core/impl/DeviceGuardImplInterface.h>
 
@@ -74,9 +76,9 @@ int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
             auto part = TaskParser::parse_part(request.at("part"), request.value("geometry", Json::array()));
             const auto output = fs::absolute(p_argv[3]);
             part->reinitialize(output.parent_path(), 0);
-            torchfea::AssemblyDefinition model;
-            part->add_to_assembly(model);
-            torchfea::FEAController(std::move(model)).save_model(output);
+            GeometryParams geometry;
+            geometry.add_part(std::move(part));
+            torchfea::api::FEAController(geometry.generate()).save_model(morphopt::detail::utf8(output));
             return 0;
         }
         std::string device, output;

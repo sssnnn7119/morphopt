@@ -9,8 +9,9 @@ from importlib.resources import files
 from pathlib import Path
 from unittest.mock import patch
 
+import cpgeo
 import morphopt
-from morphopt._bindings import cpgeo, torchfea
+import torchfea
 from morphopt.cli import _executable
 from morphopt.ui.app import create_application
 
@@ -24,8 +25,13 @@ def main() -> None:
     assert Path(morphopt.__file__).resolve().parent == installed
     assert _executable().parent == installed / "bin"
     assert (installed / "py.typed").is_file()
-    for binding in (cpgeo, torchfea):
-        assert Path(binding.__file__).resolve().is_relative_to(installed / "_vendor")
+    assert not (installed / "_vendor").exists()
+    for dependency in (cpgeo, torchfea):
+        name = dependency.__name__
+        assert f"{name}=={distribution(name).version}" in package.requires
+        root = Path(dependency.__file__).resolve().parent
+        assert not root.is_relative_to(installed)
+        assert (root / "include" / f"{name}.hpp").is_file()
     # Verify the shipped executable independently of any Python library search path.
     command = {
         "win32": ["dumpbin", "/DEPENDENTS"],
@@ -35,7 +41,7 @@ def main() -> None:
     imports = subprocess.check_output(
         [*command, _executable()], errors="replace"
     ).lower()
-    assert "torchfea" not in imports and "cpgeo" not in imports, imports
+    assert "torchfea" in imports and "cpgeo" in imports, imports
     if sys.platform == "linux":
         assert "(rpath)" not in imports and "(runpath)" not in imports, imports
     elif sys.platform == "darwin":

@@ -1,5 +1,8 @@
 #include "optcore/modelparams/parts/cad_part.h"
 
+#include "utils/tensor.h"
+#include "utils/validation.h"
+
 #include <set>
 #include <string_view>
 
@@ -12,14 +15,15 @@ namespace morphopt
         /// @param[in] p_history CAD operations and meshing controls.
         /// @param[in] p_order Interpolation order, one or two.
         /// @return Definition with C3D4 connectivity and the requested solver interpolation.
-        torchfea::PartDefinition mesh_geometry(const torchfea::cad::CADHistory &p_history, int p_order)
+        torchfea::api::PartDefinition mesh_geometry(const torchfea::api::CADHistory &p_history, int p_order)
         {
             detail::require(p_order == 1 || p_order == 2, "Invalid mesh_order");
-            auto mesh = p_history.mesh_data();
+            auto part = p_history.mesh_data().to_part(static_cast<uint8_t>(p_order));
             constexpr std::string_view prefix = "gmsh_surface_";
             std::set<int> tags;
-            for (const auto &[name, surface] : mesh.m_surfaces)
+            for (std::size_t i = 0; i < part.get_surface_count(); ++i)
             {
+                const auto name = part.get_surface_name(i);
                 if (name.starts_with(prefix))
                 {
                     tags.insert(std::stoi(name.substr(prefix.size())));
@@ -30,23 +34,22 @@ namespace morphopt
             {
                 const auto suffix = std::to_string(tag);
                 const auto face = "face_" + std::to_string(index++);
-                auto surface = mesh.m_surfaces.extract("gmsh_surface_" + suffix);
-                auto nodes = mesh.m_node_sets.extract("gmsh_nodes_" + suffix);
-                detail::require(surface && nodes, "Missing CAD selection for OCC face " + suffix);
-                surface.key() = face;
-                nodes.key() = face + "_nodes";
-                detail::require(mesh.m_surfaces.insert(std::move(surface)).inserted &&
-                                    mesh.m_node_sets.insert(std::move(nodes)).inserted,
-                                "Duplicate CAD selection for " + face);
+                const auto surface = "gmsh_surface_" + suffix;
+                const auto nodes = "gmsh_nodes_" + suffix;
+                const auto rows = to_aten(part.get_node_set(nodes));
+                part.set_surface(face, part.get_surface(surface));
+                part.set_node_set(face + "_nodes",
+                                  {rows.const_data_ptr<int64_t>(), static_cast<std::size_t>(rows.numel())});
+                part.delete_surface(surface);
+                part.delete_node_set(nodes);
             }
-            return mesh.to_part(static_cast<uint8_t>(p_order));
+            return part;
         }
     }
 
-    CADPart::CADPart(std::string p_name, const torchfea::cad::CADHistory &p_history, int p_order,
-                     std::vector<Instance> p_instances)
-        : FixedPart(std::move(p_name), p_history.m_exterior_surface, std::move(p_instances),
-                    mesh_geometry(p_history, p_order))
+    CADPart::CADPart(std::string p_name, const torchfea::api::CADHistory &p_history, int p_order,
+                     std::vector<Instance> p_instances, std::string p_exterior)
+        : FixedPart(std::move(p_name), std::move(p_exterior), std::move(p_instances), mesh_geometry(p_history, p_order))
     {
     }
 }

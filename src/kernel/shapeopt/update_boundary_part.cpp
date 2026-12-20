@@ -3,9 +3,10 @@
 #include "shapeopt/objectivefuncs/boundarys.h"
 #include "shapeopt/objectivefuncs/distancesurface.h"
 #include "shapeopt/strategies.h"
-#include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/surfaces/shape_samples.h"
+#include "utils/npz.h"
+#include "utils/validation.h"
 
-#include "shapeopt/surfaces/npz.h"
 #include <algorithm>
 #include <numbers>
 #include <set>
@@ -55,21 +56,19 @@ namespace morphopt
             weight.m_value = 1;
         }
         this->m_blocks.clear();
-        const auto &meshes = part->m_meshes;
         at::Device device(p_device);
         const bool curvature = std::ranges::any_of(this->m_constraints_funcs, &BaseConstraints::requires_curvature);
         int64_t offset = 0;
-        for (std::size_t i = 0; i < meshes.size(); ++i)
+        for (const auto &surface : part->m_surfaceinterfaces)
         {
-            const bool active = part->m_surfaceinterfaces[i]->m_is_updatable;
-            const auto n = meshes[i].control_count();
-            auto field = active ? p_gradient.narrow(0, offset, n) : Tensor{};
-            m_blocks.emplace_back(meshes[i], field, device, active, curvature);
-            m_blocks.back().m_follower = part->m_surfaceinterfaces[i]->m_is_follower;
-            if (active)
+            Tensor field;
+            if (surface->m_is_updatable)
             {
-                offset += n;
+                const auto count = surface->control_count();
+                field = p_gradient.narrow(0, offset, count);
+                offset += count;
             }
+            this->m_blocks.emplace_back(surface, field, device, curvature);
         }
         detail::require(offset == p_gradient.size(0), "Unexpected geometry gradient size");
         for (const auto &objective : m_obj_funcs)
@@ -79,7 +78,7 @@ namespace morphopt
         if (auto *strategy = dynamic_cast<const SensitivityShapeUpdate *>(m_update_strategy.get());
             strategy && !m_constraints_funcs.empty())
         {
-            strategy->weight_samples(m_blocks);
+            this->m_blocks = strategy->weight_samples(std::move(this->m_blocks));
         }
         for (const auto &constraint : this->m_constraints_funcs)
         {
@@ -111,7 +110,7 @@ namespace morphopt
         const auto target_part = part();
         for (const auto &relation : target_part->m_relations)
         {
-            relation.apply(result);
+            result.at(relation.m_target) = relation.apply(result.at(relation.m_source));
         }
         return result;
     }
@@ -172,7 +171,7 @@ namespace morphopt
             }
             auto points = accepted[i].cpu().contiguous();
             detail::require(points.isfinite().all().item<bool>(), "Nonfinite updated controls");
-            part->m_meshes[i].set_control_points(points);
+            dynamic_cast<ControlPointSurface &>(*part->m_surfaceinterfaces[i]).set_control_points(points);
         }
         this->m_blocks.clear();
         for (const auto &constraint : this->m_constraints_funcs)
@@ -195,10 +194,10 @@ namespace morphopt
         const auto step = std::to_string(p_step);
         fs::create_directories(p_folder);
         Arrays limits;
-        for (const auto &mesh : part->m_meshes)
+        for (const auto &surface : part->m_surfaceinterfaces)
         {
             limits["arr_" + std::to_string(limits.size())] =
-                at::full({mesh.control_count()}, m_max_step_length, at::kDouble);
+                at::full({surface->control_count()}, m_max_step_length, at::kDouble);
         }
         for (const auto &objective : m_obj_funcs)
         {

@@ -2,13 +2,10 @@
 
 #include "optcore/modelparams/fea/base_component.h"
 
-#include <assembly/loads/concentrate_force.h>
-#include <assembly/loads/moment.h>
-
 namespace morphopt
 {
     /// Cartesian force applied to a reference point.
-    class ConcentratedForce : public FEAComponent<torchfea::ConcentrateForceDefinition>
+    class ConcentratedForce : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define the load and its target.
@@ -19,7 +16,7 @@ namespace morphopt
     };
 
     /// Cartesian moment applied to a reference point.
-    class ConcentratedMoment : public FEAComponent<torchfea::MomentDefinition>
+    class ConcentratedMoment : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define the load and its target.

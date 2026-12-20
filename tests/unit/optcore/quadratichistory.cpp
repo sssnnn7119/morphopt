@@ -1,5 +1,5 @@
 #include "optcore/quadratichistory.h"
-#include "shapeopt/surfaces/npz.h"
+#include "utils/npz.h"
 
 #include <ATen/ATen.h>
 #include <torch/csrc/autograd/autograd.h>

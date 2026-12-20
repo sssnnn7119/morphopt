@@ -1,11 +1,7 @@
 #include "optcore/modelparams/materials/base_material.h"
 
-#include <part/elements/dimension3/c3d4.h>
-#include <part/elements/dimension3/c3d6.h>
-#include <part/elements/dimension3/c3d8.h>
-#include <part/elements/dimension3/c3d10.h>
-#include <part/elements/dimension3/c3d15.h>
-#include <part/elements/dimension3/c3d20.h>
+#include "utils/tensor.h"
+#include "utils/validation.h"
 
 namespace morphopt
 {
@@ -17,43 +13,47 @@ namespace morphopt
         detail::require(p_density > 0, "Invalid material density");
     }
 
-    std::shared_ptr<torchfea::Element3DDefinition> BaseMaterial::replace_material(
-        const torchfea::ElementDefinition &p_block, const std::shared_ptr<torchfea::MaterialDefinition> &p_law)
+    torchfea::api::ElementDefinition BaseMaterial::replace_material(const torchfea::api::ElementDefinition &p_block,
+                                                                    const torchfea::api::MaterialDefinition &p_law,
+                                                                    const std::string &p_name)
     {
-        using namespace torchfea;
-        std::shared_ptr<Element3DDefinition> block;
-        const auto type = p_block.get_type();
-        if (type == C3D4Definition::m_type)
+        using torchfea::api::ElementDefinition;
+        const auto connectivity = to_aten(p_block.get_connectivity());
+        const std::span rows(connectivity.const_data_ptr<int64_t>(), static_cast<std::size_t>(connectivity.numel()));
+        auto block = [&]()
         {
-            block = std::make_shared<C3D4Definition>(p_block.m_elems, p_law);
-        }
-        else if (type == C3D6Definition::m_type)
+            const auto type = p_block.get_type();
+            if (type == "C3D4")
+            {
+                return ElementDefinition::c3d4(rows);
+            }
+            if (type == "C3D6")
+            {
+                return ElementDefinition::c3d6(rows);
+            }
+            if (type == "C3D8")
+            {
+                return ElementDefinition::c3d8(rows);
+            }
+            if (type == "C3D10")
+            {
+                return ElementDefinition::c3d10(rows);
+            }
+            if (type == "C3D15")
+            {
+                return ElementDefinition::c3d15(rows);
+            }
+            if (type == "C3D20")
+            {
+                return ElementDefinition::c3d20(rows);
+            }
+            throw std::invalid_argument("Unsupported solid element: " + type);
+        }();
+        block.add_material(p_law, p_name);
+        for (std::size_t i = 0; i < p_block.get_energy_count(); ++i)
         {
-            block = std::make_shared<C3D6Definition>(p_block.m_elems, p_law);
-        }
-        else if (type == C3D8Definition::m_type)
-        {
-            block = std::make_shared<C3D8Definition>(p_block.m_elems, p_law);
-        }
-        else if (type == C3D10Definition::m_type)
-        {
-            block = std::make_shared<C3D10Definition>(p_block.m_elems, p_law);
-        }
-        else if (type == C3D15Definition::m_type)
-        {
-            block = std::make_shared<C3D15Definition>(p_block.m_elems, p_law);
-        }
-        else if (type == C3D20Definition::m_type)
-        {
-            block = std::make_shared<C3D20Definition>(p_block.m_elems, p_law);
-        }
-        else
-        {
-            throw std::invalid_argument("Unsupported solid element: " + std::string(type));
-        }
-        for (const auto &[name, energy] : dynamic_cast<const Element3DDefinition &>(p_block).get_energies())
-        {
-            block->add_energy(energy, name);
+            const auto name = p_block.get_energy_name(i);
+            block.add_energy(p_block.get_energy(name), name);
         }
         return block;
     }

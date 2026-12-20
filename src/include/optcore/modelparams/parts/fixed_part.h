@@ -8,15 +8,13 @@ namespace morphopt
     class FixedPart : public Part
     {
     public:
-        /// Access the cached mesh and named selections before material assignment.
-        ///
-        /// @return Mesh owned by this part.
-        [[nodiscard]] const torchfea::PartDefinition &get_part() const { return this->m_mesh; }
-
         /// Copy the cached definition for the current finite-element assembly.
         ///
-        /// @return Mesh whose material assignments may be changed independently.
-        torchfea::PartDefinition build_part() override { return this->m_mesh; }
+        /// @return Independent mesh retaining the original selections and interpolation order.
+        [[nodiscard]] torchfea::api::PartDefinition build_part() override
+        {
+            return this->m_source.get_part(this->m_name);
+        }
 
         /// Reuse the immutable source geometry without loading a design checkpoint.
         ///
@@ -40,9 +38,9 @@ namespace morphopt
         /// @param[in] p_instances Assembly placements.
         /// @param[in] p_mesh Initial linear connectivity and interpolation order.
         FixedPart(std::string p_name, std::string p_exterior, std::vector<Instance> p_instances,
-                  torchfea::PartDefinition p_mesh);
+                  torchfea::api::PartDefinition p_mesh);
 
     private:
-        const torchfea::PartDefinition m_mesh; ///< Unmodified mesh definition shared by all instances.
+        torchfea::api::AssemblyDefinition m_source; ///< TorchFEA owns the source mesh and copies it on extraction.
     };
 }

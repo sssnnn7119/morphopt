@@ -1,8 +1,8 @@
 #include "shapeopt/boundary_part.h"
 #include "shapeopt/objectivefuncs/surfacefairness.h"
 #include "shapeopt/surfaces/bsp_surface.h"
-#include "shapeopt/surfaces/grouped_basis.h"
-#include "shapeopt/surfaces/npz.h"
+#include "shapeopt/surfaces/shape_samples.h"
+#include "utils/npz.h"
 
 #include <torch/csrc/autograd/autograd.h>
 
@@ -33,7 +33,7 @@ int main()
     using namespace morphopt;
     const BoundaryPart part("part", "surface_0_All", 1., 1);
     std::shared_ptr<BspSurface> surface = BspSurface::initialize_cylinder("surface_0", true, 2., 16., 1.);
-    // Identity stencils let the five controls directly prescribe u, v, uu, uv and vv at this sample.
+    // The five controls directly prescribe u, v, uu, uv and vv at this sample.
     const auto initial = at::zeros({5, 3}, at::kDouble);
     initial[0][0] = 1.;
     initial[1][1] = 1.;
@@ -44,7 +44,7 @@ int main()
     block.m_active = true;
     block.m_bsp = surface;
     block.m_quadrature = at::tensor({2.}, at::kDouble);
-    block.m_derivatives.emplace(at::arange(5, at::kLong).view({5, 1}), at::eye(5, at::kDouble).unsqueeze(2));
+    block.m_derivatives = [](const at::Tensor &p_controls) { return p_controls.unsqueeze(0); };
     block.m_origin = initial.clone();
     block.m_origin[2][0] = 0.; // A resumed design differs from the initial parameterization.
     Fairness fairness(.25);

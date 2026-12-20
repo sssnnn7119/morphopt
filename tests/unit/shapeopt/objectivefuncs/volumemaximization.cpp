@@ -1,5 +1,5 @@
 #include "shapeopt/objectivefuncs/volumemaximization.h"
-#include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/surfaces/shape_samples.h"
 
 #include <torch/csrc/autograd/autograd.h>
 

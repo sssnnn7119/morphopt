@@ -2,13 +2,12 @@
 
 #include "optcore/modelparams/params.h"
 #include "optcore/python_variable.h"
-#include <memory>
-
-#include <controller.h>
-#include <sensitivity/sensitivity_analyzer.h>
+#include "utils/json.h"
 
 #include <filesystem>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -36,14 +35,14 @@ namespace morphopt
         ///
         /// @param[in] p_states Equilibria keyed by load case.
         /// @return Scalar translation or rotation.
-        at::Tensor operator()(const std::map<std::string, torchfea::StaticSensitivityState> &p_states) const;
+        at::Tensor operator()(const std::map<std::string, torchfea::api::StaticSensitivityState> &p_states) const;
     };
 
     /// Scalar objective evaluated on differentiable design and equilibrium states.
     class ObjectiveFunction
     {
     public:
-        using States = std::map<std::string, torchfea::StaticSensitivityState>;
+        using States = std::map<std::string, torchfea::api::StaticSensitivityState>;
 
         /// A native callback may return just its scalar or also report signed contributions.
         struct Result
@@ -72,9 +71,9 @@ namespace morphopt
 
         std::vector<std::pair<char, std::string>> m_terms; ///< Signed terms sent to the Python process.
 
-        std::unique_ptr<torchfea::FEAController> m_fe; ///< Live controller, empty before the first solve.
-        double m_value = 0;                            ///< Current objective value.
-        Json m_metrics;                                ///< Named scalar responses for the history row.
+        std::optional<torchfea::api::FEAController> m_fe; ///< Live controller, empty before the first solve.
+        double m_value = 0;                               ///< Current objective value.
+        Json m_metrics;                                   ///< Named scalar responses for the history row.
 
         /// Define a differentiable C++ scalar directly on the selected equilibria.
         ///
@@ -106,8 +105,8 @@ namespace morphopt
         /// @param[in] p_folder Archive shared with the optional Python process.
         /// @param[in] p_step One-based archive index.
         /// @return Total derivatives in the original component order and shapes.
-        DesignVariables design_gradient(const torchfea::AssemblyDefinition &p_definition,
-                                        const std::vector<torchfea::StaticResult> &p_results,
+        DesignVariables design_gradient(const torchfea::api::AssemblyDefinitionView &p_definition,
+                                        const std::vector<torchfea::api::StaticResult> &p_results,
                                         const DesignVariables &p_design, const ApplyDesign &p_apply,
                                         const std::filesystem::path &p_folder, int p_step);
 
@@ -123,7 +122,7 @@ namespace morphopt
         /// @param[in] p_folder Model and results directory.
         /// @param[in] p_step One-based iteration number.
         /// @param[in] p_steps Load cases in declaration order.
-        void save(const std::filesystem::path &p_folder, int p_step, const std::vector<std::string> &p_steps) const;
+        void save(const std::filesystem::path &p_folder, int p_step, const std::vector<std::string> &p_steps);
 
     private:
         Function m_function; ///< Required for every native objective, including parsed expressions.

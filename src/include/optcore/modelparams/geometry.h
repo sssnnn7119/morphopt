@@ -23,7 +23,7 @@ namespace morphopt
         /// Generate parts and instances for the current design.
         ///
         /// @return Editable TorchFEA assembly definition.
-        torchfea::AssemblyDefinition generate();
+        [[nodiscard]] torchfea::api::AssemblyDefinition generate();
 
     private:
         std::map<std::string, std::string> m_instance_parts; ///< Instance name to owning part name.

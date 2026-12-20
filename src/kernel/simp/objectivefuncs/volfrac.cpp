@@ -1,5 +1,7 @@
 #include "simp/objectivefuncs/volfrac.h"
 
+#include "utils/validation.h"
+
 namespace morphopt
 {
     VolFrac::VolFrac(double p_min, double p_max, std::string p_elementname, double p_penalty)

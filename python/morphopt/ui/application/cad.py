@@ -7,8 +7,8 @@ import json
 from pathlib import Path
 
 import numpy as np
+from torchfea import cad
 
-from ..._bindings import cad
 from ..model.node_types.cad import StepImportOperationNode
 from ..model.node_types.parts import BoundaryPartNode, CADPartNode
 from ..model.node_types.surfaces import MeshSurfaceNode

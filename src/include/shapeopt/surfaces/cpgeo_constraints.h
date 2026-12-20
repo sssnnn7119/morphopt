@@ -1,6 +1,6 @@
 #pragma once
 
-#include <types/coordinates.h>
+#include <cpgeo.hpp>
 
 #include <array>
 #include <string>
@@ -10,7 +10,7 @@ namespace morphopt
     /// One generator of a finite symmetry group on a control surface.
     struct CPGEOSymmetryConstraint
     {
-        cpgeo::AffineTransform m_transform; ///< Row-major 3 by 4 affine transform.
+        cpgeo::api::AffineTransform m_transform; ///< Row-major 3 by 4 affine transform.
     };
 
     /// Reflection about a coordinate plane.

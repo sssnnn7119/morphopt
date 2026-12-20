@@ -1,12 +1,30 @@
 #include "shapeopt/objectivefuncs/shapederivative.h"
 #include "shapeopt/objectivefuncs/volumemaximization.h"
+#include "shapeopt/surfaces/cpgeo_surface.h"
 #include "shapeopt/update_boundary_part.h"
 #include "shapeopt/strategies.h"
+
+#include <ATen/ops/ones.h>
 #include <iostream>
 
-/// Verify the lifetime of an updater detached from its model.
+namespace
+{
+    /// A quadratic whose first normalized step reaches its exact minimum.
+    struct QuadraticUpdater final : morphopt::UpdaterBoundaryPart
+    {
+        using UpdaterBoundaryPart::UpdaterBoundaryPart;
+
+        /// Evaluate the unpenalized quadratic.
+        ///
+        /// @param[in] p_x Trial increment.
+        /// @return Scalar squared norm as the sole objective.
+        std::vector<at::Tensor> closure(const at::Tensor &p_x, bool, bool) override { return {p_x.square().sum()}; }
+    };
+}
+
+/// Verify line search acceptance, rejection and updater lifetime.
 ///
-/// @return Zero if releasing the last owner invalidates the updater safely.
+/// @return Zero if the last accepted point and target ownership are preserved.
 int main()
 {
     using namespace morphopt;
@@ -20,6 +38,17 @@ int main()
         geometry.add_part(std::move(part));
         const auto &owner = geometry.interface_ptr("actuator");
         observed = owner;
+        QuadraticUpdater quadratic(std::static_pointer_cast<BoundaryPart>(owner), 20, 1.,
+                                   std::make_unique<FixedUpdate>());
+        const auto origin = at::ones({1}, at::kDouble);
+        const auto minimum = quadratic.solve_subproblem(origin);
+        // One accepted step followed by eleven rejections of the stationary trial.
+        if (minimum.item<double>() != 0 || origin.item<double>() != 1 ||
+            quadratic.history_data().at("iterations") != 12 || !quadratic.solve_subproblem(minimum).is_same(minimum))
+        {
+            throw std::runtime_error("Rejected trials changed the accepted point or stopping rule");
+        }
+
         detached =
             std::make_unique<UpdaterBoundaryPart>(std::static_pointer_cast<BoundaryPart>(owner), 2, .1,
                                                   std::make_unique<AdaptiveShapeUpdate>(2, .05, .01, .01, .02, 5.));

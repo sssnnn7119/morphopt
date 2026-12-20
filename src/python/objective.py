@@ -8,7 +8,6 @@ import math
 import os
 import sys
 from dataclasses import replace
-from importlib.util import find_spec
 from pathlib import Path
 
 
@@ -244,14 +243,4 @@ def serve(folder, request_fd, reply_fd):
 if __name__ == "__main__":
     directory = Path(__file__).parent
     sys.stderr = (directory / "error.log").open("w", encoding="utf-8", buffering=1)
-    # Preserve the callback import path previously supplied by Python's -c mode.
-    if not sys.flags.safe_path:
-        sys.path[0] = ""
-    # Only this isolated interpreter exposes the bundled packages under the
-    # public names used by user scripts, including their nested submodules.
-    package = find_spec("morphopt")
-    if package and package.origin:
-        bindings = Path(package.origin).with_name("_vendor")
-        if bindings.is_dir():
-            sys.path.insert(0, str(bindings))
     serve(directory, int(sys.argv[1]), int(sys.argv[2]))

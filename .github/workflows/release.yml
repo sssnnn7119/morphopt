@@ -136,21 +136,21 @@ jobs:
         run: |
           cmake -S build/deps/qhull -B build/qhull -DCMAKE_BUILD_TYPE=Release
           cmake --build build/qhull --target qhullstatic_r
-      - name: Fetch tagged kernels and build the CLI, Python bindings, examples and tests
+      - name: Install the SDK wheels and build the CLI, examples and tests
         run: |
           python scripts/ci/configure.py ${{ matrix.arch }}
           cmake --build build/ci
       - name: Package the tested build
         env:
           MORPHOPT_BUILD_DIRECTORY: ${{ github.workspace }}/build/ci
-          CMAKE_ARGS: -DBUILD_TESTING=ON -DFETCHCONTENT_UPDATES_DISCONNECTED=ON
+          CMAKE_ARGS: -DBUILD_TESTING=ON
         run: python -m build --wheel --no-isolation --outdir wheels
       - name: Check Linux ABI and repair the wheel
         if: runner.os == 'Linux'
         run: |
           python -m pip install auditwheel patchelf
           auditwheel repair --plat manylinux_2_39_x86_64 --wheel-dir dist \
-            --exclude 'libtorch*.so*' --exclude 'libc10*.so*' wheels/*.whl
+            --exclude 'libtorch*.so*' --exclude 'libc10*.so*' --exclude 'libcpgeo.so*' wheels/*.whl
       - name: Stage the native Windows or macOS wheel
         if: runner.os != 'Linux'
         run: mkdir -p dist && cp wheels/*.whl dist/

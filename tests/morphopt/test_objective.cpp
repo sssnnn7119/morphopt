@@ -3,12 +3,11 @@
 #include "optcore/modelparams/fea/reference_point.h"
 #include "optcore/modelparams/fea/spring.h"
 #include "optcore/task_parser.h"
+#include "utils/platform.h"
+#include "utils/tensor.h"
 
-#include <controller.h>
-#include <part/elements/dimension3/c3d4.h>
-#include <part/elements/materials/yeoh.h>
-#include <topology/fskew_penalty.h>
-#include <topology/weighted_material.h>
+#include <torchfea.hpp>
+#include <ATen/ATen.h>
 
 #include <iostream>
 #include <iomanip>
@@ -28,17 +27,22 @@ namespace
             std::make_unique<ReferencePointBoundaryCondition>("guide", "tip", std::vector<int64_t>{1, 2, 3, 4, 5}));
         fea.add_component(std::make_unique<SpringToGround>("anchor", "tip"));
         fea.add_component(std::make_unique<ConcentratedForce>("force", "tip"));
-        auto anchor = std::make_shared<torchfea::SpringRpPointParameters>(
-            at::tensor(2., at::kDouble), at::tensor(1., at::kDouble), at::tensor({1., 0., 0.}, at::kDouble));
-        auto force = std::make_shared<torchfea::ConcentrateForceParameters>(at::tensor({.2, 0., 0.}, at::kDouble));
-        fea.add_step({"pull", {{"anchor", anchor}, {"force", force}}});
-        torchfea::AssemblyDefinition definition;
-        fea.add_to_assembly(definition);
-        torchfea::FEAController model(std::move(definition));
+        using torchfea::api::LoadParameters;
+        using torchfea::api::Tensor;
+        torchfea::api::WorkCondition step("pull");
+        const auto length = Tensor::scalar(1.);
+        step.set_load_parameters(
+            "anchor", LoadParameters::spring_rp_point(Tensor::scalar(2.), &length, Tensor({1., 0., 0.}, {3})));
+        step.set_load_parameters("force", LoadParameters::concentrate_force(Tensor({.2, 0., 0.}, {3})));
+        fea.add_step(std::move(step));
+        const auto definition = fea.add_to_assembly({});
+        torchfea::api::FEAController model(definition);
         model.get_solver().add_step(fea.m_work_conditions.at("pull"));
-        const auto results = model.solve();
-        model.save_model(p_folder / "femodel_3.tfea");
-        results.front().save(p_folder / "result_pull_iter_3.tres");
+        model.solve();
+        std::vector<torchfea::api::StaticResult> results;
+        results.push_back(model.get_solver().get_result("pull"));
+        model.save_model(morphopt::detail::utf8(p_folder / "femodel_3.tfea"));
+        results.front().save(morphopt::detail::utf8(p_folder / "result_pull_iter_3.tres"));
         // Here ux = Px - x0 - L0 + F/k, so d(ux)/dL0 = -1 and d(ux)/dPx = +1.
         PythonVariable callback{"response",
                                 "def response(states):\n"
@@ -62,8 +66,8 @@ namespace
                                     {{'+', "response"}, {'+', "other"}});
         objective.validate(fea);
         const auto design = params.obtain_design_sensitivity_vars();
-        const auto bind = [&](torchfea::AssemblyDefinition &assembly, const DesignVariables &variables)
-        { params.modify_assembly(variables, assembly); };
+        const auto bind = [&](torchfea::api::AssemblyDefinition assembly, const DesignVariables &variables)
+        { return params.modify_assembly(variables, std::move(assembly)); };
         const auto gradient = objective.design_gradient(model.get_definition(), results, design, bind, p_folder, 3);
         if (std::abs(objective.m_value - .1) > 1e-10 ||
             std::abs(gradient["feamodel/tip"][0].item<double>() + 1.) > 1e-10)
@@ -80,32 +84,43 @@ namespace
     void check_weighted_law(const std::filesystem::path &p_folder, morphopt::ObjectiveFunction &p_native,
                             morphopt::ObjectiveFunction &p_mixed)
     {
-        auto model = torchfea::FEAController::load_model(p_folder / "femodel_1.tfea", {at::kCPU});
+        auto origin =
+            torchfea::api::FEAController::load_model(morphopt::detail::utf8(p_folder / "femodel_1.tfea"), {"cpu"});
         morphopt::DesignVariables design;
         design.insert("materials/compound", at::tensor({.35, .1, .02, 4.8, .8, .05}, at::kDouble));
-        const auto bind = [](torchfea::AssemblyDefinition &assembly, const morphopt::DesignVariables &variables)
+        const auto bind = [](torchfea::api::AssemblyDefinition assembly, const morphopt::DesignVariables &variables)
         {
-            using namespace torchfea;
-            using namespace torchfea::topology;
+            using namespace torchfea::api;
+            using morphopt::to_torchfea;
             const auto &x = variables["materials/compound"];
-            auto part = std::make_shared<PartDefinition>(*assembly.get_parts().at("actuator"));
+            auto part = assembly.get_part("actuator");
             // Quadratic interpolation gives a nonzero Hessian to the skew penalty.
-            part->m_order = 2;
-            auto block = std::make_shared<C3D4Definition>(part->get_elements().at("C3D4")->m_elems);
-            block->add_material(WeightedMaterialDefinition(YeohDefinition(YeohParameters(x[0], x[1], x[2], x[3])),
-                                                           WeightedMaterialParameters(x[4])),
-                                "matrix");
-            block->add_energy(FSkewPenaltyDefinition(FSkewPenaltyParameters(x[5])), "void");
-            part->set_element(std::move(block), "C3D4");
-            assembly.set_part(std::move(part), "actuator");
+            part.set_order(2);
+            const auto rows = part.get_element("C3D4").get_connectivity().copy_indices_to_cpu();
+            auto block = ElementDefinition::c3d4(rows);
+            const auto law =
+                MaterialDefinition::yeoh(to_torchfea(x[0]), to_torchfea(x[1]), to_torchfea(x[2]), to_torchfea(x[3]));
+            block.add_material(MaterialDefinition::weighted_material(law, to_torchfea(x[4])), "matrix");
+            block.add_energy(ElementEnergyDefinition::f_skew_penalty(to_torchfea(x[5])), "void");
+            part.set_element("C3D4", block);
+            assembly.set_part("actuator", part);
+            return assembly;
         };
-        auto &definition = model->get_definition();
-        bind(definition, design);
-        const auto results = model->solve();
-        model->save_model(p_folder / "femodel_2.tfea");
-        for (const auto &result : results)
+        const auto definition = bind(origin.get_definition().clone(), design);
+        const auto source = origin.get_solver();
+        torchfea::api::FEAController model(definition, source.get_options());
+        const auto solver = model.get_solver();
+        for (const auto &step : p_native.m_steps)
         {
-            result.save(p_folder / ("result_" + result.m_work_condition.m_name + "_iter_2.tres"));
+            model.get_solver().add_step(source.get_step(step));
+        }
+        model.solve();
+        model.save_model(morphopt::detail::utf8(p_folder / "femodel_2.tfea"));
+        std::vector<torchfea::api::StaticResult> results;
+        for (const auto &step : p_native.m_steps)
+        {
+            results.push_back(solver.get_result(step));
+            results.back().save(morphopt::detail::utf8(p_folder / ("result_" + step + "_iter_2.tres")));
         }
         const auto native = p_native.design_gradient(definition, results, design, bind, p_folder, 2);
         const auto mixed = p_mixed.design_gradient(definition, results, design, bind, p_folder, 2);
@@ -132,14 +147,16 @@ int main(int p_argc, char **p_argv)
         auto native = morphopt::TaskParser(p_argv[1]).parse();
         auto mixed = morphopt::TaskParser(p_argv[2]).parse();
         const std::filesystem::path folder = p_argv[3];
-        auto model = torchfea::FEAController::load_model(folder / "femodel_1.tfea", {at::kCPU});
-        std::vector<torchfea::StaticResult> results;
+        auto model =
+            torchfea::api::FEAController::load_model(morphopt::detail::utf8(folder / "femodel_1.tfea"), {"cpu"});
+        std::vector<torchfea::api::StaticResult> results;
         for (const auto &step : native.m_params.m_feamodel.m_steps)
         {
-            results.push_back(torchfea::StaticResult::load(folder / ("result_" + step + "_iter_1.tres")));
+            results.push_back(torchfea::api::StaticResult::load(
+                morphopt::detail::utf8(folder / ("result_" + step + "_iter_1.tres"))));
         }
-        const auto &definition = model->get_definition();
-        const auto &nodes = definition.get_parts().at("actuator")->m_parameters.m_nodes;
+        const auto definition = model.get_definition();
+        const auto nodes = morphopt::to_aten(definition.get_part("actuator").get_nodes());
         morphopt::DesignVariables design;
         morphopt::ApplyDesign apply;
         if (p_argc == 4)
@@ -147,9 +164,9 @@ int main(int p_argc, char **p_argv)
             design.insert("geometry/actuator", nodes);
             auto extra = native.m_params.obtain_design_sensitivity_vars();
             design.update(extra);
-            apply = [&](auto &assembly, const auto &vars)
+            apply = [&](auto assembly, const auto &vars)
             {
-                assembly.set_part_parameters("actuator", torchfea::PartParameters(vars["geometry/actuator"]));
+                assembly.set_part_parameters("actuator", morphopt::to_torchfea(vars["geometry/actuator"]));
                 morphopt::DesignVariables others;
                 for (const auto &item : vars)
                 {
@@ -158,7 +175,7 @@ int main(int p_argc, char **p_argv)
                         others.insert(item.key(), item.value());
                     }
                 }
-                native.m_params.modify_assembly(others, assembly);
+                return native.m_params.modify_assembly(others, std::move(assembly));
             };
         }
         else
@@ -166,18 +183,18 @@ int main(int p_argc, char **p_argv)
             design.insert("geometry/height", nodes[3][2]);
             design.insert("materials/material_1", at::tensor({0.482, 4.8}, at::kDouble));
             design.insert("feamodel/RP_1", at::tensor({1., 0., 1.}, at::kDouble));
-            apply = [&](auto &assembly, const auto &vars)
+            apply = [&](auto assembly, const auto &vars)
             {
                 const auto &height = vars["geometry/height"];
                 const auto &material = vars["materials/material_1"];
                 auto positions = nodes.clone();
                 positions.index_put_({3, 2}, height);
-                assembly.set_part_parameters("actuator", torchfea::PartParameters(positions));
+                assembly.set_part_parameters("actuator", morphopt::to_torchfea(positions));
                 auto rubber = at::stack({material[0] + 0.1 * (height.square() - 1.), material[1]});
                 morphopt::DesignVariables bound;
                 bound.insert("materials/material_1", rubber);
                 bound.insert("feamodel/RP_1", vars["feamodel/RP_1"]);
-                native.m_params.modify_assembly(bound, assembly);
+                return native.m_params.modify_assembly(bound, std::move(assembly));
             };
         }
         auto a = native.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
@@ -187,7 +204,8 @@ int main(int p_argc, char **p_argv)
             auto ry = [](const auto &state)
             {
                 const auto &assembly = state.apply();
-                return assembly.gc_to_rgc(state.m_gc).select(0, assembly.get_rgc_slice("RP_1").first + 4);
+                return morphopt::to_aten(assembly.gc_to_rgc(state.get_gc()))
+                    .select(0, assembly.get_rgc_slice("RP_1").first + 4);
             };
             return -ry(states.at("load_case_1")) + ry(states.at("load_case_2"));
         };
@@ -313,7 +331,8 @@ int main(int p_argc, char **p_argv)
         variable.m_loads = {{"pressure_1", 0}};
         auto jac = mixed.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
         Objective jacobian({"load_case_1"}, [](const Objective::States &states, const morphopt::DesignVariables &)
-                           { return states.at("load_case_1").m_jacobian.at("pressure_1")[0][0]; }, {"pressure_1"});
+                           { return morphopt::to_aten(states.at("load_case_1").get_jacobian("pressure_1"))[0][0]; },
+                           {"pressure_1"});
         auto cpp_jac = jacobian.design_gradient(definition, results, design, apply, folder, 1);
         if (!at::allclose(cpp_jac["geometry/height"], jac["geometry/height"], 1e-7, 1e-10))
         {

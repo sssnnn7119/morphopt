@@ -30,14 +30,16 @@ namespace morphopt
 
         /// Connect each cavity's boundary triangles to its successive offset layers.
         ///
-        /// @return Unpromoted C3D4 and C3D6 blocks with the requested interpolation order.
-        torchfea::PartDefinition build_part() override;
+        /// @return Tetrahedral core and wedge layers with their named selections.
+        [[nodiscard]] torchfea::api::PartDefinition build_part() override;
 
         /// Re-evaluate wedge coordinates including derivatives of the surface normals.
         ///
         /// @param[in] p_design Differentiable control coordinates of updatable surfaces.
-        /// @param[in,out] p_model Local assembly for the adjoint evaluation.
-        void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const override;
+        /// @param[in] p_model Local assembly for the adjoint evaluation.
+        /// @return Assembly with the differentiable design applied.
+        [[nodiscard]] torchfea::api::AssemblyDefinition modify_assembly(
+            const at::Tensor &p_design, torchfea::api::AssemblyDefinition p_model) const override;
 
     private:
         std::vector<int64_t> m_cavity_ids; ///< Base rows in surface and node sampling order.

@@ -1,7 +1,7 @@
 #include "optcore/history.h"
 
-#include "optcore/platform.h"
-#include "optcore/validation.h"
+#include "utils/platform.h"
+#include "utils/validation.h"
 
 #include <algorithm>
 #include <ctime>
@@ -17,34 +17,11 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#endif
 #endif
 
 namespace morphopt
 {
     namespace fs = std::filesystem;
-
-    namespace detail
-    {
-        /// Publish a complete file without exposing partial data.
-        ///
-        /// @param[in] p_path Destination in the current run.
-        /// @param[in] p_content Serialized contents.
-        void publish(const fs::path &p_path, const std::string &p_content)
-        {
-            auto temporary = p_path;
-            temporary += ".tmp";
-            std::ofstream output;
-            output.exceptions(std::ios::failbit | std::ios::badbit);
-            output.open(temporary, std::ios::binary);
-            output << p_content;
-            output.close();
-            fs::rename(temporary, p_path);
-        }
-
-    }
 
     History::RunLock::RunLock(const fs::path &p_root)
     {
@@ -80,33 +57,6 @@ namespace morphopt
 
     namespace
     {
-        /// Locate the running binary even when invoked via PATH or a symlink.
-        fs::path executable()
-        {
-#ifdef _WIN32
-            std::wstring path(512, L'\0');
-            for (;;)
-            {
-                const auto size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-                detail::require(size != 0, "Cannot locate running executable");
-                if (size < path.size())
-                {
-                    path.resize(size);
-                    return path;
-                }
-                path.resize(path.size() * 2);
-            }
-#elif defined(__APPLE__)
-            uint32_t size = 0;
-            _NSGetExecutablePath(nullptr, &size);
-            std::vector<char> path(size);
-            detail::require(_NSGetExecutablePath(path.data(), &size) == 0, "Cannot locate running executable");
-            return fs::canonical(path.data());
-#else
-            return fs::canonical("/proc/self/exe");
-#endif
-        }
-
         /// Retain a committed prefix, either in place or in a separate archive.
         ///
         /// @param[in] p_source Locked run's log directory.
@@ -235,9 +185,9 @@ namespace morphopt
             fs::create_directories(root / dir);
         }
 #ifdef _WIN32
-        fs::copy_file(executable(), root / "scripts/morphopt/morphopt.exe");
+        fs::copy_file(detail::executable(), root / "scripts/morphopt/morphopt.exe");
 #else
-        fs::copy_file(executable(), root / "scripts/morphopt/morphopt");
+        fs::copy_file(detail::executable(), root / "scripts/morphopt/morphopt");
 #endif
         if (m_definition.empty())
         {

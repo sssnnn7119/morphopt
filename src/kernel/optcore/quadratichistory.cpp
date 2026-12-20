@@ -1,7 +1,7 @@
 #include "optcore/quadratichistory.h"
 
-#include "optcore/validation.h"
-#include "shapeopt/surfaces/npz.h"
+#include "utils/npz.h"
+#include "utils/validation.h"
 
 #include <ATen/ATen.h>
 #include <algorithm>

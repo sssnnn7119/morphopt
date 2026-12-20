@@ -5,13 +5,10 @@
 #include <string>
 #include <vector>
 
-#include <assembly/boundarys/boundary_condition.h>
-#include <assembly/boundarys/boundary_condition_rp.h>
-
 namespace morphopt
 {
     /// Constrained translational components of a node set.
-    class BoundaryCondition : public FEAComponent<torchfea::BoundaryConditionDefinition>
+    class BoundaryCondition : public FEAComponent<torchfea::api::BoundaryDefinition>
     {
     public:
         /// Define a BoundaryCondition component.
@@ -31,7 +28,7 @@ namespace morphopt
     };
 
     /// Constrain selected translation or rotation components of a reference point.
-    class ReferencePointBoundaryCondition : public FEAComponent<torchfea::BoundaryConditionRpDefinition>
+    class ReferencePointBoundaryCondition : public FEAComponent<torchfea::api::BoundaryDefinition>
     {
     public:
         /// Define a reference point support.

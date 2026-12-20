@@ -1,6 +1,5 @@
 #pragma once
 
-#include "optcore/validation.h"
 #include "shapeopt/objectivefuncs/basefuncs.h"
 
 #include <cstddef>

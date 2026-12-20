@@ -1,15 +1,13 @@
 #include "optcore/modelparams/materialsparams.h"
-#include "shapeopt/surfaces/npz.h"
 #include "simp/objectivefuncs/boundarys.h"
 #include "simp/objectivefuncs/densityfield.h"
 #include "simp/objectivefuncs/sensitivity.h"
 #include "simp/objectivefuncs/volfrac.h"
 #include "simp/update_simpmaterial.h"
+#include "utils/npz.h"
+#include "utils/tensor.h"
 
-#include <assembly/assembly.h>
-#include <part/elements/dimension3/c3d4.h>
-#include <topology/fskew_penalty.h>
-#include <topology/weighted_material.h>
+#include <ATen/ATen.h>
 #include <torch/csrc/autograd/autograd.h>
 
 #include <chrono>
@@ -49,19 +47,19 @@ namespace
     void check_mapping(const std::shared_ptr<SIMP_BSPFieldMaterials> &p_material)
     {
         const auto nodes = at::tensor({0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1.}, at::kDouble).view({4, 3});
-        torchfea::PartDefinition part(torchfea::PartParameters(nodes), 2);
-        part.add_element(torchfea::C3D4Definition({{0, 1, 2, 3}}), "C3D4");
-        torchfea::AssemblyDefinition model;
-        model.add_part(std::move(part), "solid");
-        model.add_instance(torchfea::InstanceDefinition("solid"), "instance");
-        p_material->set_materials(model);
-        const auto assembly = model.create_component();
-        assembly->initialize();
-        assembly->prepare();
+        torchfea::api::PartDefinition part(to_torchfea(nodes), 2);
+        part.set_element("C3D4", torchfea::api::ElementDefinition::c3d4(std::array<int64_t, 4>{0, 1, 2, 3}));
+        torchfea::api::AssemblyDefinition model;
+        model.set_part("solid", part);
+        model.set_instance("instance", torchfea::api::InstanceDefinition("solid"));
+        model = p_material->set_materials(std::move(model));
+        torchfea::api::FEAController controller(model);
+        controller.initialize();
+        auto assembly = controller.get_assembly();
+        assembly.prepare();
         const auto samples = p_material->samples(at::kCPU);
-        const auto &element =
-            dynamic_cast<const torchfea::Element3D &>(assembly->get_part("solid").get_element("C3D4"));
-        if (!at::allclose(samples.m_volumes, element.get_weights()))
+        const auto element = assembly.get_part("solid").get_element("C3D4");
+        if (!at::allclose(samples.m_volumes, to_aten(element.get_weights())))
         {
             throw std::runtime_error("SIMP quadrature differs from the assembled model");
         }
@@ -69,37 +67,33 @@ namespace
         check(samples.m_volumes.sum().item<double>(), 1. / 6);
         check((samples.m_weights.sum(1) - 1).abs().max().item<double>(), 0.);
 
-        auto adjoint = model;
         const auto cps = p_material->obtain_design_sensitivity_vars().requires_grad_(true);
-        p_material->modify_assembly(cps, adjoint);
+        auto adjoint = p_material->modify_assembly(cps, model.clone());
         if (adjoint.get_model_hash() != model.get_model_hash())
         {
             throw std::runtime_error("Differentiating the material changed its solved definition");
         }
-        using namespace torchfea::topology;
-        const auto &block = *adjoint.get_parts().at("solid")->get_elements().at("C3D4");
-        const auto &law = dynamic_cast<const WeightedMaterialDefinition &>(*block.get_materials().at("matrix"));
-        const auto ratio = law.m_parameters.m_material_ratio.mean();
+        const auto block = adjoint.get_part("solid").get_element("C3D4");
+        const auto ratio = to_aten(block.get_material("matrix").get_material_ratio()).mean();
         check(ratio.item<double>(), .109);
         check(torch::autograd::grad({ratio}, {cps}).front().sum().item<double>(), .99 * .09);
 
-        p_material->modify_assembly(at::full_like(cps, -4.5), adjoint);
-        const auto &solid = dynamic_cast<const torchfea::Element3DDefinition &>(
-            *adjoint.get_parts().at("solid")->get_elements().at("C3D4"));
-        const auto &energy = dynamic_cast<const FSkewPenaltyDefinition &>(solid.get_energy("void"));
-        check(energy.m_parameters.m_penalty_factor.mean().item<double>(), 1.);
+        adjoint = p_material->modify_assembly(at::full_like(cps, -4.5), std::move(adjoint));
+        const auto energy = adjoint.get_part("solid").get_element("C3D4").get_energy("void");
+        check(to_aten(energy.get_penalty_factor()).mean().item<double>(), 1.);
 
         // Linear interpolation of the x coordinate has unit derivative under a rigid x translation.
-        auto moving = std::make_shared<torchfea::PartDefinition>(*adjoint.get_parts().at("solid"));
         const auto positions = nodes.clone().requires_grad_(true);
-        moving->m_parameters.m_nodes = positions;
-        adjoint.set_part(moving, "solid");
+        adjoint.set_part_parameters("solid", to_torchfea(positions));
         const auto x = at::tensor({0., 0., 0., 0., 1., 1., 1., 1.}, at::kDouble);
-        check((samples.evaluate(x) - element.get_gaussian_points().select(-1, 0).flatten()).abs().max().item<double>(),
+        check((samples.evaluate(x) - to_aten(element.get_gaussian_points()).select(-1, 0).flatten())
+                  .abs()
+                  .max()
+                  .item<double>(),
               0.);
-        p_material->modify_assembly(x, adjoint);
-        const auto &matrix = adjoint.get_parts().at("solid")->get_elements().at("C3D4")->get_materials().at("matrix");
-        const auto mapped = dynamic_cast<const WeightedMaterialDefinition &>(*matrix).m_parameters.m_material_ratio;
+        adjoint = p_material->modify_assembly(x, std::move(adjoint));
+        const auto matrix = adjoint.get_part("solid").get_element("C3D4").get_material("matrix");
+        const auto mapped = to_aten(matrix.get_material_ratio());
         const auto spatial = torch::autograd::grad({mapped.mean()}, {positions}).front();
         const auto density = samples.evaluate(x).sigmoid();
         const auto derivative = .99 * 9 * density * (1 - density) / (1 + 8 * (1 - density)).square();

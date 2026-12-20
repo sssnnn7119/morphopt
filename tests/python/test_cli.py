@@ -89,7 +89,10 @@ class RuntimeTests(unittest.TestCase):
                     mkl.touch()
                     entries["mkl"] = []
 
-                specs = {"torch": SimpleNamespace(origin=torch / "__init__.py")}
+                specs = {
+                    name: SimpleNamespace(origin=torch.parent / name / "__init__.py")
+                    for name in ("torch", "torchfea", "cpgeo")
+                }
 
                 with (
                     patch.object(sys, "platform", platform),
@@ -107,6 +110,8 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(env["TORCHFEA_GMSH_LIBRARY"], str(gmsh))
                 expected = [
                     binary.parent,
+                    torch.parent / "torchfea",
+                    torch.parent / "cpgeo/lib",
                     torch / "lib",
                     torch.parent / "torch.libs",
                 ]
@@ -133,10 +138,14 @@ class RuntimeTests(unittest.TestCase):
             with (
                 patch.object(sys, "platform", "win32"),
                 patch.dict(os.environ, overrides, clear=True),
-                patch.object(cli, "find_spec", side_effect=AssertionError),
+                patch.object(cli, "find_spec", return_value=None) as find_spec,
                 patch.object(cli.metadata, "files", side_effect=AssertionError),
             ):
                 env = cli._environment(root / "bin/morphopt.exe")
+            self.assertEqual(
+                [call.args[0] for call in find_spec.call_args_list],
+                ["torchfea", "cpgeo"],
+            )
             self.assertNotIn("TORCHFEA_GMSH_LIBRARY", env)
             for key, value in overrides.items():
                 self.assertEqual(env[key], value)

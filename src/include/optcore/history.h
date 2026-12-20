@@ -1,6 +1,6 @@
 #pragma once
 
-#include <nlohmann/json.hpp>
+#include "utils/json.h"
 
 #include <filesystem>
 #include <map>
@@ -9,8 +9,6 @@
 
 namespace morphopt
 {
-    using Json = nlohmann::ordered_json;
-
     /// History rows are committed only after all per-step artifacts are durable.
     struct History
     {
@@ -71,13 +69,4 @@ namespace morphopt
         /// @param[in] p_record Component observations in CSV column order.
         void save(const std::filesystem::path &p_log, const Json &p_record);
     };
-
-    namespace detail
-    {
-        /// Atomically publish a complete result file.
-        ///
-        /// @param[in] p_path Destination file.
-        /// @param[in] p_content Complete contents.
-        void publish(const std::filesystem::path &p_path, const std::string &p_content);
-    }
 }

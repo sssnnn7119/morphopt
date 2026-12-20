@@ -2,11 +2,14 @@
 
 #include "optcore/controller.h"
 #include "optcore/modelparams/materials/models.h"
+#include "utils/json.h"
+
 #include <array>
 #include <optional>
 
 namespace morphopt
 {
+    class BaseSurface;
     class BoundaryPart;
     class UpdaterBoundaryPart;
 
@@ -36,11 +39,18 @@ namespace morphopt
         Json m_document;                   ///< Device-independent task definition.
         std::filesystem::path m_directory; ///< Base directory for task-relative files.
 
-        /// Resolve the paths used at runtime and collect the archive's relative references.
-        /// @param[in,out] p_node Geometry or objective node consumed by the kernel.
-        /// @param[in,out] p_archive Matching node in the restart document.
-        /// @param[in,out] p_history Destination for external and embedded files.
-        void prepare_assets(Json &p_node, Json &p_archive, History &p_history) const;
+        /// Runtime sections and the portable restart definition with its assets.
+        struct PreparedTask
+        {
+            Json m_nodes;      ///< Root sections indexed by kind, with resolved model paths and scripts.
+            History m_history; ///< Restart document and assets, empty for compiled objectives.
+        };
+
+        /// Resolve runtime paths and archive external and embedded resources in declaration order.
+        ///
+        /// @param[in] p_compiled Skip the task objective and restart document for a C++ objective.
+        /// @return Runtime sections and the archive for this parse.
+        [[nodiscard]] PreparedTask prepare_assets(bool p_compiled) const;
 
         /// Read the embedded bytes or external file of a CAD import.
         /// @param[in] p_params StepImport parameters with a resolved file or base64 data.
@@ -52,6 +62,15 @@ namespace morphopt
         /// @param[in] p_nodes Root children indexed by kind.
         /// @return Registered model.
         static Params parse_params(const Json &p_nodes);
+
+        /// Construct a boundary surface using the grid divisibility required by its symmetry rules.
+        ///
+        /// @param[in] p_params Surface definition.
+        /// @param[in] p_index Position in the part's surface list.
+        /// @param[in] p_rules Ordered symmetry and relation rules for the part.
+        /// @return Surface ready for registration on the part.
+        [[nodiscard]] static std::unique_ptr<BaseSurface> parse_surface(const Json &p_params, std::size_t p_index,
+                                                                        const std::vector<const Json *> &p_rules);
 
         /// Construct a CAD, box or imported mesh with the declared placements.
         ///
@@ -75,9 +94,9 @@ namespace morphopt
         /// Bind update definitions to the registered model.
         ///
         /// @param[in] p_settings Updater parameters.
-        /// @param[in,out] p_params Model owning the target parts.
+        /// @param[in] p_params Model owning the target parts.
         /// @return Updates in registration order.
-        static Updaters parse_updaters(const Json &p_settings, Params &p_params);
+        static Updaters parse_updaters(const Json &p_settings, const Params &p_params);
 
         /// Define one shape subproblem and its geometric constraints.
         ///
@@ -86,12 +105,6 @@ namespace morphopt
         /// @return Update bound to this part.
         static std::unique_ptr<UpdaterBoundaryPart> parse_boundary_update(const Json &p_update,
                                                                           const std::shared_ptr<BoundaryPart> &p_part);
-
-        /// Register one symmetry or relation once all surfaces of a part are available.
-        ///
-        /// @param[in,out] p_part Target boundary geometry.
-        /// @param[in] p_constraint Surface indices and parameters for this rule.
-        static void bind_symmetry(BoundaryPart &p_part, const Json &p_constraint);
 
         /// Decode scalar responses and their expression.
         ///

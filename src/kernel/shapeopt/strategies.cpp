@@ -1,16 +1,19 @@
 #include "shapeopt/strategies.h"
 
-#include "optcore/history.h"
-#include "optcore/logging.h"
 #include "shapeopt/mesh_io.h"
 #include "shapeopt/objectivefuncs/surfacefairness.h"
-#include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/surfaces/shape_samples.h"
 #include "shapeopt/update_boundary_part.h"
+#include "utils/json.h"
+#include "utils/logging.h"
+#include "utils/platform.h"
+#include "utils/validation.h"
 
 #include <torch/csrc/autograd/autograd.h>
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <fstream>
 #include <limits>
 #include <numbers>
@@ -36,7 +39,7 @@ namespace morphopt
 
     }
 
-    void SensitivityShapeUpdate::weight_samples(std::vector<ShapeSamples> &p_blocks) const
+    std::vector<ShapeSamples> SensitivityShapeUpdate::weight_samples(std::vector<ShapeSamples> p_blocks) const
     {
         std::vector<Tensor> controls, gradients;
         for (const auto &block : p_blocks)
@@ -84,10 +87,11 @@ namespace morphopt
                 {
                     // The three interior samples per triangle are permutations of (4, 1, 1) / 6.
                     auto corners = factors.index_select(0, block.m_faces.flatten()).view({-1, 3});
-                    block.m_quadrature *= ((corners.sum(1, true) + 3 * corners) / 6).flatten();
+                    block.m_quadrature = block.m_quadrature * ((corners.sum(1, true) + 3 * corners) / 6).flatten();
                 }
             }
         }
+        return p_blocks;
     }
 
     AdaptiveShapeUpdate::AdaptiveShapeUpdate(int p_max_solves, double p_initial_tolerance, double p_final_tolerance,
@@ -126,14 +130,23 @@ namespace morphopt
         auto design = x.detach().requires_grad_(true);
         auto work = problem.closure(design).front();
         auto physical = torch::autograd::grad({work}, {design}).front();
-        this->constraint_weights(problem, physical);
+        this->calibrate_constraints(problem, physical);
         this->m_peaks.clear();
         double scale = 0;
         std::vector<double> limits;
-        const bool rebuilt = std::ranges::any_of(problem.part()->m_meshes, &ControlMesh::m_rebuilt);
+        const bool rebuilt = std::ranges::any_of(problem.part()->m_surfaceinterfaces, &BaseSurface::m_rebuilt);
         for (std::size_t i = 0; i < problem.m_constraints_funcs.size(); ++i)
         {
             auto &term = problem.m_constraints_funcs[i]->m_barrier;
+            if (auto entry = this->m_penalties.find(term.m_name); entry != this->m_penalties.end())
+            {
+                auto &record = entry->second;
+                record.m_violation = term.m_peak;
+                const auto weight =
+                    record.m_initial_weight * (this->m_design_gradient_norm / record.m_reference_design_gradient_norm);
+                detail::require(std::isfinite(weight) && weight > 0, "Invalid penalty coefficient");
+                problem.m_constraint_weights[i].m_value = weight;
+            }
             this->m_peaks.emplace_back(term.m_name, term.m_peak);
             limits.push_back(std::max(threshold(), term.m_peak));
             if (rebuilt && dynamic_cast<const Fairness *>(problem.m_constraints_funcs[i].get()))
@@ -291,7 +304,7 @@ namespace morphopt
         detail::publish(p_folder / ("adaptive_weights_" + std::to_string(p_step) + ".json"), state.dump());
     }
 
-    void AdaptiveShapeUpdate::constraint_weights(UpdaterBoundaryPart &p_updater, const Tensor &p_physical)
+    void AdaptiveShapeUpdate::calibrate_constraints(UpdaterBoundaryPart &p_updater, const Tensor &p_physical)
     {
         double norm = p_physical.norm().item<double>();
         detail::require(std::isfinite(norm), "Nonfinite control gradient");
@@ -336,19 +349,6 @@ namespace morphopt
                     std::max(-2 * at::dot((p_physical / magnitude).flatten(), (g / magnitude).flatten()).item<double>(),
                              0.25 * norm / magnitude);
                 records[p_updater.m_constraints_funcs[i]->m_barrier.m_name] = {weight, norm, 0};
-            }
-        }
-        for (std::size_t i = 0; i < p_updater.m_constraints_funcs.size(); ++i)
-        {
-            const auto &term = p_updater.m_constraints_funcs[i]->m_barrier;
-            auto &weight = p_updater.m_constraint_weights[i].m_value;
-            if (records.contains(term.m_name))
-            {
-                auto &record = records.at(term.m_name);
-                record.m_violation = term.m_peak;
-                weight =
-                    record.m_initial_weight * (this->m_design_gradient_norm / record.m_reference_design_gradient_norm);
-                detail::require(std::isfinite(weight) && weight > 0, "Invalid penalty coefficient");
             }
         }
     }

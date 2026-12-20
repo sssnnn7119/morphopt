@@ -22,7 +22,8 @@ def execute(request_path: str | Path) -> dict[str, Any]:
     request = json.loads(path.read_text(encoding="utf-8"))
     action = request.pop("action")
     if action == "solve":
-        from .._bindings import torchfea
+        import torchfea
+
         from ..postprocess import cpu_torch_defaults
 
         torchfea.enable_logging()

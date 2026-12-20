@@ -4,7 +4,7 @@
 #include "optcore/modelparams/geometry.h"
 #include "optcore/modelparams/materialsparams.h"
 
-#include <controller.h>
+#include <torchfea.hpp>
 #include <torch/ordered_dict.h>
 
 #include <filesystem>
@@ -14,7 +14,9 @@ namespace morphopt
 {
     /// Component tensors in geometry, FEA and material registration order.
     using DesignVariables = torch::OrderedDict<std::string, at::Tensor>;
-    using ApplyDesign = std::function<void(torchfea::AssemblyDefinition &, const DesignVariables &)>;
+    /// Rebind a temporary definition and return the model to use for differentiation.
+    using ApplyDesign =
+        std::function<torchfea::api::AssemblyDefinition(torchfea::api::AssemblyDefinition, const DesignVariables &)>;
 
     /// Model shared by the solver, updater and objective.
     struct Params
@@ -35,7 +37,7 @@ namespace morphopt
         /// Assemble the meshed geometry, materials and FEA components.
         ///
         /// @return Initialized TorchFEA controller for the current design.
-        std::unique_ptr<torchfea::FEAController> create_feamodel();
+        torchfea::api::FEAController create_feamodel();
 
         /// Gather all active components at the current equilibrium.
         /// @return Shaped tensors keyed by collection/component.
@@ -43,8 +45,10 @@ namespace morphopt
 
         /// Reconnect all component graphs to a local definition.
         /// @param[in] p_design Named design views on the TorchFEA leaf.
-        /// @param[in,out] p_model Temporary model at the solved values.
-        void modify_assembly(const DesignVariables &p_design, torchfea::AssemblyDefinition &p_model) const;
+        /// @param[in] p_model Temporary model at the solved values.
+        /// @return Assembly with the differentiable design applied.
+        [[nodiscard]] torchfea::api::AssemblyDefinition modify_assembly(
+            const DesignVariables &p_design, torchfea::api::AssemblyDefinition p_model) const;
 
         /// Persist the updated geometry after a completed outer step.
         ///

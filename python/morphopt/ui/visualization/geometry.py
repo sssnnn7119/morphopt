@@ -11,8 +11,8 @@ from typing import Any, TypeVar, cast
 
 import numpy as np
 import pyvista as pv
+import torchfea
 
-from ..._bindings import torchfea
 from ..application.cad import cad_brep_records_from_node, cad_preview_signature
 from ..application.expressions import DefinitionValues
 from ..application.part_mesh import boundary_placements, build_part_mesh, mesh_request

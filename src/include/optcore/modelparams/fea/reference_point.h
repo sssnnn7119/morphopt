@@ -4,12 +4,10 @@
 
 #include <array>
 
-#include <assembly/reference_point.h>
-
 namespace morphopt
 {
     /// Rigid reference point in assembly coordinates.
-    class ReferencePoint : public FEAComponent<torchfea::ReferencePointDefinition>, public DesignMapping
+    class ReferencePoint : public FEAComponent<torchfea::api::ReferencePointDefinition>, public DesignMapping
     {
     public:
         bool m_sensitivity; ///< Include this component in sensitivity analysis.
@@ -27,7 +25,9 @@ namespace morphopt
 
         /// Reconnect this component to the differentiable design.
         /// @param[in] p_design Current component coordinates.
-        /// @param[in,out] p_model Local adjoint model.
-        void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const override;
+        /// @param[in] p_model Local adjoint model.
+        /// @return Assembly with the differentiable design applied.
+        [[nodiscard]] torchfea::api::AssemblyDefinition modify_assembly(
+            const at::Tensor &p_design, torchfea::api::AssemblyDefinition p_model) const override;
     };
 }

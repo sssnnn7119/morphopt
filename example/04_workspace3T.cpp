@@ -15,6 +15,7 @@
 #include "shapeopt/update_boundary_part.h"
 
 #include <iostream>
+#include <torchfea.hpp>
 
 using namespace morphopt;
 
@@ -74,11 +75,11 @@ Controller define_task()
     for (std::size_t i = 0; i < steps.size(); ++i)
     {
         const auto &p = workspace.samples()[i].m_point;
-        torchfea::WorkCondition step{steps[i], {}};
+        torchfea::api::WorkCondition step(steps[i]);
         for (std::size_t j = 0; j < pressures.size(); ++j)
         {
-            step.m_load_parameters.emplace(
-                pressures[j], std::make_shared<torchfea::PressureParameters>(at::tensor(p[j], at::kDouble)));
+            step.set_load_parameters(pressures[j],
+                                     torchfea::api::LoadParameters::pressure(torchfea::api::Tensor::scalar(p[j])));
         }
         fea.add_step(std::move(step));
     }

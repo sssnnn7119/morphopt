@@ -1,7 +1,7 @@
 #pragma once
 
-#include "optcore/validation.h"
 #include "shapeopt/objectivefuncs/basefuncs.h"
+#include "utils/validation.h"
 
 namespace morphopt
 {

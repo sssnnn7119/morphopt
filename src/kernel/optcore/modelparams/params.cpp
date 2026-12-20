@@ -1,5 +1,7 @@
 #include "optcore/modelparams/params.h"
 
+#include "utils/validation.h"
+
 namespace morphopt
 {
     namespace fs = std::filesystem;
@@ -37,25 +39,25 @@ namespace morphopt
         this->m_materials.reinitialize(p_log / "materials", p_step);
     }
 
-    std::unique_ptr<torchfea::FEAController> Params::create_feamodel()
+    torchfea::api::FEAController Params::create_feamodel()
     {
-        auto assembly = this->m_geometry.generate();
-        this->m_feamodel.add_to_assembly(assembly);
-        this->m_materials.set_materials(assembly);
-        auto fe = std::make_unique<torchfea::FEAController>(std::move(assembly));
-        fe->initialize();
+        auto model = this->m_feamodel.add_to_assembly(this->m_geometry.generate());
+        const auto assembly = this->m_materials.set_materials(std::move(model));
+        torchfea::api::FEAController fe(assembly);
+        fe.initialize();
+        const auto solved = fe.get_assembly();
         this->m_num_elements = 0;
         this->m_num_nodes = 0;
-        for (const auto &part : this->m_geometry.interfaces())
+        for (const auto &component : this->m_geometry.interfaces())
         {
-            const auto &definition = *fe->get_definition().get_parts().at(part->m_name);
-            for (const auto &[name, block] : definition.get_elements())
+            const auto definition = assembly.get_part(component->m_name);
+            const auto part = solved.get_part(component->m_name);
+            const auto count = component->instances().size();
+            this->m_num_nodes += part.get_node_count() * count;
+            for (std::size_t i = 0; i < definition.get_element_count(); ++i)
             {
-                m_num_elements += block->m_elems.size() * part->instances().size();
-            }
-            for (const auto &instance : part->instances())
-            {
-                m_num_nodes += fe->get_assembly().get_instance(instance.m_name).get_part().get_node_count();
+                const auto block = part.get_element(definition.get_element_name(i));
+                this->m_num_elements += block.get_num_elements() * count;
             }
         }
         return fe;
@@ -76,7 +78,8 @@ namespace morphopt
         return design;
     }
 
-    void Params::modify_assembly(const DesignVariables &p_design, torchfea::AssemblyDefinition &p_model) const
+    torchfea::api::AssemblyDefinition Params::modify_assembly(const DesignVariables &p_design,
+                                                              torchfea::api::AssemblyDefinition p_model) const
     {
         std::size_t applied = 0;
         for_each_design_component(*this,
@@ -84,11 +87,12 @@ namespace morphopt
                                   {
                                       if (const auto *value = p_design.find(key))
                                       {
-                                          mapping.modify_assembly(*value, p_model);
+                                          p_model = mapping.modify_assembly(*value, std::move(p_model));
                                           ++applied;
                                       }
                                   });
         detail::require(applied == p_design.size(), "Unbound design variable");
+        return p_model;
     }
 
     void Params::save(const fs::path &p_log, int p_step) const

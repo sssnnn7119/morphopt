@@ -1,7 +1,7 @@
 #pragma once
 
-#include "optcore/history.h"
 #include "optcore/modelparams/params.h"
+#include "utils/json.h"
 
 #include <ATen/core/Tensor.h>
 #include <filesystem>
@@ -15,6 +15,13 @@ namespace morphopt
     class PythonVariables
     {
     public:
+        /// Scalar responses and total derivative from one mixed objective evaluation.
+        struct Result
+        {
+            std::map<std::string, double> m_values; ///< Unweighted responses by variable name.
+            at::Tensor m_gradient;                  ///< Total CPU derivative in flattened design order.
+        };
+
         /// Reserve an exchange directory before starting the interpreter.
         PythonVariables();
 
@@ -35,12 +42,11 @@ namespace morphopt
         /// @param[in] p_results Solved equilibria with the actual load parameter widths for each step.
         /// @param[in] p_design Named views on the shared design leaf.
         /// @param[in] p_leaf Independent flattened coordinates.
-        /// @param[out] p_values Unweighted scalar responses.
-        /// @return Total CPU derivative in design order.
-        at::Tensor evaluate(const ObjectiveFunction &p_objective, const std::filesystem::path &p_folder, int p_step,
-                            const torchfea::AssemblyDefinition &p_model,
-                            const std::vector<torchfea::StaticResult> &p_results, const DesignVariables &p_design,
-                            const at::Tensor &p_leaf, std::map<std::string, double> &p_values);
+        /// @return Named scalar responses and the total derivative in design order.
+        [[nodiscard]] Result evaluate(const ObjectiveFunction &p_objective, const std::filesystem::path &p_folder,
+                                      int p_step, const torchfea::api::AssemblyDefinition &p_model,
+                                      const std::vector<torchfea::api::StaticResult> &p_results,
+                                      const DesignVariables &p_design, const at::Tensor &p_leaf);
 
     private:
         std::filesystem::path m_folder;

@@ -2,13 +2,10 @@
 
 #include "optcore/modelparams/fea/base_component.h"
 
-#include <assembly/loads/spherical_joint.h>
-#include <assembly/loads/single_dof_joint.h>
-
 namespace morphopt
 {
     /// Spherical joint at a common connection point.
-    class SphericalJoint : public FEAComponent<torchfea::SphericalJointDefinition>
+    class SphericalJoint : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define the load and its target.
@@ -20,7 +17,7 @@ namespace morphopt
     };
 
     /// Joint with one permitted direction of relative motion.
-    class SingleDoFJoint : public FEAComponent<torchfea::SingleDoFJointDefinition>
+    class SingleDoFJoint : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define the load and its target.

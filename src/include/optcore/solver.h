@@ -2,7 +2,7 @@
 
 #include "optcore/modelparams/params.h"
 
-#include <controller.h>
+#include <torchfea.hpp>
 
 #include <string>
 #include <vector>
@@ -37,10 +37,12 @@ namespace morphopt
 
         /// Solve the registered chains on TorchFEA workers.
         ///
-        /// @param[in,out] p_fe Initialized model for this design.
+        /// @param[in] p_fe Initialized model for this design.
         /// @param[in] p_fea Registered load cases.
         /// @param[in] p_main Main device used when no workers were selected.
-        void solve(torchfea::FEAController &p_fe, const FEAParams &p_fea, const std::string &p_main) const;
+        /// @return Model with converged results for all load cases.
+        [[nodiscard]] torchfea::api::FEAController solve(torchfea::api::FEAController p_fe, const FEAParams &p_fea,
+                                                         const std::string &p_main) const;
 
     private:
         std::vector<std::string> m_process_devices; ///< Optional override, never loaded from a task file.

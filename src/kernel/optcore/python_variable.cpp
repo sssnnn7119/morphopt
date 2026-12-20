@@ -1,19 +1,11 @@
 #include "optcore/python_variable.h"
+
 #include "objective_script.h"
 #include "optcore/objfunc.h"
-#include "shapeopt/surfaces/npz.h"
+#include "utils/npz.h"
+#include "utils/tensor.h"
+#include "utils/validation.h"
 
-#include <part/elements/dimension3/element_3d.h>
-#include <part/elements/materials/arruda_boyce.h>
-#include <part/elements/materials/gent.h>
-#include <part/elements/materials/linear_elastic.h>
-#include <part/elements/materials/mooney_rivlin.h>
-#include <part/elements/materials/neo_hookean.h>
-#include <part/elements/materials/neo_hookean_lnj.h>
-#include <part/elements/materials/ogden.h>
-#include <part/elements/materials/yeoh.h>
-#include <topology/fskew_penalty.h>
-#include <topology/weighted_material.h>
 #include <torch/csrc/autograd/autograd.h>
 
 #include <cstddef>
@@ -331,11 +323,10 @@ namespace morphopt
         }
     }
 
-    at::Tensor PythonVariables::evaluate(const ObjectiveFunction &p_objective, const fs::path &p_folder, int p_step,
-                                         const torchfea::AssemblyDefinition &p_model,
-                                         const std::vector<torchfea::StaticResult> &p_results,
-                                         const DesignVariables &p_design, const at::Tensor &p_leaf,
-                                         std::map<std::string, double> &p_values)
+    PythonVariables::Result PythonVariables::evaluate(const ObjectiveFunction &p_objective, const fs::path &p_folder,
+                                                      int p_step, const torchfea::api::AssemblyDefinition &p_model,
+                                                      const std::vector<torchfea::api::StaticResult> &p_results,
+                                                      const DesignVariables &p_design, const at::Tensor &p_leaf)
     {
         const auto number = std::to_string(p_step);
         Json request = {{"model", p_folder / ("femodel_" + number + ".tfea")},
@@ -349,10 +340,13 @@ namespace morphopt
         }
         for (const auto &result : p_results)
         {
-            const auto &condition = result.m_work_condition;
-            for (const auto &[load, parameters] : condition.m_load_parameters)
+            const auto condition = result.get_work_condition();
+            const auto step = condition.get_name();
+            for (std::size_t i = 0; i < condition.get_load_count(); ++i)
             {
-                request["widths"][condition.m_name][load] = parameters->m_values.numel();
+                const auto load = condition.get_load_name(i);
+                const auto parameters = condition.get_load_parameters(load);
+                request["widths"][step][load] = load_parameter_values(parameters).numel();
             }
         }
         for (const auto &[op, name] : p_objective.m_terms)
@@ -374,106 +368,107 @@ namespace morphopt
         }
         save_npz(m_folder / "design.npz", {{"design", p_leaf.detach()}});
         std::vector<at::Tensor> outputs{p_leaf};
-        auto field = [&](const at::Tensor &value, const Json &path)
+        auto field = [&](const torchfea::api::Tensor &value, const Json &path)
         {
             if (value.requires_grad())
             {
                 request["fields"].push_back(path);
-                outputs.push_back(value);
+                outputs.push_back(to_aten(value));
             }
         };
-        for (const auto &[name, part] : p_model.get_parts())
+        for (std::size_t i = 0; i < p_model.get_part_count(); ++i)
         {
-            field(part->m_parameters.m_nodes, {"nodes", name});
-            for (const auto &[block, element] : part->get_elements())
+            const auto name = p_model.get_part_name(i);
+            const auto part = p_model.get_part(name);
+            field(part.get_nodes(), {"nodes", name});
+            for (std::size_t j = 0; j < part.get_element_count(); ++j)
             {
-                using namespace torchfea;
-                for (const auto &[law, material] : element->get_materials())
+                const auto block = part.get_element_name(j);
+                const auto element = part.get_element(block);
+                for (std::size_t k = 0; k < element.get_material_count(); ++k)
                 {
-                    // Keep each independent multiplier and the wrapped law on the same adjoint leaf.
-                    const auto *model = material.get();
+                    const auto law = element.get_material_name(k);
+                    auto model = element.get_material(law);
                     int depth = 0;
-                    auto parameter = [&](const char *key, const at::Tensor &value)
+                    auto parameter = [&](const char *key, const torchfea::api::Tensor &value)
                     { field(value, {"material", name, block, law, depth, key}); };
-                    while (const auto *weighted = dynamic_cast<const topology::WeightedMaterialDefinition *>(model))
+                    // Independent multipliers and the wrapped law share one adjoint leaf.
+                    while (model.get_type() == "WeightedMaterial")
                     {
-                        parameter("material_ratio", weighted->m_parameters.m_material_ratio);
-                        model = weighted->m_material_def.get();
+                        parameter("material_ratio", model.get_material_ratio());
+                        model = model.get_material();
                         ++depth;
                     }
-                    if (const auto *p = dynamic_cast<const LinearElasticDefinition *>(model))
+                    const auto type = model.get_type();
+                    if (type == "LinearElastic")
                     {
-                        parameter("E", p->m_parameters.m_E);
-                        parameter("nu", p->m_parameters.m_nu);
+                        parameter("E", model.get_linear_elastic_young());
+                        parameter("nu", model.get_linear_elastic_poisson());
                     }
-                    else if (const auto *p = dynamic_cast<const NeoHookeanLnJDefinition *>(model))
+                    else if (type == "NeoHookeanLnJ")
                     {
-                        parameter("mu", p->m_parameters.m_mu);
-                        parameter("kappa", p->m_parameters.m_kappa);
+                        parameter("mu", model.get_neo_hookean_lnj_mu());
+                        parameter("kappa", model.get_neo_hookean_lnj_kappa());
                     }
-                    else if (const auto *p = dynamic_cast<const NeoHookeanDefinition *>(model))
+                    else if (type == "NeoHookean")
                     {
-                        parameter("mu", p->m_parameters.m_mu);
-                        parameter("kappa", p->m_parameters.m_kappa);
+                        parameter("mu", model.get_neo_hookean_mu());
+                        parameter("kappa", model.get_neo_hookean_kappa());
                     }
-                    else if (const auto *p = dynamic_cast<const MooneyRivlinDefinition *>(model))
+                    else if (type == "MooneyRivlin")
                     {
-                        parameter("c10", p->m_parameters.m_c10);
-                        parameter("c01", p->m_parameters.m_c01);
-                        parameter("kappa", p->m_parameters.m_kappa);
+                        parameter("c10", model.get_mooney_rivlin_c10());
+                        parameter("c01", model.get_mooney_rivlin_c01());
+                        parameter("kappa", model.get_mooney_rivlin_kappa());
                     }
-                    else if (const auto *p = dynamic_cast<const YeohDefinition *>(model))
+                    else if (type == "Yeoh")
                     {
-                        parameter("c1", p->m_parameters.m_c1);
-                        parameter("c2", p->m_parameters.m_c2);
-                        parameter("c3", p->m_parameters.m_c3);
-                        parameter("kappa", p->m_parameters.m_kappa);
+                        parameter("c1", model.get_yeoh_c1());
+                        parameter("c2", model.get_yeoh_c2());
+                        parameter("c3", model.get_yeoh_c3());
+                        parameter("kappa", model.get_yeoh_kappa());
                     }
-                    else if (const auto *p = dynamic_cast<const GentDefinition *>(model))
+                    else if (type == "Gent")
                     {
-                        parameter("mu", p->m_parameters.m_mu);
-                        parameter("Jm", p->m_parameters.m_Jm);
-                        parameter("kappa", p->m_parameters.m_kappa);
+                        parameter("mu", model.get_gent_mu());
+                        parameter("Jm", model.get_gent_jm());
+                        parameter("kappa", model.get_gent_kappa());
                     }
-                    else if (const auto *p = dynamic_cast<const ArrudaBoyceDefinition *>(model))
+                    else if (type == "ArrudaBoyce")
                     {
-                        parameter("mu", p->m_parameters.m_mu);
-                        parameter("N", p->m_parameters.m_N);
-                        parameter("kappa", p->m_parameters.m_kappa);
+                        parameter("mu", model.get_arruda_boyce_mu());
+                        parameter("N", model.get_arruda_boyce_n());
+                        parameter("kappa", model.get_arruda_boyce_kappa());
                     }
-                    else if (const auto *p = dynamic_cast<const OgdenDefinition *>(model))
+                    else if (type == "Ogden")
                     {
-                        parameter("mu", p->m_parameters.m_mu);
-                        parameter("alpha", p->m_parameters.m_alpha);
-                        parameter("kappa", p->m_parameters.m_kappa);
+                        parameter("mu", model.get_ogden_mu());
+                        parameter("alpha", model.get_ogden_alpha());
+                        parameter("kappa", model.get_ogden_kappa());
                     }
                     else
                     {
-                        throw std::invalid_argument("Unsupported Python adjoint material: " +
-                                                    std::string(model->get_type()));
+                        throw std::invalid_argument("Unsupported Python adjoint material: " + type);
                     }
                 }
-                const auto *solid = dynamic_cast<const Element3DDefinition *>(element.get());
-                if (!solid)
+                for (std::size_t k = 0; k < element.get_energy_count(); ++k)
                 {
-                    continue;
-                }
-                for (const auto &[key, energy] : solid->get_energies())
-                {
-                    if (const auto *penalty = dynamic_cast<const topology::FSkewPenaltyDefinition *>(energy.get()))
+                    const auto key = element.get_energy_name(k);
+                    const auto energy = element.get_energy(key);
+                    if (energy.get_type() == "FSkewPenalty")
                     {
-                        field(penalty->m_parameters.m_penalty_factor, {"energy", name, block, key, "penalty_factor"});
+                        field(energy.get_penalty_factor(), {"energy", name, block, key, "penalty_factor"});
                     }
                 }
             }
         }
-        for (const auto &[name, rp] : p_model.get_reference_points())
+        for (std::size_t i = 0; i < p_model.get_reference_point_count(); ++i)
         {
-            field(rp->m_parameters.m_node, {"reference_point", name});
+            const auto name = p_model.get_reference_point_name(i);
+            field(p_model.get_reference_point(name).get_node(), {"reference_point", name});
         }
         run(p_objective, std::move(request));
-        std::ifstream values(m_folder / "values.json");
-        Json::parse(values).get_to(p_values);
+        auto values = Json::parse(std::ifstream(m_folder / "values.json")).get<std::map<std::string, double>>();
         const auto gradient = load_npz(m_folder / "gradient.npz").at("gradient");
         int64_t expected = 0;
         for (const auto &output : outputs)
@@ -490,6 +485,6 @@ namespace morphopt
             derivatives.push_back(gradient.narrow(0, offset, output.numel()).view_as(output));
             offset += output.numel();
         }
-        return torch::autograd::grad(outputs, {p_leaf}, derivatives).front();
+        return {std::move(values), torch::autograd::grad(outputs, {p_leaf}, derivatives).front()};
     }
 }

@@ -1,8 +1,8 @@
 #include "shapeopt/objectivefuncs/surfacefairness.h"
 
 #include "shapeopt/surfaces/bsp_surface.h"
-#include "shapeopt/surfaces/grouped_basis.h"
-#include "shapeopt/surfaces/npz.h"
+#include "shapeopt/surfaces/shape_samples.h"
+#include "utils/npz.h"
 
 namespace morphopt
 {
@@ -41,7 +41,7 @@ namespace morphopt
             }
             const auto &surface = *block.m_bsp;
             const auto initial = surface.m_initial_controls.to(block.m_origin);
-            const auto derivatives = (*block.m_derivatives)(initial).unbind(1);
+            const auto derivatives = block.m_derivatives(initial).unbind(1);
             const auto variation =
                 metric_variation(derivatives, derivatives[0].square().sum(1), derivatives[1].square().sum(1));
             const double u = 2 * surface.m_rows * surface.m_init_size;
@@ -89,7 +89,7 @@ namespace morphopt
             {
                 continue;
             }
-            auto d = (*block.m_derivatives)(p_values.m_controls[i]).unbind(1);
+            auto d = block.m_derivatives(p_values.m_controls[i]).unbind(1);
             const auto u = i ? d[0] : -d[0];
             const auto &v = d[1];
             const auto uv = i ? d[3] : -d[3];

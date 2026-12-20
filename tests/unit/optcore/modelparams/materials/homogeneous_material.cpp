@@ -1,8 +1,7 @@
 #include "optcore/modelparams/materials/homogeneous_material.h"
+#include "utils/tensor.h"
 
-#include <assembly/assembly.h>
-#include <part/elements/dimension3/c3d4.h>
-#include <part/elements/dimension3/c3d8.h>
+#include <ATen/ATen.h>
 #include <torch/csrc/autograd/autograd.h>
 
 #include <cmath>
@@ -12,6 +11,26 @@ namespace
 {
     using morphopt::HomogeneousMaterial;
     using Models = morphopt::MaterialModels;
+
+    /// Evaluate a constitutive law on one initialized integration point.
+    ///
+    /// @param[in] p_law Material definition retaining the active design.
+    /// @param[in] p_deformation Deformation gradient with one batch and one point.
+    /// @return Scalar energy density with the original parameter graph.
+    at::Tensor point_energy(const torchfea::api::MaterialDefinition &p_law, const at::Tensor &p_deformation)
+    {
+        torchfea::api::PartDefinition part(
+            torchfea::api::Tensor({0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1.}, {4, 3}));
+        part.set_element("tet", torchfea::api::ElementDefinition::c3d4(std::array<int64_t, 4>{0, 1, 2, 3}, p_law));
+        torchfea::api::AssemblyDefinition model;
+        model.set_part("body", part);
+        torchfea::api::FEAController controller(model);
+        controller.initialize();
+        auto assembly = controller.get_assembly();
+        assembly.prepare();
+        const auto point = assembly.get_part("body").get_element("tet").get_material("material_0");
+        return morphopt::to_aten(point.strain_energy_density_c3(morphopt::to_torchfea(p_deformation))).sum();
+    }
 
     /// Compare energy sensitivities to independent central differences on a deformed material point.
     ///
@@ -25,13 +44,11 @@ namespace
         auto energy = [&](const at::Tensor &p_values)
         {
             const auto law = Models::create_material(p_model, p_values);
-            if (law->get_type() != p_type)
+            if (law.get_type() != p_type)
             {
                 throw std::runtime_error("Incorrect constitutive law");
             }
-            const auto point = law->create_component();
-            point->prepare();
-            return point->strain_energy_density_C3(deformation).sum();
+            return point_energy(law, deformation);
         };
         const auto gradient = torch::autograd::grad({energy(design)}, {design}).front();
         const auto x = design.detach();
@@ -52,29 +69,29 @@ namespace
     /// Verify that a named assignment preserves other block families and their constitutive laws.
     void check_blocks()
     {
-        torchfea::PartDefinition part(torchfea::PartParameters(at::zeros({8, 3}, at::kDouble)));
-        part.add_element(torchfea::C3D4Definition({{0, 1, 2, 3}}), "inner");
-        part.add_element(torchfea::C3D8Definition({{0, 1, 2, 3, 4, 5, 6, 7}}), "outer");
-        torchfea::AssemblyDefinition model;
-        model.add_part(std::move(part), "body");
+        torchfea::api::PartDefinition part(morphopt::to_torchfea(at::zeros({8, 3}, at::kDouble)));
+        part.set_element("inner", torchfea::api::ElementDefinition::c3d4(std::array<int64_t, 4>{0, 1, 2, 3}));
+        part.set_element("outer",
+                         torchfea::api::ElementDefinition::c3d8(std::array<int64_t, 8>{0, 1, 2, 3, 4, 5, 6, 7}));
+        torchfea::api::AssemblyDefinition model;
+        model.set_part("body", part);
         const HomogeneousMaterial base("fixed", "body", Models::NeoHookeanLnJParams{.5, 5.}, 1.);
-        base.set_materials(model);
+        model = base.set_materials(std::move(model));
         const HomogeneousMaterial selected("design", "body", Models::NeoHookeanParams{.4, 4.}, 1., true, "outer");
         const auto design = selected.obtain_design_sensitivity_vars().requires_grad_(true);
-        selected.modify_assembly(design, model);
-        const auto &blocks = model.get_parts().at("body")->get_elements();
-        const auto &inner = blocks.at("inner")->get_materials();
-        const auto &outer = blocks.at("outer")->get_materials();
-        if (base.obtain_design_sensitivity_vars().defined() || blocks.at("outer")->get_type() != "C3D8" ||
-            inner.size() != 1 || inner.begin()->second->get_type() != "NeoHookeanLnJ" || outer.size() != 1 ||
-            outer.begin()->second->get_type() != "NeoHookean")
+        model = selected.modify_assembly(design, std::move(model));
+        const auto assigned = model.get_part("body");
+        const auto inner = assigned.get_element("inner");
+        const auto outer = assigned.get_element("outer");
+        const auto law = outer.get_material("material_0");
+        if (base.obtain_design_sensitivity_vars().defined() || outer.get_type() != "C3D8" ||
+            inner.get_material_count() != 1 || inner.get_material("material_0").get_type() != "NeoHookeanLnJ" ||
+            outer.get_material_count() != 1 || law.get_type() != "NeoHookean")
         {
             throw std::runtime_error("Unexpected material block assignment");
         }
-        const auto point = outer.begin()->second->create_component();
-        point->prepare();
         const auto dilation = (at::eye(3, at::kDouble) * 2.).view({1, 1, 3, 3});
-        const auto energy = point->strain_energy_density_C3(dilation).sum();
+        const auto energy = point_energy(law, dilation);
         const auto gradient = torch::autograd::grad({energy}, {design}).front();
         if (!at::allclose(gradient, at::tensor({0., 24.5}, at::kDouble)))
         {

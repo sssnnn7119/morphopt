@@ -1,17 +1,24 @@
 #include "postprocess/snapshots.h"
 
-#include "optcore/history.h"
 #include "optcore/objfunc.h"
 #include "shapeopt/boundary_part.h"
 #include "shapeopt/surfaces/bsp_surface.h"
+#include "shapeopt/surfaces/cpgeo_surface.h"
 #include "simp/simpmaterial.h"
+#include "utils/json.h"
+#include "utils/platform.h"
+#include "utils/tensor.h"
+#include "utils/validation.h"
 
+#include <ATen/ATen.h>
 #include <zlib.h>
 
 #include <algorithm>
 #include <bit>
 #include <cstring>
 #include <format>
+#include <tuple>
+#include <unordered_set>
 
 namespace morphopt
 {
@@ -117,40 +124,43 @@ namespace morphopt
         };
 
         /// Write the sampled boundary and one line per unique edge of the control mesh.
-        void boundary(const BoundaryPart &p_part, const auto &p_file)
+        ///
+        /// @param[in] p_part Boundary meshes in surface registration order.
+        /// @param[in] p_file Allocate a path and XML entry for each dataset.
+        /// @return XML entries for the sampled surfaces followed by their control nets.
+        [[nodiscard]] std::string boundary(const BoundaryPart &p_part, const auto &p_file)
         {
-            for (size_t i = 0; i < p_part.m_meshes.size(); ++i)
+            std::string entries;
+            int layer = 0;
+            for (const auto &surface : p_part.m_surfaceinterfaces)
             {
-                const auto &mesh = p_part.m_meshes[i];
-                const auto path = p_file("surface_" + std::to_string(i), ".vtp");
-                if (mesh.is_discrete())
+                const auto [path, entry] = p_file(layer++, surface->m_name, ".vtp");
+                entries += entry;
+                if (const auto *cpgeo = dynamic_cast<const CPGEOSurface *>(surface.get()))
                 {
-                    DataSet{}.mesh(path, mesh.m_nodes.front().data(), mesh.m_nodes.size(), mesh.m_faces.front().data(),
-                                   mesh.m_faces.size(), 3);
-                }
-                else if (mesh.m_bsp)
-                {
-                    auto nodes = mesh.bsp_points(mesh.m_bsp->m_controls).contiguous();
-                    DataSet{}.mesh(path, nodes.data_ptr<double>(), nodes.size(0), mesh.m_faces.front().data(),
-                                   mesh.m_faces.size(), 3);
+                    const auto &net = cpgeo->m_snapshot->m_control_mesh;
+                    DataSet{}.mesh(path, cpgeo->m_evaluated.front().data(), cpgeo->m_evaluated.size(), net.m_triangles,
+                                   net.m_triangle_count, 3);
                 }
                 else
                 {
-                    const auto faces = mesh.m_snapshot.m_control_mesh.m_topology.triangles();
-                    DataSet{}.mesh(path, mesh.m_evaluated.front().data(), mesh.m_evaluated.size(), faces.front().data(),
-                                   faces.size(), 3);
+                    DataSet{}.mesh(path, surface->m_nodes.front().data(), surface->m_nodes.size(),
+                                   surface->m_faces.front().data(), surface->m_faces.size(), 3);
                 }
             }
-            for (size_t i = 0; i < p_part.m_meshes.size(); ++i)
+            for (std::size_t i = 0; i < p_part.m_surfaceinterfaces.size(); ++i)
             {
-                const auto &mesh = p_part.m_meshes[i];
-                if (mesh.is_discrete())
+                const auto &surface = p_part.m_surfaceinterfaces[i];
+                const auto *bsp = dynamic_cast<const BspSurface *>(surface.get());
+                const auto *cpgeo = dynamic_cast<const CPGEOSurface *>(surface.get());
+                if (!bsp && !cpgeo)
                 {
                     continue;
                 }
-                const auto path = p_file("net_" + std::to_string(i), ".vtp");
+                const auto [path, entry] = p_file(layer++, "net_" + std::to_string(i), ".vtp");
+                entries += entry;
                 std::vector<int32_t> edges;
-                if (const auto &bsp = mesh.m_bsp)
+                if (bsp)
                 {
                     const int cols = bsp->m_columns;
                     for (int row = 0; row < bsp->m_rows; ++row)
@@ -169,23 +179,26 @@ namespace morphopt
                                    edges.size() / 2, 2);
                     continue;
                 }
-                const auto &net = mesh.m_snapshot.m_control_mesh;
-                const auto &topology = net.m_topology;
-                const auto count = static_cast<cpgeo::Index>(topology.triangles().size() * 3);
-                edges.reserve(count);
-                for (cpgeo::Index edge = 0; edge < count; ++edge)
+                const auto &net = cpgeo->m_snapshot->m_control_mesh;
+                // Preserve the first occurrence of each undirected edge in triangle order.
+                std::unordered_set<uint64_t> seen;
+                seen.reserve(net.m_triangle_count * 3 / 2);
+                edges.reserve(net.m_triangle_count * 3);
+                for (size_t face = 0; face < net.m_triangle_count; ++face)
                 {
-                    // Each edge on the closed control surface has exactly two half-edges.
-                    const auto twin = topology.twin(edge);
-                    if (edge < twin)
+                    const auto *triangle = net.m_triangles + 3 * face;
+                    for (int j = 0; j < 3; ++j)
                     {
-                        const auto a = topology.origin(edge), b = topology.origin(twin);
-                        edges.insert(edges.end(), {std::min(a, b), std::max(a, b)});
+                        const auto [a, b] = std::minmax(triangle[j], triangle[(j + 1) % 3]);
+                        if (seen.insert((uint64_t(a) << 32) | uint32_t(b)).second)
+                        {
+                            edges.insert(edges.end(), {a, b});
+                        }
                     }
                 }
-                DataSet{}.mesh(path, net.m_vertices.front().data(), net.m_vertices.size(), edges.data(),
-                               edges.size() / 2, 2);
+                DataSet{}.mesh(path, net.m_vertices, net.m_vertex_count, edges.data(), edges.size() / 2, 2);
             }
+            return entries;
         }
 
         /// Save physical density on its uniform sampling grid, including the full-density scale.
@@ -208,7 +221,7 @@ namespace morphopt
         }
     }
 
-    void save_snapshot(const Params &p_params, const ObjectiveFunction &p_objective, const fs::path &p_log, int p_step)
+    void save_snapshot(const Params &p_params, ObjectiveFunction &p_objective, const fs::path &p_log, int p_step)
     {
         const auto stem = std::format("iteration_{:06}", p_step);
         const auto folder = p_log / "views" / stem;
@@ -216,11 +229,11 @@ namespace morphopt
         auto index = Json::object();
         std::string parts, materials, displacements;
         int file_count = 0, part_count = 0, material_count = 0, instance_count = 0;
-        const auto file = [&](std::string &block, int i, const std::string &name, std::string_view extension)
+        const auto file = [&](int p_index, std::string_view p_name, std::string_view p_extension)
         {
-            const auto filename = std::format("{}_{}{}", stem, file_count++, extension);
-            block += std::format(R"(<DataSet index="{}" name="{}" file="{}/{}"/>)", i, escape(name), stem, filename);
-            return folder / filename;
+            const auto filename = std::format("{}_{}{}", stem, file_count++, p_extension);
+            return std::tuple{folder / filename, std::format(R"(<DataSet index="{}" name="{}" file="{}/{}"/>)", p_index,
+                                                             escape(p_name), stem, filename)};
         };
         const auto block = [](int i, const std::string &name, const std::string &children)
         { return std::format(R"(<Block index="{}" name="{}">{}</Block>)", i, escape(name), children); };
@@ -228,19 +241,15 @@ namespace morphopt
         {
             if (const auto *part = dynamic_cast<const BoundaryPart *>(component.get()))
             {
-                std::string surfaces;
-                int layer = 0;
-                boundary(*part, [&](const auto &name, const auto &extension)
-                         { return file(surfaces, layer++, name, extension); });
-                parts += block(part_count++, part->m_name, block(0, "BoundaryPart", surfaces));
+                parts += block(part_count++, part->m_name, block(0, "BoundaryPart", boundary(*part, file)));
             }
             for (const auto &instance : component->instances())
             {
-                auto &assembly = p_objective.m_fe->get_assembly();
+                auto assembly = p_objective.m_fe->get_assembly();
                 const auto &solved = assembly.get_instance(instance.m_name);
-                const auto &surface = solved.get_part().get_surface(torchfea::Part::m_exterior_name);
-                auto triangles = surface.get_triangle_mesh().cpu().contiguous();
-                auto nodes = solved.get_nodes().cpu();
+                const auto &surface = assembly.get_part(component->m_name).get_surface(Part::m_exterior_name);
+                auto triangles = to_aten(surface.get_triangle_mesh()).cpu().contiguous();
+                auto nodes = to_aten(solved.get_nodes()).cpu();
                 std::vector<int32_t> compact(nodes.size(0), -1);
                 std::vector<int64_t> indices;
                 std::vector<int32_t> faces;
@@ -264,9 +273,9 @@ namespace morphopt
                 for (const auto &name : p_params.m_feamodel.m_steps)
                 {
                     const auto &result = p_objective.m_fe->get_solver().get_result(name);
-                    assembly.apply(nullptr, result.m_work_condition, 1.);
+                    assembly.apply(nullptr, result.get_work_condition(), 1.);
                     auto [begin, end] = assembly.get_rgc_slice(instance.m_name);
-                    auto displacement = assembly.gc_to_rgc(result.m_gc.cpu())
+                    auto displacement = to_aten(assembly.gc_to_rgc(result.get_gc()))
                                             .narrow(0, begin, end - begin)
                                             .reshape({-1, 3})
                                             .index_select(0, ids)
@@ -275,17 +284,19 @@ namespace morphopt
                     fields += data_file.array("U_" + name, 3, displacement.data_ptr<double>(), displacement.numel());
                     index[name].push_back(instance.m_name);
                 }
-                data_file.mesh(file(displacements, instance_count++, instance.m_name, ".vtp"),
-                               points.data_ptr<double>(), points.size(0), faces.data(), triangles.size(0), 3, fields);
+                const auto [path, entry] = file(instance_count++, instance.m_name, ".vtp");
+                data_file.mesh(path, points.data_ptr<double>(), points.size(0), faces.data(), triangles.size(0), 3,
+                               fields);
+                displacements += entry;
             }
         }
         for (const auto &component : p_params.m_materials.interfaces())
         {
             if (const auto *material = dynamic_cast<const SIMP_BSPFieldMaterials *>(component.get()))
             {
-                std::string fields;
-                density(*material, file(fields, 0, "mesh_0", ".vti"));
-                materials += block(material_count++, material->m_name, block(0, "SIMP_BSPFieldMaterials", fields));
+                const auto [path, entry] = file(0, "mesh_0", ".vti");
+                density(*material, path);
+                materials += block(material_count++, material->m_name, block(0, "SIMP_BSPFieldMaterials", entry));
             }
         }
         std::string scene =

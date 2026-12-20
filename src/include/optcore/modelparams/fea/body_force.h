@@ -2,12 +2,10 @@
 
 #include "optcore/modelparams/fea/base_component.h"
 
-#include <assembly/loads/body_force.h>
-
 namespace morphopt
 {
     /// Body force density applied to an element block.
-    class BodyForce : public FEAComponent<torchfea::BodyForceDefinition>
+    class BodyForce : public FEAComponent<torchfea::api::LoadDefinition>
     {
     public:
         /// Define the load and its target.

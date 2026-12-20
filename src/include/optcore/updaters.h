@@ -2,6 +2,8 @@
 
 #include "optcore/modelparams/params.h"
 #include "optcore/strategies.h"
+#include "utils/json.h"
+#include "utils/validation.h"
 
 #include <ATen/core/Tensor.h>
 
@@ -116,10 +118,12 @@ namespace morphopt
         /// Assign a distinct archive name to each occurrence of an objective type.
         ///
         /// @tparam Objective Shape or material objective interface.
-        /// @param[in,out] p_terms Registered local objectives.
+        /// @param[in] p_terms Registered local objectives.
         /// @param[in] p_term Objective owned by this updater.
+        /// @return Objective with its indexed archive name.
         template <typename Objective>
-        void register_objective(std::vector<std::unique_ptr<Objective>> &p_terms, std::unique_ptr<Objective> p_term)
+        [[nodiscard]] std::unique_ptr<Objective> register_objective(
+            const std::vector<std::unique_ptr<Objective>> &p_terms, std::unique_ptr<Objective> p_term)
         {
             detail::require(p_term && !p_term->m_name.empty(), "Missing updater objective");
             const auto prefix = p_term->m_name + "_";
@@ -128,10 +132,10 @@ namespace morphopt
             p_term->m_name = prefix + std::to_string(index);
             if (!p_terms.empty())
             {
-                m_objective_name += " + ";
+                this->m_objective_name += " + ";
             }
-            m_objective_name += p_term->m_name;
-            p_terms.push_back(std::move(p_term));
+            this->m_objective_name += p_term->m_name;
+            return p_term;
         }
 
         /// Allocate the coefficient and history key for a registered constraint.

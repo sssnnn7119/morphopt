@@ -1,4 +1,6 @@
-#include "shapeopt/surfaces/grouped_basis.h"
+#include "shapeopt/surfaces/cpgeo_surface.h"
+#include "shapeopt/surfaces/shape_samples.h"
+
 #include <torch/csrc/autograd/autograd.h>
 
 namespace
@@ -9,7 +11,7 @@ namespace
     void check_transpose(const morphopt::ShapeSamples &p_block)
     {
         auto x = p_block.m_origin.detach().requires_grad_(true);
-        auto samples = (*p_block.m_derivatives)(x);
+        auto samples = p_block.m_derivatives(x);
         auto field = at::sin(at::arange(samples.numel(), samples.options())).view_as(samples);
         for (int pass = 0; pass < 3; ++pass)
         {
@@ -32,21 +34,24 @@ namespace
 int main()
 {
     using namespace morphopt;
-    auto surface = CPGEOSurface::initialize_cylinder("surface_0", true, 4., 10., 1.5, {1., 2., 0.}, -1., true);
+    std::shared_ptr<CPGEOSurface> surface =
+        CPGEOSurface::initialize_cylinder("surface_0", true, 4., 10., 1.5, {1., 2., 0.}, -1., true);
     surface->add_constraint(CPGEORotationalSymmetryConstraint({0, 0, 1}, 3, {1., 2., 0.}));
-    ControlMesh mesh(*surface, {});
-    ShapeSamples samples(mesh, at::zeros_like(mesh.control_points()), at::Device("cpu"), true, true);
+    surface->reinitialize();
+    ShapeSamples samples(surface, at::zeros_like(surface->control_points()), at::Device("cpu"), true);
     check_transpose(samples);
-    const auto &map = mesh.m_snapshot.m_symmetry;
+    const auto &map = surface->m_snapshot->m_symmetry;
     const auto projected = samples.project(samples.m_origin + at::randn_like(samples.m_origin) * .03);
-    if (map.m_relations.empty() || !at::allclose(samples.project(projected), projected, 1e-10, 1e-10))
+    if (!map.m_relation_count || !at::allclose(samples.project(projected), projected, 1e-10, 1e-10))
     {
         throw std::runtime_error("Invalid rotational projection");
     }
     const auto values = projected.accessor<double, 2>();
-    for (const auto &[source, image, transform] : map.m_relations)
+    for (size_t i = 0; i < map.m_relation_count; ++i)
     {
-        const auto &matrix = map.m_transforms[transform];
+        const auto *relation = map.m_relations + 3 * i;
+        const auto source = relation[0], image = relation[1];
+        const auto *matrix = map.m_transforms + 12 * relation[2];
         for (int axis = 0; axis < 3; ++axis)
         {
             double value = matrix[4 * axis + 3];

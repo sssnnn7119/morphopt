@@ -59,8 +59,8 @@ int main(int, char **p_argv)
     if (boundary.m_fea_seed_size != 1.0 || boundary.m_mesh_order != 1 || boundary.m_surfaceinterfaces.size() != 2 ||
         outer.m_initial.m_vertices.at(0) != morphopt::Point{8. * 1.04, 0., 0.} ||
         inner.m_initial.m_vertices.at(0) != morphopt::Point{4. * 1.04, 0., 3.} || outer.m_disks.size() != 2 ||
-        outer.m_fixed.empty() || !inner.m_disks.empty() || !inner.m_fixed.empty() ||
-        outer.m_generators.size() != 2 || inner.m_generators.size() != 2 || inner.m_name != "surface_1")
+        outer.m_fixed.empty() || !inner.m_disks.empty() || !inner.m_fixed.empty() || outer.m_generators.size() != 2 ||
+        inner.m_generators.size() != 2 || inner.m_name != "surface_1")
     {
         std::cerr << "Unexpected boundary configuration\n";
         return 1;
@@ -71,8 +71,10 @@ int main(int, char **p_argv)
     const std::vector<std::vector<std::string>> groups{{"load_case_1"}, {"load_case_2"}};
     if (fea.interfaces().at(0)->m_name != "pressure_1" || !fea.has_interface<morphopt::Pressure>("pressure_1") ||
         !fea.has_interface<morphopt::SelfContact>("self_contact_surface_0") ||
-        fea.m_work_conditions.at("load_case_1").m_load_parameters.at("pressure_1")->m_values.item<double>() != 0.06 ||
-        fea.m_work_conditions.at("load_case_2").m_load_parameters.at("pressure_1")->m_values.item<double>() != -0.06 ||
+        fea.m_work_conditions.at("load_case_1").get_load_parameters("pressure_1").get_pressure().copy_to_cpu().at(0) !=
+            0.06 ||
+        fea.m_work_conditions.at("load_case_2").get_load_parameters("pressure_1").get_pressure().copy_to_cpu().at(0) !=
+            -0.06 ||
         material.m_part_name != part.m_name ||
         std::get<morphopt::MaterialModels::NeoHookeanLnJParams>(material.m_material_parameters).m_mu != 0.482 ||
         std::get<morphopt::MaterialModels::NeoHookeanLnJParams>(material.m_material_parameters).m_kappa != 4.8 ||

@@ -4,12 +4,10 @@
 
 #include <string>
 
-#include <assembly/constraints/couple.h>
-
 namespace morphopt
 {
     /// Kinematic coupling of an instance node set to a reference point.
-    class Couple : public FEAComponent<torchfea::CoupleDefinition>
+    class Couple : public FEAComponent<torchfea::api::ConstraintDefinition>
     {
     public:
         /// Define a Couple component.

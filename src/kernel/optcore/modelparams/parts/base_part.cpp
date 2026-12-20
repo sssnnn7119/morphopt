@@ -1,5 +1,7 @@
 #include "optcore/modelparams/parts/base_part.h"
 
+#include "utils/validation.h"
+
 #include <set>
 #include <string_view>
 #include <utility>
@@ -20,17 +22,6 @@ namespace morphopt
         {
             detail::require(!instance.m_name.empty(), "Missing instance name");
             detail::require(names.insert(instance.m_name).second, "Duplicate instance: " + instance.m_name);
-        }
-    }
-
-    void Part::add_to_assembly(torchfea::AssemblyDefinition &p_assembly)
-    {
-        p_assembly.add_part(this->build_part(), this->m_name);
-        for (const auto &instance : this->instances())
-        {
-            torchfea::InstanceParameters pose(at::tensor(instance.m_translation, at::kDouble),
-                                              at::tensor(instance.m_rotation, at::kDouble));
-            p_assembly.add_instance(torchfea::InstanceDefinition(this->m_name, std::move(pose)), instance.m_name);
         }
     }
 }

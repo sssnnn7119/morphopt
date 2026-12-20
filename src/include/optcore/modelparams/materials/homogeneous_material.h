@@ -33,7 +33,9 @@ namespace morphopt
         /// Assign the constitutive law to the selected element blocks.
         ///
         /// @param[in] p_design Differentiable parameters or an undefined tensor for the stored values.
-        /// @param[in,out] p_model Assembly definition receiving the material.
-        void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const override;
+        /// @param[in] p_model Assembly definition receiving the material.
+        /// @return Assembly with the differentiable design applied.
+        [[nodiscard]] torchfea::api::AssemblyDefinition modify_assembly(
+            const at::Tensor &p_design, torchfea::api::AssemblyDefinition p_model) const override;
     };
 }

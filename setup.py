@@ -40,7 +40,7 @@ class NativeCLI(build_ext):
         return (root / "morphopt" / "bin" / name).resolve()
 
     def run(self) -> None:
-        """Build the executable and the Python bindings from the same sources.
+        """Build the native executable for the Python launcher.
 
         Returns:
             None. Installs the CLI under morphopt/bin in the package.
@@ -58,13 +58,12 @@ class NativeCLI(build_ext):
             str(build),
             "-DCMAKE_BUILD_TYPE=Release",
             "-DBUILD_TESTING=OFF",
-            "-DMORPHOPT_PYTHON_PACKAGE=ON",
             f"-DPython3_EXECUTABLE={sys.executable}",
             f"-DCMAKE_INSTALL_BINDIR={target.parent.name}",
         ]
         for name in (
-            "FETCHCONTENT_SOURCE_DIR_TORCHFEA",
-            "FETCHCONTENT_SOURCE_DIR_CPGEO",
+            "TorchFEA_DIR",
+            "cpgeo_DIR",
             "LIBTORCH_ROOT",
         ):
             if value := os.environ.get(name):
@@ -85,7 +84,7 @@ class NativeCLI(build_ext):
                 "--config",
                 "Release",
                 "--target",
-                "morphopt_python",
+                "morphopt",
             ],
             env=env,
             check=True,

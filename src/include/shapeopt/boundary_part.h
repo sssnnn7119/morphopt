@@ -1,11 +1,10 @@
 #pragma once
 
 #include "optcore/modelparams/parts/base_part.h"
-#include "shapeopt/surfaces/cpgeo_surface.h"
-#include "shapeopt/surfaces/control_mesh.h"
+#include "shapeopt/surfaces/base_surface.h"
 #include "shapeopt/surfaces/base_constraints.h"
 
-#include <controller.h>
+#include <torchfea.hpp>
 
 #include <filesystem>
 #include <memory>
@@ -17,7 +16,6 @@ namespace morphopt
     class BoundaryPart : public Part, public DesignMapping
     {
     public:
-        std::vector<ControlMesh> m_meshes;                             ///< Live meshes in surface registration order.
         double m_fea_seed_size;                                        ///< Target element size in model units.
         int m_mesh_order;                                              ///< Polynomial order of the volume elements.
         std::vector<std::shared_ptr<BaseSurface>> m_surfaceinterfaces; ///< Surface indices follow declaration order.
@@ -44,10 +42,10 @@ namespace morphopt
         /// @param[in] p_surface Owned boundary definition.
         virtual void add_surface(std::unique_ptr<BaseSurface> p_surface);
 
-        /// Generate a tetrahedral part and bind its CPGEO boundary nodes.
+        /// Generate a tetrahedral part and bind its boundary nodes.
         ///
-        /// @return TorchFEA part with named boundary and end sets.
-        torchfea::PartDefinition build_part() override;
+        /// @return Tetrahedral mesh with the registered surface and end selections.
+        [[nodiscard]] torchfea::api::PartDefinition build_part() override;
 
         /// Read design coordinates at the current equilibrium.
         /// @return Active parameters in component order.
@@ -55,8 +53,10 @@ namespace morphopt
 
         /// Reconnect this component to the differentiable design.
         /// @param[in] p_design Current component coordinates.
-        /// @param[in,out] p_model Local adjoint model.
-        void modify_assembly(const at::Tensor &p_design, torchfea::AssemblyDefinition &p_model) const override;
+        /// @param[in] p_model Local adjoint model.
+        /// @return Assembly with the differentiable design applied.
+        [[nodiscard]] torchfea::api::AssemblyDefinition modify_assembly(
+            const at::Tensor &p_design, torchfea::api::AssemblyDefinition p_model) const override;
 
         /// Initialize, restore or refresh geometry for the next solve.
         ///
