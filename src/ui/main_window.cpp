@@ -5,6 +5,8 @@
 #include "application/run_dialog.h"
 #include "model/definition.h"
 #include "model/loaders.h"
+#include "postprocess/component_export.h"
+#include "postprocess/fea_archive.h"
 #include "postprocess/results_page.h"
 #include "theme/fonts.h"
 #include "visualization/cad.h"
@@ -209,6 +211,11 @@ namespace morphopt::ui
                 {
                     if (error == QProcess::FailedToStart)
                     {
+                        if (const auto runtime = missingTorchRuntime(m_process->errorString()); !runtime.isEmpty())
+                        {
+                            showTorchNotice(this, runtime, m_chinese);
+                            return;
+                        }
                         m_console->appendPlainText(m_process->errorString());
                         statusBar()->showMessage(m_process->errorString());
                         updateStatus();
@@ -217,6 +224,19 @@ namespace morphopt::ui
         connect(m_process, &QProcess::finished, this,
                 [this](int code, QProcess::ExitStatus exit)
                 {
+                    const bool success = code == 0 && exit == QProcess::NormalExit;
+                    if (!success && !m_stopping)
+                    {
+                        m_partial += m_process->readAllStandardOutput();
+                        if (const auto runtime = missingTorchRuntime(kernelText(m_partial), code); !runtime.isEmpty())
+                        {
+                            m_partial.clear();
+                            m_startingTask.reset();
+                            updateStatus();
+                            showTorchNotice(this, runtime, m_chinese);
+                            return;
+                        }
+                    }
                     processOutput(true);
                     if (!m_pendingResult.isEmpty())
                     {
@@ -227,7 +247,6 @@ namespace morphopt::ui
                     {
                         m_results->refresh();
                     }
-                    const bool success = code == 0 && exit == QProcess::NormalExit;
                     const auto msg = m_stopping
                                          ? text("Stopped", "已停止")
                                          : (success ? (m_checking ? text("Task validated", "任务检查通过")
@@ -512,10 +531,19 @@ namespace morphopt::ui
                     {
                         return;
                     }
+                    const auto cases = fea::savedCases(QFileInfo(path).absolutePath(), m_results->iteration());
+                    const auto selection =
+                        cases.size() > 1
+                            ? QInputDialog::getItem(this, "INP", text("Load case", "载荷工况"), cases, 0, false)
+                            : cases.value(0, "--parts");
+                    if (selection.isEmpty())
+                    {
+                        return;
+                    }
                     const auto output = FileDialog::getSaveFileName(this, "INP", "model.inp", "Abaqus (*.inp)");
                     if (!output.isEmpty())
                     {
-                        exportWithKernel(this, {"inp", path, output}, m_chinese);
+                        exportWithDesktop(this, {"inp", path, output, selection}, m_chinese);
                     }
                 });
         }
@@ -638,10 +666,15 @@ namespace morphopt::ui
         m_context->setVisible(results);
         m_status->setVisible(results);
         m_issues->setVisible(editing);
-        m_run->setVisible(editing || (results && !running));
+        const bool starting = running && m_startingTask.has_value();
+        m_run->setVisible((editing && !starting) || (results && !running));
         const auto editable = m_definitions->currentIndex() == 0;
         const auto valid = !m_issues->isEnabled() && editable;
         const bool busy = running || m_analysis->pinned();
+        const bool canCompute = kernelAvailable();
+        const auto needsKernel =
+            text("To run calculations, install the MorphOpt kernel beside the desktop app or set MORPHOPT_EXECUTABLE.",
+                 "运行计算需要优化内核。请将 morphopt 放在桌面程序同目录，或设置 MORPHOPT_EXECUTABLE。");
         const int last = m_results->lastIteration();
         const auto tooltip =
             busy ? text("A job is still running. Stop it before changing the optimization source.",
@@ -650,7 +683,7 @@ namespace morphopt::ui
                           : text("Correct the definitions highlighted in red in the model tree before starting.",
                                  "请修正模型树中标红的定义错误后再开始优化。"));
         m_run->setEnabled(
-            !busy &&
+            canCompute && !busy &&
             (results ? last > 0 && QFileInfo(directory + "/scripts/MAIN_SCRIPT_FOR_RESTART.morph").isFile() : valid));
         m_run->setText(results ? text("Continue optimization", "继续优化")
                                : (running ? text("Optimization running", "优化正在运行")
@@ -658,17 +691,22 @@ namespace morphopt::ui
         m_run->setToolTip(results ? text("Continue the current result from the last or a selected saved iteration.",
                                          "继续当前结果的优化，可选择从最后一步或指定迭代开始。")
                                   : tooltip);
-        if (results && !m_run->isEnabled())
+        if (!canCompute)
+        {
+            m_run->setToolTip(needsKernel);
+        }
+        else if (results && !m_run->isEnabled())
         {
             m_run->setToolTip(text("No saved iteration is available to resume.", "暂无可续跑的已保存迭代。"));
         }
-        m_stop->setVisible(results && running);
+        m_stop->setVisible((results || starting) && running);
         if (m_startAction)
         {
-            m_startAction->setEnabled(!busy && valid);
-            m_startAction->setToolTip(tooltip);
+            m_startAction->setEnabled(canCompute && !busy && valid);
+            m_startAction->setToolTip(canCompute ? tooltip : needsKernel);
             m_openResult->setEnabled(!busy);
-            m_openScript->setEnabled(!busy);
+            m_openScript->setEnabled(canCompute && !busy);
+            m_openScript->setToolTip(canCompute ? QString() : needsKernel);
             for (auto *action : m_documentActions)
             {
                 action->setEnabled(editable);
@@ -1050,18 +1088,11 @@ namespace morphopt::ui
         }
         if (name.isEmpty() && m_results->iteration() > 0)
         {
-            const QDir geometry(m_results->directory() + "/log/geometry");
-            for (const auto &part : geometry.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+            for (const auto &file : surfaceCheckpoints(m_results->directory(), m_results->iteration()))
             {
-                QDir path(geometry.filePath(part));
-                // The first saved view corresponds to the initial, pre-update geometry.
-                for (const auto &file :
-                     path.entryList({QString("Surface-*_iter-%1.npz").arg(m_results->iteration() - 1)}, QDir::Files))
-                {
-                    const auto label = part + " / " + file;
-                    options << label;
-                    commands[label] = {"step", path.filePath(file)};
-                }
+                const auto label = file.dir().dirName() + " / " + file.fileName();
+                options << label;
+                commands[label] = {"step", file.filePath()};
             }
         }
         if (options.isEmpty())
@@ -1102,7 +1133,7 @@ namespace morphopt::ui
             }
             args.last() = source.fileName();
         }
-        exportWithKernel(this, args << target, m_chinese);
+        exportWithDesktop(this, args << target, m_chinese);
     }
 
     void MainWindow::start(bool check, int fromStep)
@@ -1110,6 +1141,24 @@ namespace morphopt::ui
         if (m_process->state() != QProcess::NotRunning || m_analysis->pinned() ||
             (!fromStep && m_definitions->currentIndex() != 0))
         {
+            return;
+        }
+        if (!kernelAvailable())
+        {
+            if (check)
+            {
+                updateIssues();
+                if (m_issues->isEnabled())
+                {
+                    showIssues();
+                }
+                else
+                {
+                    statusBar()->showMessage(text("Local definition checks passed. Solver checks need the kernel.",
+                                                  "本地定义检查通过。求解器检查需要优化内核。"),
+                                             5000);
+                }
+            }
             return;
         }
         try
@@ -1201,17 +1250,11 @@ namespace morphopt::ui
             }
             return;
         }
-        if (!check)
+        if (!check && !resume)
         {
-            if (!resume && !m_results->reset())
-            {
-                stopJob(m_process);
-                return;
-            }
-            m_taskLabel = label;
-            m_runStatus.clear();
-            m_tabs->setTabEnabled(1, true);
-            m_tabs->setCurrentIndex(1);
+            // A successful exec does not imply that the dynamic loader found Torch.
+            // Keep the open archive until the kernel produces normal output.
+            m_startingTask = label;
         }
         m_console->clear();
         if (scriptFolder.isEmpty())
@@ -1224,6 +1267,26 @@ namespace morphopt::ui
     void MainWindow::processOutput(bool flush)
     {
         m_partial += m_process->readAllStandardOutput();
+        // Keep startup diagnostics private until the exit status confirms a loader failure.
+        if (!flush && (!m_partial.contains('\n') || ((m_partial.contains("torch") || m_partial.contains("c10")) &&
+                                                     !missingTorchRuntime(kernelText(m_partial)).isEmpty())))
+        {
+            return;
+        }
+        if (m_startingTask)
+        {
+            m_taskLabel = *m_startingTask;
+            m_startingTask.reset();
+            if (!m_results->reset())
+            {
+                stopJob(m_process);
+                return;
+            }
+            m_runStatus.clear();
+            m_tabs->setTabEnabled(1, true);
+            m_tabs->setCurrentIndex(1);
+            updateStatus();
+        }
         while (!m_partial.isEmpty())
         {
             auto end = m_partial.indexOf('\n');

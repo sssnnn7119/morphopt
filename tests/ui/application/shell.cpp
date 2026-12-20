@@ -1,4 +1,5 @@
 #include "application/run_dialog.h"
+#include "application/kernel.h"
 #include "main_window.h"
 #include "postprocess/results_page.h"
 #include "visualization/viewport.h"
@@ -290,7 +291,13 @@ int main(int argc, char **argv)
     auto *loads = analysis->findChild<QTableWidget *>();
     auto *fieldView = analysis->findChild<Viewport *>();
     check(worker && log && solve && loads && fieldView, "Analysis controls are missing");
-    waitForSolver("analyze", worker, log);
+    const auto waitForArchive = [&]
+    {
+        check(worker->program() == desktopExecutable() && worker->arguments().value(1) == "analyze",
+              "Saved field data should be read by the desktop");
+        waitForSolver("--worker", worker, log);
+    };
+    waitForArchive();
     auto *cases = analysis->findChild<QTreeWidget *>("analysisCases");
     auto *fields = analysis->findChild<QComboBox *>("analysisField");
     check(fields && fields->count() == 18 && fields->findData("S_Mises") >= 0 &&
@@ -299,7 +306,7 @@ int main(int argc, char **argv)
     check(cases && cases->topLevelItemCount() == 2 && cases->currentItem() == cases->topLevelItem(0),
           "Missing archived load cases");
     cases->setCurrentItem(cases->topLevelItem(1));
-    waitForSolver("analyze", worker, log);
+    waitForArchive();
     check(cases->topLevelItem(0)->checkState(0) == Qt::Checked &&
               cases->topLevelItem(1)->checkState(0) == Qt::Unchecked,
           "Selecting an editable case changed the visible layers");
@@ -316,6 +323,7 @@ int main(int argc, char **argv)
           "Changing language discarded unsolved edits");
     analysis->setLanguage(false);
     solve->click();
+    check(worker->program() == kernelExecutable(), "A new equilibrium requires the optimization kernel");
     check(worker->state() != QProcess::NotRunning && !solve->isEnabled(), "Independent solve did not launch");
     waitForSolver("analyze", worker, log);
     check(fields->currentData() == "S_Mises" && cases->topLevelItemCount() == 3 &&
@@ -385,5 +393,6 @@ int main(int argc, char **argv)
           "The new script inherited iteration progress or resolved its result relative to the desktop");
     check(!run->isEnabled() && !run->isHidden() && editor->document() == beforeScript,
           "A script without a checkpoint must retain the definition and disable Continue");
-    check(!window.openResult(scratch.path()) && editor->document() == beforeScript, "An invalid folder replaced the task");
+    check(!window.openResult(scratch.path()) && editor->document() == beforeScript,
+          "An invalid folder replaced the task");
 }

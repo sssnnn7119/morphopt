@@ -147,6 +147,7 @@ namespace morphopt
 
     private:
         using ControlPointSurface::ControlPointSurface;
+        [[nodiscard]] const char *checkpoint_extension() const override { return ".npz"; }
 
         static constexpr int m_guard = 5;         ///< Number of rows with fixed axial coordinates at either end.
         std::vector<BspConstraint> m_constraints; ///< Projections in registration order.

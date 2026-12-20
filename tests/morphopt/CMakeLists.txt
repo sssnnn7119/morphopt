@@ -25,7 +25,7 @@ if(MORPHOPT_TEST_PYTHON)
     add_test(NAME step_export COMMAND "${MORPHOPT_TEST_PYTHON}" -B
              "${CMAKE_CURRENT_SOURCE_DIR}/step.py" "$<TARGET_FILE:morphopt>")
     set_tests_properties(step_export PROPERTIES TIMEOUT 120
-        ENVIRONMENT "OMP_NUM_THREADS=2;MORPHOPT_PYTHON=/missing/python;${test_runtime}")
+        ENVIRONMENT "OMP_NUM_THREADS=2;MORPHOPT_PYTHON=/missing/python;MORPHOPT_UI_EXECUTABLE=missing-desktop;${test_runtime}")
     add_test(NAME density_snapshot COMMAND "${MORPHOPT_TEST_PYTHON}" -B
              "${CMAKE_CURRENT_SOURCE_DIR}/density_snapshot.py" "$<TARGET_FILE:unit_postprocess_snapshots>")
     add_executable(test_objective test_objective.cpp)

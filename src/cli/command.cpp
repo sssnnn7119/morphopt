@@ -1,11 +1,12 @@
 #include "cli/command.h"
 #include "cli/analysis.h"
 #include "cli/preview.h"
-#include "cli/step.h"
 
 #include "optcore/modelparams/materials/base_material.h"
 #include "optcore/python_variable.h"
 #include "optcore/task_parser.h"
+#include "postprocess/sample.h"
+#include "postprocess/step_export.h"
 #include "utils/platform.h"
 #include "utils/validation.h"
 
@@ -202,7 +203,7 @@ int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
             out << "       " << p_argv[0] << " mesh PART.json OUTPUT.tfea\n";
             out << "       " << p_argv[0] << " preview PART.json OUTPUT.json | cad-step PART.json OUTPUT.step\n";
             out << "       " << p_argv[0] << " inp MODEL.tfea OUTPUT.inp [CASE|--parts] [--linear]\n";
-            out << "       " << p_argv[0] << " step SURFACE.npz OUTPUT.step\n";
+            out << "       " << p_argv[0] << " step SURFACE.cpgeo|SURFACE.npz OUTPUT.step\n";
             out << "       " << p_argv[0] << " analyze REQUEST.json OUTPUT_PREFIX\n";
             out << "       " << p_argv[0] << " sample REQUEST.json OUTPUT.raw|OUTPUT.vtp\n";
         }

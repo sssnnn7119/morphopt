@@ -73,6 +73,7 @@ class NativePrograms(build_ext):
             "cpgeo_DIR",
             "LIBTORCH_ROOT",
             "MORPHOPT_UI_SDK",
+            "MORPHOPT_GMSH_LIBRARY",
         ):
             if value := os.environ.get(name):
                 arguments.append(f"-D{name}={Path(value).resolve().as_posix()}")

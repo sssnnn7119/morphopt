@@ -158,6 +158,25 @@ jobs:
         with:
           path: build/desktop-sdk/install
           key: ${{ steps.desktop-sdk.outputs.cache-primary-key }}
+      - name: Prepare native libraries for the standalone desktop
+        shell: python
+        run: |
+          import subprocess
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          requirements = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+          native = [item for item in requirements if item.startswith(("cpgeo", "gmsh"))]
+          subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:", "--no-deps",
+                          *native], check=True)
+      - name: Build and test the standalone desktop before installing Torch
+        run: python -I scripts/ci/desktop.py ${{ matrix.name }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: desktop-${{ matrix.name }}
+          path: build/standalone-dist/*
+          if-no-files-found: error
       - name: Install CPU PyTorch
         run: |
           if [[ "$RUNNER_OS" == macOS ]]; then
@@ -183,7 +202,7 @@ jobs:
         run: |
           python -m pip install auditwheel patchelf
           auditwheel repair --plat manylinux_2_39_x86_64 --wheel-dir dist \
-            --exclude 'libtorch*.so*' --exclude 'libc10*.so*' --exclude 'libcpgeo.so*' wheels/*.whl
+            --exclude 'libtorch*.so*' --exclude 'libc10*.so*' --exclude 'libcpgeo.so*' --exclude 'libgmsh.so*' wheels/*.whl
       - name: Stage the native Windows or macOS wheel
         if: runner.os != 'Linux'
         run: mkdir -p dist && cp wheels/*.whl dist/

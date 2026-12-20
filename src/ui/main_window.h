@@ -1,6 +1,7 @@
 #pragma once
 #include <QMainWindow>
 #include <QTemporaryDir>
+#include <optional>
 
 class QStackedWidget;
 class QTabBar;
@@ -69,6 +70,7 @@ namespace morphopt::ui
         QString m_path;
         QString m_base;
         QString m_pendingResult;
+        std::optional<QString> m_startingTask;
         QString m_runStatus;
         QString m_taskLabel;
         QByteArray m_partial;

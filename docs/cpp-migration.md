@@ -40,7 +40,9 @@
 
 MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../src/include/utils/tensor.h) 在库之间移交 ATen 张量句柄，保留存储和自动微分图。使用独立 LibTorch SDK 时，请确保版本和 C++ ABI 与 TorchFEA 一致。灵敏度回调借用的定义、工况和装配视图只能在回调期间使用。
 
-控制网由 `cpgeo::api::CPGEO` 持有，形状子问题直接使用 `cpgeo::api::SurfaceSnapshot` 和 `cpgeo::api::BasisValue`。曲面检查点遵循 `CPGEO.save()` 的 NPZ 格式，`symmetry_generators` 和 `transforms` 都使用 3×4 仿射矩阵，前三列表示线性变换，最后一列表示平移。可直接用同一版 CPGEO 的 `CPGEO.load()` 读取。固定端盖的中心和半径由任务定义恢复。形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。NPZ 读写使用 MorphOpt 自带的 libzip 和 zlib。内核直接写出压缩的网格、位移与密度数据，无需链接 VTK。预览和图片导出由 C++ 桌面程序按需完成。命令行检查无需 GPU。
+控制网由 `cpgeo::api::CPGEO` 持有，形状子问题直接使用 `cpgeo::api::SurfaceSnapshot` 和 `cpgeo::api::BasisValue`。优化器用 `save(path)` 保存已接受的控制网。续算、曲面采样和 STEP 导出都用 `CPGEO::load(path)` 读取原生 `.cpgeo` 模型，Python 也可通过 `CPGEO.load(path)` 直接读取。模型包含参考节点、固定点、对称生成器和对应关系。固定端盖的中心和半径由任务定义恢复。
+
+形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。BSP 控制网、材料场和优化器数组使用 NPZ 格式，由 MorphOpt 自带的 libzip 和 zlib 读写。内核直接写出压缩的网格、位移与密度数据，无需链接 VTK。预览和图片导出由 C++ 桌面程序按需完成。命令行检查无需 GPU。
 
 几何集合可注册多个部件，每个部件可定义多个实例。固定部件包括 CAD 历史、结构化六面体盒和 INP 网格。CAD 边界采用三角面网格，单元的二次插值由 TorchFEA 在初始化时展开。日志按实例记录展开后的节点数。界面选区仍引用原始部件上的命名节点集和面集。
 
@@ -52,13 +54,17 @@ MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../src/include/u
 
 用 `morphopt-ui example/03_bending_actuator_python.morph` 打开定义。编辑器的模型树、JSON 预览和运行输入共用一份定义。点击运行时，界面将当前编辑状态写入临时任务，解析相对路径，再调用 `morphopt run`。界面从进程输出的 `Result:` 行取得本次结果路径。主设备和求解器设备随启动命令传入。导出 Python 启动脚本时，界面将脚本、同名任务和引用的 `morphopt_assets/` 放在同一目录。
 
-定义页按参数预览 CPGEO 和 BSP 曲面。CAD 和 INP 部件通过 `morphopt preview PART.json OUTPUT.json` 取得预览网格及命名集合。优化过程页读取已保存的网格与物理场。桌面程序直接绘制图表和三维场景、导出图片和动画，导出 STEP 和 INP 时通过子进程调用内核。
+独立桌面版使用 `-DMORPHOPT_BUILD_KERNEL=OFF` 构建。独立压缩包和 wheel 都使用 `MORPHOPT_STATIC_UI=ON`，安装时将 Gmsh、CPGEO 和所需的动态库放在 `bin/`（Windows）或 `bin/lib/`（Linux 和 macOS）。移动时保留整个目录结构。定义页按参数预览 CPGEO 和 BSP 曲面。CAD、INP 预览、导出以及已保存的有限元工况通过同一桌面程序的 `--worker` 子进程处理，可单独取消。主窗口和子进程均无需 Torch、TorchFEA 或 Python。CPGEO 直接链接 Gmsh。桌面程序启动时从随附目录加载两个库，打开任务、浏览结果和导出 STEP 均无需外部 SDK。
 
 “任务文件”页展示完整参数和解析后的资产路径。“资产”页可查看每个文件的来源、引用位置、导出路径和预览。保存任务时，能相对表示的文件路径会相对于目标目录写入。另存为会同时调整历史记录中的路径，撤销和重做仍可找到原来的资产。
 
-在“设置 → 外观 → 可视化设置”里可以调整视口并预览效果。导出曲面或材料密度时，桌面程序通过 `morphopt sample` 读取选中步骤的控制网或材料场，按指定尺寸重新采样。
+在“设置 → 外观 → 可视化设置”里可以调整视口并预览效果。桌面程序和命令行共用 `morphopt_archive` 中的 C++ 代码，从选中步骤的控制网或材料场按指定尺寸重新采样。CPGEO 后处理通过 `sample_mesh()` 直接获取物理坐标和三角形。形状优化通过 `sample_reference_mesh()` 获取计算基函数和导数所需的参考球坐标。
 
-用 `morphopt-ui --result 结果目录` 查看任务。选择第 N 步继续时，默认从 N + 1 开始，可以调整设备和起始步。勾选保留原结果会传入 `--keep-original`。独立有限元分析调用 `morphopt analyze REQUEST.json OUTPUT_PREFIX`，将选中工况的云图、表格及重新求解的模型和结果保存在临时目录，用户可以单独导出。
+内核的 `morphopt step SURFACE.cpgeo OUTPUT.step` 和桌面端的 `morphopt-ui --worker step SURFACE.cpgeo OUTPUT.step` 分别在自己的进程中导出 STEP 实体。两者共享 `morphopt_archive` 的导出入口。CPGEO 曲面直接调用 `CPGEO::load(path).export_step(output)`，由 CPGEO 完成拟合、缝合和实体校验。BSP 曲面从 `.npz` 读取周期控制网，使用 Gmsh C API 构建柱面与端盖。Python 启动器在启动进程前设置动态库搜索路径，并通过 `TORCHFEA_GMSH_LIBRARY` 指定 TorchFEA 使用的 Gmsh。优化内核的 CAD 建模及网格划分由 TorchFEA 负责。
+
+用 `morphopt-ui --result 结果目录` 查看任务。界面读取 `.tfea` 模型和 `.tres` 保存的广义坐标，恢复节点位移、应力和应变。只查看存档时无需重新求解。未找到优化内核时，载荷只读，优化、续算和重算按钮禁用。
+
+启用内核后，选择第 N 步继续默认从 N + 1 开始，可以调整设备和起始步。勾选保留原结果会传入 `--keep-original`。修改载荷后点击“运行有限元”会调用 `morphopt analyze REQUEST.json OUTPUT_PREFIX`，将新工况的云图、表格和求解结果保存在临时目录，用户可以单独导出。
 
 独立分析按迭代步保留。在同一任务中切换步骤后再返回，可以继续查看之前的重算结果。切换任务或关闭窗口会清理临时分析，需长期保留的结果应先导出。
 
@@ -266,7 +272,8 @@ def weighted_ry(states, design):
 | `log/femodel&results/result_load_case_{1,2}_iter_N.tres`、`load_cases.json` | 两个独立静力结果和工况顺序 |
 | `log/femodel&results/design_gradient_N.npz` | 当前物理目标对各设计组件的总导数 |
 | `log/views/iteration_00000N.vtm`、同名目录 | 求解时的曲面和控制网、材料密度 VTI、位移场 VTP 及实例工况索引 |
-| `log/geometry/actuator/Surface-{0,1}_iter-N.npz` | 第 N 次更新后的控制点、三角形、参考节点、固定点和对称映射 |
+| `log/geometry/actuator/Surface-{0,1}_iter-N.cpgeo` | 弯曲算例第 N 次更新后的 CPGEO 模型，N 为 0 时保存初始设计 |
+| `log/geometry/<部件名>/Surface-<序号>_iter-N.npz` | BSP 曲面的控制网和节点向量 |
 | `log/geometryupdater/actuator/step_length_N.npz` | 每个控制点的步长上限，由任务中的固定上限生成 |
 | `log/materials/<材料名>/simp_material_iter_N.npz` | 接受更新后的材料控制场和网格参数 |
 | `log/materialupdater/<材料名>/step_length_N.npz` | 材料步长上限 |
@@ -275,7 +282,7 @@ def weighted_ry(states, design):
 | `log/materials/` | 材料目录 |
 | `log/torchfea.log`、`log/morphopt.log`、`log/history_record.csv` | 求解日志、优化日志和已提交历史 |
 
-历史列为 `iteration,objective,metrics,time,num_elements,num_nodes,optimizers`，嵌套值按 JSON 保存。第 N 步目标对应第 N 步 VTM 中的设计。第 N 步 NPZ 是下一次求解的起点，下一轮可能触发控制网重建。
+历史列为 `iteration,objective,metrics,time,num_elements,num_nodes,optimizers`，嵌套值按 JSON 保存。第 N 步目标对应第 N 步 VTM 中的设计。第 N 步结束时保存的曲面和材料场是下一次求解的起点，下一轮可能触发控制网重建。
 
 外层迭代在同一进程中持续进行。任何一步报错都会结束本次运行。恢复时仍需兼容的 LibTorch 等运行库。只有含 Python 变量的任务需要 Python 环境。脚本导入的其他模块不会自动复制，运行环境仍需提供这些依赖。
 

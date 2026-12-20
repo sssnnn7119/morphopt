@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -89,6 +90,26 @@ def main(
         assert (result / "log/views/iteration_000001.vtm").is_file()
         shortcut = result / "Open MorphOpt.desktop"
         assert shortcut.is_file()
+        # The installed desktop must reopen the run without the solver's library paths.
+        if not shell:
+            env = {
+                key: env[key]
+                for key in (
+                    "SystemRoot",
+                    "TEMP",
+                    "TMP",
+                    "HOME",
+                    "LANG",
+                    "QT_QPA_PLATFORM",
+                    "XDG_CONFIG_HOME",
+                )
+                if key in env
+            }
+            env.update(
+                PATH=str(desktop.parent),
+                MORPHOPT_EXECUTABLE=str(root / "missing-engine"),
+                MORPHOPT_PYTHON=str(root / "missing-python"),
+            )
         for args in ((result,), ("--result", result), ("--result", shortcut.as_uri())):
             report = invoke(desktop, "--check", *args)
             location, iteration = report.splitlines()
@@ -96,6 +117,32 @@ def main(
                 location.removeprefix("Result: ")
             ).samefile(result), report
             assert iteration == "Iteration: 1", report
+
+        checkpoint = result / "log/geometry/actuator/Surface-0_iter-0.cpgeo"
+        request = root / "surface.json"
+        request.write_text(
+            json.dumps({"checkpoint": str(checkpoint), "seed_size": 2}),
+            encoding="utf-8",
+        )
+        surface = root / "surface.vtp"
+        invoke(desktop, "--worker", "sample", request, surface)
+        assert re.search(rb'NumberOfPolys="[1-9][0-9]*"', surface.read_bytes())
+
+        archive = result / "log/femodel&results"
+        request = root / "field.json"
+        request.write_text(
+            json.dumps(
+                {
+                    "model": str(archive / "femodel_1.tfea"),
+                    "result": str(archive / "result_load_case_1_iter_1.tres"),
+                    "case": "load_case_1",
+                }
+            ),
+            encoding="utf-8",
+        )
+        invoke(desktop, "--worker", "analyze", request, root / "saved")
+        view = (root / "saved.vtp").read_bytes()
+        assert all(key in view for key in (b"U_mag", b"S_Mises", b"E11"))
 
 
 if __name__ == "__main__":

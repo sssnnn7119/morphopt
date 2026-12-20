@@ -1,5 +1,6 @@
 #include "results_page.h"
 #include "animation.h"
+#include "component_export.h"
 #include "history.h"
 #include "history_export.h"
 #include "history_plot.h"
@@ -535,13 +536,7 @@ namespace morphopt::ui
             {modelName(iteration()), "result_*_iter_" + step + ".tres", "design_gradient_" + step + ".npz"}, filters);
         const QDir view(directory.filePath(QString("log/views/iteration_%1").arg(iteration(), 6, 10, QChar('0'))));
         files.append(view.entryInfoList({"*.vti"}, filters));
-        // The solve uses the control net from before this iteration's update.
-        const QDir geometry(directory.filePath("log/geometry"));
-        for (const auto &part : geometry.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
-        {
-            const QDir folder(geometry.filePath(part));
-            files.append(folder.entryInfoList({QString("Surface-*_iter-%1.npz").arg(iteration() - 1)}, filters));
-        }
+        files.append(surfaceCheckpoints(m_directory, iteration()));
         if (files.isEmpty())
         {
             m_files->addAction(m_chinese ? "没有可用文件" : "No saved files")->setEnabled(false);

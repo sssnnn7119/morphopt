@@ -1,10 +1,7 @@
 #include "definition_editor.h"
 #include "../model/definition.h"
-#include <QCache>
 #include <QDir>
 #include <QFileInfo>
-#include <QJsonDocument>
-#include <QProcess>
 #include <QRegularExpression>
 #include <QTreeWidget>
 #include <cmath>
@@ -13,52 +10,6 @@
 namespace morphopt::ui
 {
     using namespace definition;
-    namespace
-    {
-        // Only inspect callback syntax. External scripts remain the CLI's responsibility.
-        QString callbackError(const QString &body, const QString &function)
-        {
-            static QCache<QString, QString> parsed(16);
-            const auto key = function + "\n" + body;
-            if (auto cached = parsed.object(key))
-            {
-                return *cached;
-            }
-#ifdef Q_OS_WIN
-            const auto command = qEnvironmentVariable("MORPHOPT_PYTHON", "python.exe");
-#else
-            const auto command = qEnvironmentVariable("MORPHOPT_PYTHON", "python3");
-#endif
-            QProcess process;
-            process.start(command, {"-I", "-S", "-c", QString::fromLatin1(R"PY(
-import ast, json, sys
-body, function = json.loads(sys.stdin.buffer.read())
-try:
-    tree = ast.parse(body)
-    if not any(isinstance(item, ast.FunctionDef) and item.name == function for item in tree.body):
-        print(function + " ?")
-except (SyntaxError, ValueError) as error:
-    print(error)
-)PY")});
-            if (!process.waitForStarted(1500))
-            {
-                return process.errorString();
-            }
-            process.write(QJsonDocument(QJsonArray{body, function}).toJson(QJsonDocument::Compact));
-            process.closeWriteChannel();
-            if (!process.waitForFinished(3000))
-            {
-                process.kill();
-                process.waitForFinished(500);
-                return process.errorString();
-            }
-            const auto error =
-                QString::fromUtf8(process.exitCode() ? process.readAllStandardError() : process.readAllStandardOutput())
-                    .trimmed();
-            parsed.insert(key, new QString(error));
-            return error;
-        }
-    }
     void DefinitionEditor::updateIssues()
     {
         QHash<QString, QStringList> issues;
@@ -224,7 +175,7 @@ except (SyntaxError, ValueError) as error:
                 }
                 else if (variable.contains("source"))
                 {
-                    const auto error = callbackError(variable["source"].toString(), callback);
+                    const auto error = inspectCallback(variable["source"].toString(), callback).error;
                     if (!error.isEmpty())
                     {
                         invalid(objectivePath, key + " · " + error);

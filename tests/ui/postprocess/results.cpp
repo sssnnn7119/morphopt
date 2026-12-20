@@ -191,8 +191,10 @@ int main(int argc, char **argv)
     require(!iterations->isHidden() && stack->currentWidget() == analysis && analyses == 1,
             "Selecting FEA should load the analysis only once");
     require(root.mkpath("log/geometry/part") && root.mkpath("log/views/iteration_000002"), "Missing test directories");
-    write(root.filePath("log/geometry/part/Surface-0_iter-1.npz"), {});
-    write(root.filePath("log/geometry/part/Surface-0_iter-2.npz"), {});
+    write(root.filePath("log/geometry/part/Surface-0_iter-1.cpgeo"), {});
+    write(root.filePath("log/geometry/part/Surface-0_iter-2.cpgeo"), {});
+    write(root.filePath("log/geometry/part/Surface-1_iter-1.npz"), {});
+    write(root.filePath("log/geometry/part/Surface-1_iter-2.npz"), {});
     write(root.filePath("log/views/iteration_000002/material.vti"), {});
     auto files = page.exportMenu()->findChild<QMenu *>("archivedFiles");
     require(files && QMetaObject::invokeMethod(files, "aboutToShow"), "Missing export menu");
@@ -201,8 +203,8 @@ int main(int argc, char **argv)
     {
         names.append(action->text());
     }
-    require(names == QStringList{"density_material.vti", "part_Surface-0_iter-1.npz"},
-            "Display row 2 must expose density image 2 and pre-update control net 1");
+    require(names == QStringList{"density_material.vti", "part_Surface-0_iter-1.cpgeo", "part_Surface-1_iter-1.npz"},
+            "Display row 2 must expose density image 2 and both CPGEO and BSP surfaces from step 1");
     curve->setCurrentIndex(curve->findData("metrics.other"));
     follow->setChecked(false);
     slider->setValue(1);

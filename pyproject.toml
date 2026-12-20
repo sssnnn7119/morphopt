@@ -1,5 +1,13 @@
 [build-system]
-requires = ["setuptools>=70.1", "cmake>=3.24", "ninja>=1.11", "torch==2.9.1", "torchfea==2.0.5", "cpgeo==2.1.7"]
+requires = [
+    "setuptools>=70.1",
+    "cmake>=3.24",
+    "ninja>=1.11",
+    "torch==2.9.1",
+    "torchfea==2.0.5",
+    "cpgeo==2.1.8",
+    "gmsh==4.15.2",
+]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -16,7 +24,8 @@ classifiers = [
 dependencies = [
     "torch==2.9.1",
     "torchfea==2.0.5",
-    "cpgeo==2.1.7",
+    "cpgeo==2.1.8",
+    "gmsh==4.15.2",
     "numpy>=2.0",
 ]
 

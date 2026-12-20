@@ -1,7 +1,6 @@
 #include "optcore/task_parser.h"
 #include "shapeopt/boundary_part.h"
 #include "shapeopt/surfaces/cpgeo_surface.h"
-#include "utils/npz.h"
 
 #include <ATen/ATen.h>
 #include <algorithm>
@@ -23,7 +22,7 @@ int main()
         }}]
     })");
     const auto file =
-        fs::temp_directory_path() / ("morphopt-sphere-" + std::to_string(std::random_device{}()) + ".npz");
+        fs::temp_directory_path() / ("morphopt-sphere-" + std::to_string(std::random_device{}()) + ".cpgeo");
     for (bool symmetric : {false, true})
     {
         const auto part = TaskParser::parse_part(definition);
@@ -92,23 +91,24 @@ int main()
         {
             throw std::runtime_error("Accepted controls changed the frozen equilibrium before refresh");
         }
+        // Save the accepted model while the equilibrium still holds the previous coordinates.
+        sphere.save(file);
         sphere.reinitialize();
         if (sphere.m_rebuilt || !at::allclose(sphere.control_points(), moved) ||
             sphere.m_evaluated != sphere.evaluate(sphere.reference_nodes()))
         {
             throw std::runtime_error("A translation must refresh the control state without reconstruction");
         }
-        sphere.save(file);
-        const auto arrays = load_npz(file);
         // The checkpoint carries its own symmetry, even when the task has no generators.
         auto restored = CPGEOSurface::initialize_sphere("surface_0", true, 4., 1., {1., -2., 3.});
         restored->reinitialize(file);
         fs::remove(file);
         const auto &before = *sphere.m_snapshot->m_options.m_constraints;
         const auto &after = *restored->m_snapshot->m_options.m_constraints;
+        const bool has_symmetry = restored->m_snapshot->m_symmetry.m_relation_count != 0;
         if (restored->m_rebuilt || restored->m_faces != sphere.m_faces || !restored->m_initial.m_vertices.empty() ||
-            arrays.contains("cap_disks") || arrays.contains("fixed_control_indices") ||
-            arrays.contains("correspondence") != symmetric ||
+            restored->has_caps() || !restored->fixed_indices().empty() || has_symmetry != symmetric ||
+            !std::ranges::equal(restored->reference_nodes(), sphere.reference_nodes()) ||
             !std::ranges::equal(std::span(before.m_generators, 12 * before.m_generator_count),
                                 std::span(after.m_generators, 12 * after.m_generator_count)) ||
             !at::allclose(restored->control_points(), moved))

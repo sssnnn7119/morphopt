@@ -1,5 +1,7 @@
 #include "application/definitions.h"
+#include "application/kernel.h"
 #include "main_window.h"
+#include "model/definition.h"
 #include "model/loaders.h"
 #include "widgets/case_deletion.h"
 #include "widgets/definition_editor.h"
@@ -9,6 +11,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QLabel>
 #include <QJsonDocument>
@@ -16,12 +19,15 @@
 #include <QMessageBox>
 #include <QMenu>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -169,6 +175,8 @@ int main(int argc, char **argv)
               "Incorrect cleanup selection");
     }
 
+    qputenv("MORPHOPT_EXECUTABLE", root.filePath("no-kernel").toUtf8());
+    qputenv("MORPHOPT_PYTHON", root.filePath("no-interpreter").toUtf8());
     MainWindow window;
     auto *editor = window.findChild<DefinitionEditor *>();
     auto *tree = editor->findChild<QTreeWidget *>("modelTree");
@@ -192,6 +200,85 @@ int main(int argc, char **argv)
     check(tree->currentItem()->data(0, Qt::UserRole) == pointer, "Problem did not select the matching tree path");
 
     window.loadDefinition(QString::fromLocal8Bit(argv[1]));
+    auto *run = window.findChild<QPushButton *>("primary");
+    check(run && !run->isEnabled() && run->toolTip().contains("MORPHOPT_EXECUTABLE") && editor->issues().isEmpty(),
+          "An offline task must be editable without enabling optimization");
+    check(missingTorchRuntime("dyld[45]: Library not loaded: @rpath/libtorch_cpu.dylib\n  Referenced from: solver") ==
+                  "Torch" &&
+              missingTorchRuntime("ModuleNotFoundError: No module named 'torch'") == "Torch" &&
+              missingTorchRuntime(
+                  "error while loading shared libraries: libtorchfea.so: cannot open shared object file") == "TorchFEA",
+          "Missing Torch runtime was not identified");
+    check(missingTorchRuntime("error while loading shared libraries: libz.so: cannot open shared object file")
+                  .isEmpty() &&
+              missingTorchRuntime("torch.cuda.OutOfMemoryError: CUDA out of memory\n/lib/libtorch_cuda.so").isEmpty() &&
+              missingTorchRuntime("ImportError: libtorch.so: undefined symbol: foo").isEmpty(),
+          "An unrelated solver error was incorrectly hidden");
+#ifdef Q_OS_LINUX
+    // An executable can exist even when the dynamic loader cannot start the solver.
+    {
+        QFile kernel(root.filePath("morphopt"));
+        const QByteArray script = "#!/bin/sh\n"
+                                  "echo 'morphopt: error while loading shared libraries: libtorch.so: "
+                                  "cannot open shared object file: No such file or directory' >&2\nexit 127\n";
+        check(kernel.open(QIODevice::WriteOnly) && kernel.write(script) == script.size() &&
+                  kernel.setPermissions(QFile::ReadOwner | QFile::ExeOwner),
+              "Cannot prepare the missing Torch fixture");
+        kernel.close();
+        const auto previous = qgetenv("MORPHOPT_EXECUTABLE");
+        qputenv("MORPHOPT_EXECUTABLE", kernel.fileName().toUtf8());
+        const auto document = editor->document();
+        window.loadDefinition(QString::fromLocal8Bit(argv[1]));
+        check(run->isEnabled(), "A present kernel must allow a launch attempt");
+        run->click();
+        auto *solver = window.findChild<QProcess *>(QString{}, Qt::FindDirectChildrenOnly);
+        QElapsedTimer timer;
+        timer.start();
+        while (!window.findChild<QMessageBox *>() && !timer.hasExpired(5000))
+        {
+            app.processEvents();
+            QThread::msleep(5);
+        }
+        app.processEvents();
+        const auto notices = window.findChildren<QMessageBox *>();
+        check(notices.size() == 1 && notices.first()->isVisible() && !notices.first()->isModal() &&
+                  notices.first()->icon() == QMessageBox::Information && notices.first()->text().contains("Torch") &&
+                  !notices.first()->text().contains("libtorch.so") && notices.first()->detailedText().isEmpty(),
+              "Expected one non-modal Torch notice without the loader diagnostic");
+        check(solver && solver->state() == QProcess::NotRunning && editor->document() == document &&
+                  window.findChild<QTabBar *>("pages")->currentIndex() == 0 &&
+                  !window.findChild<QPlainTextEdit *>("console")->toPlainText().contains("libtorch.so"),
+              "Missing Torch changed the task, left a process running or printed a loader error");
+        notices.first()->accept();
+        app.sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        qputenv("MORPHOPT_EXECUTABLE", previous);
+        window.loadDefinition(QString::fromLocal8Bit(argv[1]));
+    }
+#endif
+    const auto callback = QString::fromLatin1(R"PY(
+"""def missing(x):
+    return x"""
+def objective(
+    responses: dict[str, object],
+) -> float:
+    """A multi-line
+    callback description."""
+    val = (
+        responses["load_case_1"]  # commented parenthesis )
+    )
+    return val
+)PY");
+    const auto location = definition::inspectCallback(callback, "objective", 10);
+    check(location.line == 9 && location.argument == "responses" && location.indentation == "    " &&
+              definition::inspectCallback(callback, "objective", 20).line == 12 &&
+              !definition::inspectCallback(callback, "missing").error.isEmpty(),
+          "Offline snippet placement lost the callback signature or multiline expression");
+    const auto task = root.filePath("offline.morph");
+    exportTask(task, editor->document(), QFileInfo(QString::fromLocal8Bit(argv[1])).absolutePath());
+    const auto portable = readTask(task);
+    check(portable.source.contains("morphopt_assets/bending_objective.py") &&
+              QFileInfo::exists(root.filePath("morphopt_assets/bending_objective.py")),
+          "Offline save did not copy the Python objective");
     tabs->setCurrentIndex(1);
     auto *source = qobject_cast<QPlainTextEdit *>(tabs->currentWidget());
     check(source && source->isReadOnly() && source->toPlainText().startsWith("{\n  \"label\":"),

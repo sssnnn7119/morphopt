@@ -155,6 +155,11 @@ int main(int argc, char **argv)
     {
         throw std::runtime_error("Missing cylinder cap in part view");
     }
+    viewport.showPartSet("actuator", "nodes", "surface_0_Bottom");
+    if (!viewport.message().contains("Node set: surface_0_Bottom"))
+    {
+        throw std::runtime_error("Missing cylinder cap nodes in the standalone part view");
+    }
     mode->setCurrentIndex(1);
     presets->setCurrentIndex(1);
     if (list->topLevelItem(0)->checkState(0) != Qt::Checked || list->topLevelItem(1)->checkState(0) != Qt::Unchecked)

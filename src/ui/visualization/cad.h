@@ -10,7 +10,10 @@ namespace morphopt::ui
     /// Serialize only the local CAD/INP geometry, independently of the assembly pose.
     QByteArray previewRequest(const QJsonObject &part, const QString &baseDirectory);
 
-    /// Run the same kernel preview as the live viewer for a user-requested asset or set.
+    /// Replay a CAD feature tree or read a solid mesh in an isolated desktop worker.
+    void runCadWorker(const QString &command, const QString &input, const QString &output);
+
+    /// Run the same desktop preview as the live viewer for a user-requested asset or set.
     QJsonObject readPreview(const QByteArray &request);
 
     /// Prepare fixed CAD shells in the background and ask for their destination after conversion.

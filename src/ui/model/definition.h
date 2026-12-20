@@ -29,6 +29,15 @@ namespace morphopt::ui::definition
     PartSets partSets(const QJsonObject &part, const QString &base, int faceCount = 0);
     QStringList liveOperations(const QJsonArray &children, int limit);
     QStringList devices();
+    struct Callback
+    {
+        QString error;
+        QString argument;
+        QString indentation;
+        int line = 0;
+    };
+    /// Inspect a Python objective without importing it. Line numbers start at one.
+    Callback inspectCallback(const QString &source, const QString &function, int cursor = 0);
     QString numberText(double value);
     QJsonObject amplitudes(const QJsonObject &document);
     /// Update indexed symmetry references and pairwise distances after appending, moving, or removing a surface.

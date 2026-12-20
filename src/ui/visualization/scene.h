@@ -56,7 +56,7 @@ namespace morphopt::ui
     /// Build a standalone mesh or finite-element field scene.
     Scene meshScene(const QString &filePath, const QString &scalarName, double scale = 1.);
 
-    /// Decode the local CAD or INP triangle mesh returned by the kernel.
+    /// Decode the local CAD or INP triangle mesh returned by the desktop worker.
     Layer previewMesh(const QJsonObject &preview);
 
     /// Extract cells sharing a stable face name with the picked cell.

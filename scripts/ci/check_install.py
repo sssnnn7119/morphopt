@@ -30,6 +30,8 @@ def check_linkage(engine: Path, desktop: Path) -> None:
 
     # The desktop links Qt and VTK statically. The CLI must remain GUI-free.
     gui = subprocess.check_output([*command, desktop], errors="replace").lower()
+    for library in ("torch", "libc10.", "c10.dll", "libpython", "python3", "cuda"):
+        assert library not in gui, gui
     for library in ("qt6", "qtcore.framework", "qtwidgets.framework", "vtk"):
         assert library not in gui, gui
         assert library not in imports, imports
@@ -78,6 +80,9 @@ def main() -> None:
     assert (installed / "py.typed").is_file()
     assert not (installed / "_vendor").exists()
     assert not (installed / "postprocess").exists()
+    assert f"gmsh=={distribution('gmsh').version}" in package.requires
+    library = Path(_environment(engine)["TORCHFEA_GMSH_LIBRARY"])
+    assert library.is_file() and library.is_relative_to(installed / "bin"), library
     for dependency in (cpgeo, torchfea):
         name = dependency.__name__
         assert f"{name}=={distribution(name).version}" in package.requires
@@ -85,6 +90,10 @@ def main() -> None:
         assert not root.is_relative_to(installed)
         assert (root / "include" / f"{name}.hpp").is_file()
     check_linkage(engine, desktop)
+    subprocess.run(
+        [sys.executable, "-I", Path(__file__).with_name("portable.py"), desktop.parent],
+        check=True,
+    )
     check_desktop(engine, desktop)
     print(f"MorphOpt {package.version} wheel, CLI and native desktop verified")
 

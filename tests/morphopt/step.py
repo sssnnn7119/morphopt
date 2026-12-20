@@ -1,4 +1,4 @@
-"""Round-trip both optimizer checkpoint formats through the native STEP exporter."""
+"""Round-trip both checkpoint formats through the optimizer or desktop STEP exporter."""
 
 import os
 import subprocess
@@ -45,12 +45,15 @@ if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         root = Path(directory)
         env = dict(os.environ, TORCHFEA_GMSH_LIBRARY=str(gmsh.libpath))
-        source, output = root / "surface.npz", root / "solid.step"
-        command = [sys.argv[1], "step", source, output]
+        output = root / "solid.step"
         gmsh.initialize(readConfigFiles=False)
         try:
             gmsh.option.setNumber("General.Terminal", 0)
-            for prepare in (cylinder, sphere):
+            for prepare, source in (
+                (cylinder, root / "cylinder.npz"),
+                (sphere, root / "sphere.cpgeo"),
+            ):
+                command = [*sys.argv[1:], "step", source, output]
                 prepare(source)
                 subprocess.run(command, env=env, check=True)
                 gmsh.clear()
@@ -67,10 +70,10 @@ if __name__ == "__main__":
                 else:
                     assert len(faces) > 3 and 50 < volume < 150
 
-            # A failed export must leave the last complete STEP file untouched.
-            previous = output.read_bytes()
-            np.savez(source, size=[2, 3], knots_0=[0, 1])
-            assert subprocess.run(command, env=env, check=False).returncode != 0
-            assert output.read_bytes() == previous
+                # A failed export must leave the last complete STEP file untouched.
+                previous = output.read_bytes()
+                source.write_bytes(b"truncated")
+                assert subprocess.run(command, env=env, check=False).returncode != 0
+                assert output.read_bytes() == previous
         finally:
             gmsh.finalize()

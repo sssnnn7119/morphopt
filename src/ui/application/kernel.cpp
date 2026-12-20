@@ -33,6 +33,65 @@ namespace morphopt::ui
             );
     }
 
+    bool kernelAvailable()
+    {
+        const QFileInfo kernel(kernelExecutable());
+        return kernel.isFile() && kernel.isExecutable();
+    }
+
+    QString missingTorchRuntime(const QString &output, int exitCode)
+    {
+        // Only match loader diagnostics. Solver tracebacks may contain the same library names.
+        static const QRegularExpression missing(
+            R"((?:error while loading shared libraries: |Error loading shared library |Library not loaded: |ImportError: |OSError: ))"
+            R"((?:[^\r\n]*[/\\])?(?:lib)?(torchfea|(?:torch|c10)(?:_[\w.]+)?)\.(?:so(?:\.\d+)*|dylib|dll))"
+            R"((?:\s*:\s*(?:cannot open shared object file|No such file)|[ \t]*(?:\r?\n|$)))"
+            R"(|ModuleNotFoundError: No module named ['"](torch(?:fea)?)['"])",
+            QRegularExpression::CaseInsensitiveOption);
+        const auto match = missing.match(output);
+        if (match.hasMatch())
+        {
+            return match.captured(match.lastCapturedIndex()).compare("torchfea", Qt::CaseInsensitive) == 0 ? "TorchFEA"
+                                                                                                           : "Torch";
+        }
+#ifdef Q_OS_WIN
+        // STATUS_DLL_NOT_FOUND carries no DLL name. Only attribute it to Torch
+        // if the loader cannot find the main runtime on the kernel search path.
+        if (static_cast<quint32>(exitCode) == 0xc0000135u)
+        {
+            auto paths = qEnvironmentVariable("PATH").split(';', Qt::SkipEmptyParts);
+            paths.prepend(QFileInfo(kernelExecutable()).absolutePath());
+            for (const auto &path : paths)
+            {
+                if (QFileInfo(QDir(path).filePath("torch.dll")).isFile())
+                {
+                    return {};
+                }
+            }
+            return "Torch";
+        }
+#else
+        Q_UNUSED(exitCode)
+#endif
+        return {};
+    }
+
+    void showTorchNotice(QWidget *parent, const QString &runtime, bool chinese)
+    {
+        const auto message = chinese ? QString("找不到 %1 运行库。") : QString("%1 runtime not found.");
+        auto *notice =
+            new QMessageBox(QMessageBox::Information, "MorphOpt", message.arg(runtime), QMessageBox::Ok, parent);
+        notice->setModal(false);
+        notice->setAttribute(Qt::WA_DeleteOnClose);
+        notice->show();
+    }
+
+    QString desktopExecutable()
+    {
+        const auto path = qEnvironmentVariable("MORPHOPT_UI_EXECUTABLE");
+        return path.isEmpty() ? QCoreApplication::applicationFilePath() : QFileInfo(path).absoluteFilePath();
+    }
+
     QString kernelText(QByteArrayView output)
     {
         static const QRegularExpression ansi(R"(\x1b\[[0-9;]*[A-Za-z])");
@@ -86,7 +145,7 @@ namespace morphopt::ui
         return process->state() == QProcess::NotRunning;
     }
 
-    void exportWithKernel(QWidget *parent, const QStringList &arguments, bool chinese)
+    void exportWithDesktop(QWidget *parent, const QStringList &arguments, bool chinese)
     {
         auto *progress = new QProgressDialog((chinese ? "正在导出 " : "Exporting ") + arguments.last(),
                                              chinese ? "取消" : "Cancel", 0, 0, parent);
@@ -103,7 +162,7 @@ namespace morphopt::ui
                 auto error = QString::fromUtf8(process->readAllStandardError()).trimmed();
                 QMessageBox::warning(parent, "MorphOpt", error.isEmpty() ? process->errorString() : error);
             }
-            if (success && !canceled && process->arguments().value(0) == "cad-step")
+            if (success && !canceled && process->arguments().value(1) == "cad-step")
             {
                 QMessageBox::information(parent, chinese ? "导出 STEP…" : "Export STEP…",
                                          QString(chinese ? "STEP 几何已导出至：\n%1" : "STEP geometry exported to:\n%1")
@@ -123,6 +182,6 @@ namespace morphopt::ui
         QObject::connect(process, &QProcess::finished, progress, [finish](int code, QProcess::ExitStatus status)
                          { finish(code == 0 && status == QProcess::NormalExit); });
         progress->setValue(0);
-        process->start(kernelExecutable(), arguments);
+        process->start(desktopExecutable(), QStringList{"--worker"} + arguments);
     }
 }

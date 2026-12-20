@@ -63,7 +63,7 @@ namespace
         const auto run = [](const QStringList &args)
         {
             QProcess process;
-            process.start(kernelExecutable(), args);
+            process.start(desktopExecutable(), QStringList{"--worker"} + args);
             check(process.waitForFinished(30000) && process.exitCode() == 0, "Sampling command failed");
         };
         ComponentExport material{root, 2, {{"name", "body"}, {"mesh_0", view}}, {}};

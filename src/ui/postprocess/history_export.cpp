@@ -1,5 +1,6 @@
 #include "history_export.h"
 #include "component_export.h"
+#include "fea_archive.h"
 #include "application/kernel.h"
 #include "visualization/viewport.h"
 
@@ -12,7 +13,6 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QLabel>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -34,7 +34,6 @@
 #include <vtkRenderer.h>
 #include <vtkRendererCollection.h>
 #include <vtkRenderWindow.h>
-#include <zip.h>
 #include <cmath>
 
 namespace morphopt::ui
@@ -405,7 +404,7 @@ namespace morphopt::ui
         process.setProcessChannelMode(QProcess::MergedChannels);
         connect(this, &QDialog::rejected, &process, &QProcess::kill);
         connect(&process, &QProcess::finished, &loop, &QEventLoop::quit);
-        process.start(kernelExecutable(), arguments);
+        process.start(desktopExecutable(), QStringList{"--worker"} + arguments);
         if (!process.waitForStarted())
         {
             throw std::runtime_error(process.errorString().toStdString());
@@ -539,18 +538,7 @@ namespace morphopt::ui
         {
             bool parts = kind->currentIndex();
             cases->clear();
-            QFile list(folder + "load_cases.json");
-            if (list.open(QIODevice::ReadOnly))
-            {
-                for (const auto &entry : QJsonDocument::fromJson(list.readAll()).array())
-                {
-                    auto name = entry.toString();
-                    if (QFile::exists(folder + "result_" + name + "_iter_" + iterations->currentText() + ".tres"))
-                    {
-                        cases->addItem(name);
-                    }
-                }
-            }
+            cases->addItems(fea::savedCases(folder, iterations->currentText().toInt()));
             form->setRowVisible(cases, !parts);
             form->setRowVisible(nonlinear, !parts);
             auto ok = iterations->count() && (parts || cases->count());
@@ -705,9 +693,8 @@ namespace morphopt::ui
             {
                 formats->removeRow(0);
             }
-            auto files = component->currentData().toMap();
-            auto name = files.value("name").toString();
-            auto material = files.contains("mesh_0");
+            const ComponentExport selection{m_directory, iteration->value(), component->currentData().toMap(), {}};
+            const auto material = selection.files.contains("mesh_0");
             mode->clear();
             mode->addItem(material ? (zh ? "材料密度场（VTI）" : "Material density field (VTI)")
                                    : (zh ? "全部曲面" : "All surfaces"));
@@ -717,29 +704,17 @@ namespace morphopt::ui
                 mode->addItem(zh ? "体素表面（OBJ）" : "Voxel surface (OBJ)", "voxel_obj");
             }
             form->setRowVisible(mode, material);
-            for (int i = 0; files.contains("surface_" + QString::number(i)); ++i)
+            for (int i = 0; selection.files.contains("surface_" + QString::number(i)); ++i)
             {
                 auto choice = new QComboBox;
-                auto path = QString("%1/log/geometry/%2/Surface-%3_iter-%4.npz")
-                                .arg(m_directory, name)
-                                .arg(i)
-                                .arg(iteration->value() - 1);
-                auto kind = QString("MeshSurface");
-                if (files.contains("net_" + QString::number(i)) && QFile::exists(path))
-                {
-                    auto archive = zip_open(path.toUtf8().constData(), ZIP_RDONLY, nullptr);
-                    bool bsp = archive && zip_name_locate(archive, "basis_types.npy", 0) >= 0;
-                    if (archive)
-                    {
-                        zip_discard(archive);
-                    }
-                    kind = bsp ? "BspSurface" : "CPGEOSurface";
-                }
-                if (kind != "BspSurface")
+                const auto path = selection.surfaceCheckpoint(i);
+                const auto bsp = path.endsWith(".npz");
+                const auto kind = path.isEmpty() ? "MeshSurface" : bsp ? "BspSurface" : "CPGEOSurface";
+                if (!bsp)
                 {
                     choice->addItem("STL", "stl");
                 }
-                if (kind != "MeshSurface")
+                if (!path.isEmpty())
                 {
                     choice->addItem("STEP", "stp");
                 }

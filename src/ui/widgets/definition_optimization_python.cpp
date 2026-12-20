@@ -9,13 +9,11 @@
 #include <QDialogButtonBox>
 #include <QFontDatabase>
 #include <QFormLayout>
-#include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
-#include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
@@ -482,54 +480,8 @@ namespace morphopt::ui
         }
         else
         {
-            // Only parse the script. Never import or execute user callbacks during editing.
-            static const auto parse = QString::fromLatin1(R"PY(
-import ast, json, sys
-body, function, row = json.loads(sys.stdin.buffer.read())
-try:
-    fn = next(node for node in ast.parse(body).body if isinstance(node, ast.FunctionDef) and node.name == function)
-    states = (fn.args.posonlyargs + fn.args.args)[0].arg
-    statements = fn.body[1:] if len(fn.body) > 1 and ast.get_docstring(fn) is not None else fn.body
-    statement = next((item for item in statements if item.end_lineno >= row), statements[-1])
-    decorators = getattr(statement, "decorator_list", ())
-    line = decorators[0].lineno if decorators else statement.lineno
-    prefix = body.splitlines()[line - 1][:statement.col_offset]
-    if prefix.isspace():
-        print(json.dumps([line, prefix, states]))
-except (SyntaxError, ValueError, StopIteration, IndexError):
-    pass
-)PY");
-            QProcess process;
-#ifdef Q_OS_WIN
-            const auto command = qEnvironmentVariable("MORPHOPT_PYTHON", "python.exe");
-#else
-            const auto command = qEnvironmentVariable("MORPHOPT_PYTHON", "python3");
-#endif
-            process.start(command, {"-I", "-S", "-c", parse});
-            auto failed = [&]
-            {
-                QMessageBox::warning(this, t("Template", "模板"),
-                                     t("Could not parse the callback with Python. Check MORPHOPT_PYTHON.",
-                                       "无法调用 Python 解析回调，请检查 MORPHOPT_PYTHON。") +
-                                         "\n" + process.errorString());
-            };
-            if (!process.waitForStarted(2000))
-            {
-                failed();
-                return;
-            }
-            process.write(QJsonDocument(QJsonArray{body, function, editor->textCursor().blockNumber() + 1})
-                              .toJson(QJsonDocument::Compact));
-            process.closeWriteChannel();
-            if (!process.waitForFinished(5000) || process.exitCode() != 0)
-            {
-                process.kill();
-                process.waitForFinished(500);
-                failed();
-                return;
-            }
-            const auto position = QJsonDocument::fromJson(process.readAllStandardOutput()).array();
-            if (position.size() != 3)
+            const auto position = inspectCallback(body, function, editor->textCursor().blockNumber() + 1);
+            if (!position.line)
             {
                 QMessageBox::warning(this, t("Template", "模板"),
                                      t("Define a valid Python callback with the load cases as its first argument and "
@@ -537,9 +489,9 @@ except (SyntaxError, ValueError, StopIteration, IndexError):
                                        "请先定义有效的 Python 回调函数。第一个参数应接收工况状态，函数体请另起一行。"));
                 return;
             }
-            const auto prefix = position.at(1).toString();
-            snippetSource.replace("{states}", position.at(2).toString());
-            const int start = editor->document()->findBlockByNumber(position.at(0).toInt() - 1).position();
+            const auto prefix = position.indentation;
+            snippetSource.replace("{states}", position.argument);
+            const int start = editor->document()->findBlockByNumber(position.line - 1).position();
             source = body.left(start) + prefix + snippetSource.trimmed().replace("\n", "\n" + prefix) + "\n" +
                      body.mid(start);
         }

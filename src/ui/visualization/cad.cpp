@@ -65,7 +65,7 @@ namespace morphopt::ui
         file.close();
         QProcess process;
         process.setWorkingDirectory(temporary.path());
-        process.start(kernelExecutable(), {"preview", input, output});
+        process.start(desktopExecutable(), {"--worker", "preview", input, output});
         QDeadlineTimer deadline(120000);
         while (!process.waitForFinished(100))
         {

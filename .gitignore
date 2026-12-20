@@ -12,6 +12,7 @@ CMakeUserPresets.json
 /compile_commands.json
 /dist/
 /python/morphopt/licenses/
+/python/morphopt/bin/lib/
 /python/morphopt/bin/morphopt
 /python/morphopt/bin/morphopt.exe
 /python/morphopt/bin/morphopt-ui

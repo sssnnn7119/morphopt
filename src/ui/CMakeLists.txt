@@ -4,7 +4,7 @@ if(MORPHOPT_STATIC_UI)
 endif()
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets OpenGLWidgets Svg)
 find_package(VTK 9.3 CONFIG REQUIRED COMPONENTS
-    CommonCore CommonDataModel CommonTransforms FiltersCore FiltersGeneral
+    eigen CommonCore CommonDataModel CommonTransforms FiltersCore FiltersGeneral
     FiltersGeometry FiltersSources FiltersExtraction InteractionStyle InteractionWidgets
     IOXML IOGeometry RenderingAnnotation RenderingCore RenderingFreeType
     RenderingLabel RenderingOpenGL2 GUISupportQt)
@@ -23,8 +23,8 @@ add_library(morphopt_desktop OBJECT ${desktop_sources})
 set_target_properties(morphopt_desktop PROPERTIES AUTOMOC ON)
 target_compile_features(morphopt_desktop PUBLIC cxx_std_20)
 target_include_directories(morphopt_desktop PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_include_directories(morphopt_desktop PRIVATE "${PROJECT_SOURCE_DIR}/src/include" "${PROJECT_SOURCE_DIR}/thirdparty")
-target_link_libraries(morphopt_desktop PUBLIC Qt6::Widgets Qt6::OpenGLWidgets Qt6::Svg ${VTK_LIBRARIES} libzip::zip)
+target_link_libraries(morphopt_desktop PUBLIC Qt6::Widgets Qt6::OpenGLWidgets Qt6::Svg ${VTK_LIBRARIES}
+    morphopt_archive libzip::zip PRIVATE Gmsh::gmsh)
 qt_add_resources(morphopt_desktop "desktop" PREFIX "/" BASE resources FILES resources/assets/morphopt.svg)
 qt_add_resources(morphopt_desktop "theme" PREFIX "/" FILES theme/desktop.qss theme/colors.json)
 qt_add_resources(morphopt_desktop "definitions" PREFIX "/" FILES model/definitions.json)
@@ -44,7 +44,7 @@ if(MSVC)
     target_compile_options(morphopt_desktop PUBLIC /utf-8 /bigobj /Zc:__cplusplus /Zc:preprocessor /Gy)
     target_compile_definitions(morphopt_desktop PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_options(morphopt-ui PRIVATE /OPT:REF /OPT:ICF)
-    target_sources(morphopt-ui PRIVATE "${PROJECT_SOURCE_DIR}/src/cli/utf8.manifest")
+    target_sources(morphopt-ui PRIVATE "${PROJECT_SOURCE_DIR}/src/utf8.manifest")
 else()
     target_compile_options(morphopt_desktop PRIVATE $<$<CONFIG:Release>:-Os> -ffunction-sections -fdata-sections)
     if(APPLE)
@@ -54,6 +54,9 @@ else()
     endif()
 endif()
 install(TARGETS morphopt-ui RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT morphopt)
+
+# Install the same desktop runtime with or without the optimizer.
+include("${PROJECT_SOURCE_DIR}/cmake/DesktopRuntime.cmake")
 
 if(MORPHOPT_STATIC_UI)
     install(FILES "${PROJECT_SOURCE_DIR}/thirdparty/desktop/Qt.txt"

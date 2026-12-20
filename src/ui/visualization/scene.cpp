@@ -163,7 +163,7 @@ namespace morphopt::ui
                 cylinder->Update();
                 layer.mesh = transformed(cylinder->GetOutput(), point + QVector3D(0., 0., length * .5),
                                          QVector3D(std::numbers::pi * .5, 0., 0.));
-                if (type == "bsp_cylinder" || params["fix_end_caps"].toBool())
+                if (type == "bsp_cylinder" || params["fix_end_caps"].toBool(true))
                 {
                     for (vtkIdType i = 0; i < layer.mesh->GetNumberOfCells(); ++i)
                     {
@@ -194,7 +194,8 @@ namespace morphopt::ui
                 box->SetBounds(0, params["length"].toDouble(), 0, params["height"].toDouble(), 0,
                                params["depth"].toDouble());
                 box->Update();
-                Layer layer{"extern", box->GetOutput()};
+                const auto exterior = params["exterior_surface"].toString();
+                Layer layer{exterior.isEmpty() ? QString("extern") : exterior, box->GetOutput()};
                 layer.cellNames = {"surface_xmin", "surface_xmax", "surface_ymin",
                                    "surface_ymax", "surface_zmin", "surface_zmax"};
                 return {layer};

@@ -20,11 +20,19 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 
 ## 快速上手
 
+### 独立桌面版
+
+编辑任务和查看已有结果时，无需安装 Python、Torch 或 CUDA。从[构建工作流](.github/workflows/release.yml)下载对应平台的 `desktop-<平台>` 压缩包，解压后保留完整目录。运行 `MorphOpt/bin/morphopt-ui`（Windows 上为 `morphopt-ui.exe`），打开 `.morph` 文件或单次优化的结果目录。桌面版随附 CPGEO、Gmsh 及其运行库。Python 安装包中也包含相同的便携桌面版。迁移时完整复制 `morphopt/bin/` 和 `morphopt/licenses/`，可以省略 `morphopt` 优化程序。目标机器需要兼容的操作系统、处理器架构、图形环境和驱动。
+
+可以编辑和保存带外部资产的任务，预览 CAD 和 INP 部件，查看已保存的位移和应力，导出几何、数据表和动画。编辑 Python 目标函数时不会执行脚本。没有解释器时可检查回调名称和插入模板。将 `MORPHOPT_PYTHON` 设为解释器路径后可进行完整语法检查。
+
+优化、续算和重新求解有限元需要已配置好运行环境的内核。桌面程序在同目录或 `MORPHOPT_EXECUTABLE` 指定的位置找到 `morphopt` 后会启用计算功能。标准 Python 安装包仍包含两个程序。
+
 ### Python 启动器
 
 安装 MorphOpt 后会得到两个独立的 C++ 程序。桌面程序 `morphopt-ui` 使用 Qt 6 和 VTK，优化内核 `morphopt` 负责检查、计算和续算。桌面程序通过子进程调用内核。Python 启动器负责定位程序和动态库，可以在终端或 Jupyter 中直接打开窗口。
 
-请使用 Python 3.12 及以上版本和 PyTorch 2.9.1。pip 自动安装 `torchfea` 和 `cpgeo`。三个平台都支持 CPU，Windows 和 Linux 使用 CUDA 时需要相应的 PyTorch 和驱动。默认安装包含原生桌面程序，可用于编辑任务、查看结果和导出数据。
+请使用 Python 3.12 及以上版本和 PyTorch 2.9.1。pip 自动安装 `torchfea`、`cpgeo` 和 `gmsh`。优化器和桌面程序默认使用随附的 Gmsh 4.15.2 动态库。三个平台都支持 CPU，Windows 和 Linux 使用 CUDA 时需要相应的 PyTorch 和驱动。默认安装包含原生桌面程序，可用于编辑任务、查看结果和导出数据。
 
 从软件源安装已发布的版本时，运行 `python -m pip install morphopt`。要使用当前仓库中的开发版，请先按[源码构建说明](#从源码构建)准备原生依赖，再在仓库根目录运行以下命令。
 
@@ -53,7 +61,9 @@ viewer = morphopt.open_ui(result_dir="/path/to/run")
 
 传入包含 `log/` 和 `scripts/` 的单次运行目录。结果页自动选中最新完成的迭代步。每次调用立即返回 `subprocess.Popen` 对象，需要等待窗口关闭时调用 `viewer.wait()`。
 
-桌面程序直接编辑 `.morph` 文件并读取结果目录。CAD 和 INP 预览、任务校验、优化、有限元分析以及 STEP 和 INP 导出会启动独立的 `morphopt` 进程。
+桌面程序直接读取存档中的 `.tfea` 模型和 `.tres` 工况结果。修改载荷并重新求解时会调用内核，原有存档保持不变。
+
+内核可通过 `morphopt step SURFACE.cpgeo OUTPUT.step` 将曲面导出为 STEP 实体。独立桌面端可使用 `morphopt-ui --worker step SURFACE.cpgeo OUTPUT.step`。两条命令都支持 CPGEO 原生模型（`.cpgeo`）和 BSP 存档（`.npz`），无需打开窗口。
 
 在模型树中编辑几何、材料、载荷、求解分组和更新策略。代码页实时显示当前任务的 JSON。目标函数可以组合参考点响应和 Python 变量。为每个 Python 变量选择内嵌脚本或外部 `.py` 文件，再填写函数名、使用的工况和所需的载荷雅可比列。可参考[弯曲算例](example/03_bending_actuator_python.morph)。请只运行可信脚本。
 
@@ -147,7 +157,7 @@ MorphOpt 最小化这个表达式。目标值越小，带符号的转角差 `pos
 | `feamodel/RP_1` | `[3]` | 末端参考点的初始位置 |
 | `materials/material_1` | `[2]` | Neo-Hookean 材料参数 `mu` 和 `kappa` |
 
-本例只更新控制点。形状更新器利用物理目标梯度构造局部子问题，在对称和步长限制下使用 L-BFGS 求解，并对曲率过大、间距不足和超出圆柱包络的部分施加惩罚。`log/geometry/actuator/` 中的 `Surface-0_iter-1.npz` 和 `Surface-1_iter-1.npz` 保存更新后的控制点，作为第 2 步的起始设计。
+本例只更新控制点。形状更新器利用物理目标梯度构造局部子问题，在对称和步长限制下使用 L-BFGS 求解，并对曲率过大、间距不足和超出圆柱包络的部分施加惩罚。`log/geometry/actuator/` 中的 `Surface-0_iter-1.cpgeo` 和 `Surface-1_iter-1.cpgeo` 保存更新后的控制点，作为第 2 步的起始设计。
 
 ## 示例
 
@@ -252,22 +262,22 @@ run_dir=outputs/03_bending_actuator/03_bending_actuator_TYYYYMMDD_HHMMSS
 ```sh
 git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
 cd MorphOpt
-python -m pip install torch==2.9.1 torchfea==2.0.5 cpgeo==2.1.7
+python -m pip install torch==2.9.1 torchfea==2.0.5 cpgeo==2.1.8 gmsh==4.15.2
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMORPHOPT_BUILD_UI=OFF \
     -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
 cmake --build build --config Release --target morphopt -j 4
 ```
 
-[CMake](cmake/Dependencies.cmake) 从所选 Python 环境发现两个 SDK。MorphOpt 包含 `<torchfea.hpp>` 和 `<cpgeo.hpp>`，通过 `TorchFEA::cpp` 和 `CPGEO::cpp` 链接各自的动态库。两个库的源码和私有头文件都无需下载。原生任务运行时无需 Python、VTK 或显示服务。
+[CMake](cmake/Dependencies.cmake) 从所选 Python 环境查找 TorchFEA、CPGEO 和 Gmsh 的 SDK。MorphOpt 包含 `<torchfea.hpp>` 和 `<cpgeo.hpp>`，通过 `TorchFEA::cpp` 和 `CPGEO::cpp` 链接各自的动态库。两个库的源码和私有头文件都无需下载。原生任务运行时无需 Python、VTK 或显示服务。
 
 ### 使用独立的 C++ SDK
 
-将 `TORCHFEA_PREFIX` 和 `CPGEO_PREFIX` 设为各自的 CMake 安装前缀，`LIBTORCH_ROOT` 设为与 TorchFEA 构建时版本和 ABI 匹配的 LibTorch SDK。MorphOpt 和 TorchFEA 共享 ATen 张量及其自动微分图。以下命令可替换上面的配置步骤。
+将 `TORCHFEA_PREFIX` 和 `CPGEO_PREFIX` 设为各自的 CMake 安装前缀，`LIBTORCH_ROOT` 设为与 TorchFEA 构建时版本和 ABI 匹配的 LibTorch SDK。将 `GMSH_ROOT` 设为包含 `include/gmshc.h` 和动态库的 Gmsh 4.15.2 SDK 前缀。MorphOpt 和 TorchFEA 共享 ATen 张量及其自动微分图。以下命令可替换上面的配置步骤。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMORPHOPT_BUILD_UI=OFF \
     -DCMAKE_PREFIX_PATH="$TORCHFEA_PREFIX;$CPGEO_PREFIX" \
-    -DLIBTORCH_ROOT="$LIBTORCH_ROOT"
+    -DLIBTORCH_ROOT="$LIBTORCH_ROOT" -DGMSH_ROOT="$GMSH_ROOT"
 ```
 
 安装命令行程序时，先将 `INSTALL_PREFIX` 设为目标目录。CMake 安装时会移除构建目录的 RPATH。
@@ -276,11 +286,24 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMORPHOPT_BUILD_UI=OFF \
 cmake --install build --config Release --component morphopt --prefix "$INSTALL_PREFIX"
 ```
 
-直接运行已安装或已归档的程序时，将 TorchFEA、CPGEO、LibTorch 等动态库所在目录加入系统搜索路径。Windows 使用 `PATH`，Linux 使用 `LD_LIBRARY_PATH`，macOS 使用 `DYLD_LIBRARY_PATH`。使用 CUDA 需准备对应的 PyTorch 或 LibTorch 和兼容的驱动。TorchFEA 在运行时按需加载 Gmsh 和 MKL。弯曲算例需要 Gmsh 4.15。如需指定库文件，可将 `TORCHFEA_GMSH_LIBRARY` 和 `PYPARDISO_MKL_RT` 设为相应文件的完整路径。未找到 MKL PARDISO 时，TorchFEA 可使用 Eigen SparseLU。
+直接运行已安装或已归档的程序时，将 TorchFEA、CPGEO、Gmsh、LibTorch 等动态库所在目录加入系统搜索路径。Windows 使用 `PATH`，Linux 使用 `LD_LIBRARY_PATH`，macOS 使用 `DYLD_LIBRARY_PATH`。使用 CUDA 需准备对应的 PyTorch 或 LibTorch 和兼容的驱动。CPGEO 在启动时就需要 Gmsh。如需为 TorchFEA 指定库文件，可将 `TORCHFEA_GMSH_LIBRARY` 和 `PYPARDISO_MKL_RT` 设为相应文件的完整路径。未找到 MKL PARDISO 时，TorchFEA 可使用 Eigen SparseLU。
 
 ### 构建原生桌面程序
 
-在上述内核依赖之外，还需要 Ninja 和平台图形开发库。Linux 需要 X11、XCB、XKB、字体和 OpenGL 开发包，完整列表见[发布工作流](.github/workflows/release.yml)。以下命令构建两个程序。首次配置会下载校验过的 Qt Base、Qt SVG 和 VTK 源码并编译，建议为中间文件预留约 10 GB 空间。
+需要 Ninja 和平台图形开发库。Linux 需要 X11、XCB、XKB、字体和 OpenGL 开发包，完整列表见[发布工作流](.github/workflows/release.yml)。首次静态配置会下载并校验 Qt Base、Qt SVG 和 VTK 源码，再进行编译。建议为中间文件预留约 10 GB 空间。
+
+只构建桌面版时，指定 CPGEO 2.1.8 SDK 的安装前缀和 Gmsh 4.15.2 SDK 的安装前缀。安装时会将两个库放入桌面程序目录。该配置跳过优化内核、TorchFEA、LibTorch 和 Qhull。
+
+```sh
+cmake -G Ninja -S . -B build-ui -DCMAKE_BUILD_TYPE=Release \
+    -DMORPHOPT_BUILD_KERNEL=OFF -DMORPHOPT_STATIC_UI=ON \
+    -DCMAKE_PREFIX_PATH=/path/to/cpgeo -DGMSH_ROOT=/path/to/gmsh
+cmake --build build-ui --target morphopt-ui -j 4
+cmake --install build-ui --prefix ./MorphOpt
+./MorphOpt/bin/morphopt-ui
+```
+
+Gmsh 运行库在其他目录时，可在配置阶段用 `MORPHOPT_GMSH_LIBRARY` 指定库文件的完整路径。要同时构建两个程序，请准备上述内核依赖并使用另一个构建目录。
 
 ```sh
 cmake -G Ninja -S . -B build-desktop -DCMAKE_BUILD_TYPE=Release \
@@ -290,7 +313,7 @@ cmake --build build-desktop --target morphopt_package -j 4
 ./build-desktop/morphopt-ui example/03_bending_actuator.morph
 ```
 
-[桌面源码](src/ui/)和[构建脚本](cmake/BuildDesktopSDK.cmake)随源码包提供。重复构建时可用 `-DMORPHOPT_UI_SDK=/path/to/prefix` 指向已安装的静态 SDK。要用本地修改的 Qt 重新链接，在新的构建目录使用同一命令并指定该 SDK。也可以使用 `-DMORPHOPT_STATIC_UI=OFF`，通过 `CMAKE_PREFIX_PATH` 指定现有的 Qt 6 和启用了 Qt 支持的 VTK。单独运行程序时将两者放在同一目录，并配置上面列出的运行时依赖。
+[桌面源码](src/ui/)和[构建脚本](cmake/BuildDesktopSDK.cmake)随源码包提供。重复构建时可用 `-DMORPHOPT_UI_SDK=/path/to/prefix` 指向已安装的静态 SDK。要用本地修改的 Qt 重新链接，在新的构建目录使用同一命令并指定该 SDK。也可以使用 `-DMORPHOPT_STATIC_UI=OFF`，通过 `CMAKE_PREFIX_PATH` 指定现有的 Qt 6 和启用了 Qt 支持的 VTK。直接启动两个程序时需要配置内核的运行时依赖。
 
 ### 从源码安装 Python 包
 

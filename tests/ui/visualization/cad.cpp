@@ -71,6 +71,11 @@ int main(int argc, char **argv)
         throw std::runtime_error("CAD face metadata must include the six box sides and its cavity");
     }
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    view.showPartSet("housing", "nodes", "face_0_nodes");
+    if (!view.message().contains("Node set: face_0_nodes"))
+    {
+        throw std::runtime_error("Cannot highlight an OCC face's node set without a solver");
+    }
     const auto converted = morphopt::ui::convertCad(part, dir.path(), dir.filePath("assets"));
     const auto children = converted["children"].toArray();
     if (converted["params"]["type"] != "BoundaryPart" || children.size() != 3 ||
@@ -196,7 +201,7 @@ int main(int argc, char **argv)
     }
     request.close();
     QFile step(dir.filePath("asset.step"));
-    if (QProcess::execute(kernelExecutable(), {"cad-step", request.fileName(), step.fileName()}) != 0 ||
+    if (QProcess::execute(desktopExecutable(), {"--worker", "cad-step", request.fileName(), step.fileName()}) != 0 ||
         !step.open(QIODevice::ReadOnly))
     {
         throw std::runtime_error("Could not write STEP asset");
@@ -250,5 +255,55 @@ int main(int argc, char **argv)
     if (!view.message().contains("Surface set: base"))
     {
         throw std::runtime_error(view.message().toStdString());
+    }
+
+    // Sparse labels, nested membership and a shared facet must survive a multi-part import.
+    if (!deck.open(QIODevice::WriteOnly))
+    {
+        throw std::runtime_error("Cannot update test INP");
+    }
+    deck.write("*Part,name=unused\n*End Part\n*Part,name=tet\n*Node,nset=vertices\n"
+               "10,0,0,0\n20,1,0,0\n30,0,1,0\n40,0,0,1\n50,0,0,-1\n"
+               "*Element,type=C3D4,elset=body\n99,10,20,30,40\n18,10,30,20,50\n"
+               "*Nset,nset=rim,generate\n10,30,10\n*Nset,nset=selection\nrim,50\n"
+               "*Elset,elset=alias\nbody\n*Surface,type=ELEMENT,name=sides\nalias,S2\n*End Part\n");
+    deck.close();
+    auto data = QJsonDocument::fromJson(previewRequest(imported, dir.path())).object();
+    const auto skin = readPreview(QJsonDocument(data).toJson());
+    data["sets"] = true;
+    const auto sets = readPreview(QJsonDocument(data).toJson());
+    if (skin["triangles"].toArray().size() != 6 || skin["tags"].toArray().toVariantList().count("sides") != 2 ||
+        sets["node_sets"]["selection"].toArray() != QJsonArray{0, 1, 2, 4} ||
+        sets["surfaces"]["sides"].toArray().size() != 2)
+    {
+        throw std::runtime_error("INP part selection, named sets or interface cancellation failed");
+    }
+
+    // Abaqus can wrap quadratic connectivity across lines.
+    if (!deck.open(QIODevice::WriteOnly))
+    {
+        throw std::runtime_error("Cannot update test INP");
+    }
+    deck.write("*Part,name=tet\n*Node\n1,0,0,0\n2,1,0,0\n3,0,1,0\n4,0,0,1\n"
+               "5,0.5,0,0\n6,0.5,0.5,0\n7,0,0.5,0\n8,0,0,0.5\n9,0.5,0,0.5\n10,0,0.5,0.5\n"
+               "*Element,type=C3D10\n1,1,2,3,4,5,6,\n7,8,9,10\n*Surface,name=cap,type=ELEMENT\n1,S1\n*End Part\n");
+    deck.close();
+    const auto quadratic = readPreview(previewRequest(imported, dir.path()));
+    if (quadratic["vertices"].toArray().size() != 10 || quadratic["triangles"].toArray().size() != 16 ||
+        quadratic["tags"].toArray().toVariantList().count("cap") != 4)
+    {
+        throw std::runtime_error("Quadratic INP surface lost its midside points");
+    }
+
+    const auto box = QJsonDocument::fromJson(R"({
+        "kind":"part","name":"block","children":[],
+        "params":{"type":"BoxPart","length":4,"height":2,"depth":3,"mesh_size":1,"exterior_surface":"outer"}
+    })")
+                         .object();
+    const auto faces =
+        readPreview(QJsonDocument(QJsonObject{{"part", box}, {"sets", true}, {"selection", "nodes_xmin"}}).toJson());
+    if (faces["vertices"].toArray().size() != 12 || faces["node_sets"]["nodes_xmin"].toArray().size() != 12)
+    {
+        throw std::runtime_error("Structured box nodes were not selected from the local base lattice");
     }
 }

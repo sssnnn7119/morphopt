@@ -9,6 +9,18 @@ namespace morphopt::ui
     /// Return the packaged sibling executable or an explicit developer override.
     QString kernelExecutable();
 
+    /// Only optimization and a fresh finite element solve require the kernel.
+    bool kernelAvailable();
+
+    /// Recognize missing solver libraries without swallowing errors from a running model.
+    QString missingTorchRuntime(const QString &output, int exitCode = 0);
+
+    /// Show a non-blocking reminder while keeping the current task or result open.
+    void showTorchNotice(QWidget *parent, const QString &runtime, bool chinese);
+
+    /// Run background readers and converters in a copy of the desktop process.
+    QString desktopExecutable();
+
     /// Decode UTF-8 process output and remove terminal cursor and color controls.
     QString kernelText(QByteArrayView output);
 
@@ -18,5 +30,5 @@ namespace morphopt::ui
     bool stopJob(QProcess *process);
 
     /// Export through a separate process with a cancellable progress dialog.
-    void exportWithKernel(QWidget *parent, const QStringList &arguments, bool chinese);
+    void exportWithDesktop(QWidget *parent, const QStringList &arguments, bool chinese);
 }

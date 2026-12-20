@@ -2049,7 +2049,7 @@ namespace morphopt::ui
                         previewNext();
                         status();
                     });
-            worker->start(kernelExecutable(), {"preview", input, output});
+            worker->start(desktopExecutable(), {"--worker", "preview", input, output});
             status();
         }
     };
@@ -2295,7 +2295,8 @@ namespace morphopt::ui
                     {
                         continue;
                     }
-                    if (name == item.layer.name + "_All")
+                    if (name == item.layer.name + "_All" ||
+                        (name == item.layer.name && item.layer.cellNames.contains("surface_xmin")))
                     {
                         mesh = item.layer.mesh;
                         break;
@@ -2330,7 +2331,13 @@ namespace morphopt::ui
                 }
                 auto input = QJsonDocument::fromJson(previewRequest(part, s.directory)).object();
                 input.insert("sets", true);
-                input.insert("geometry", geometry);
+                const auto type = part.value("params")["type"].toString();
+                if (type != "INPPart" && type != "CADPart")
+                {
+                    // Build just the selected region. Only the "all" node set needs interior points.
+                    input.insert("selection", name);
+                    input.insert("geometry", geometry);
+                }
                 const auto request = QJsonDocument(input).toJson(QJsonDocument::Compact);
                 if (s.setRequest != request)
                 {

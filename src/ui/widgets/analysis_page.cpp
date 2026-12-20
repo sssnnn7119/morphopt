@@ -1,4 +1,5 @@
 #include "widgets/analysis_page.h"
+#include "postprocess/fea_archive.h"
 #include "widgets/analysis_export.h"
 #include "application/kernel.h"
 #include "application/definitions.h"
@@ -197,6 +198,13 @@ namespace morphopt::ui
                 {
                     if (error == QProcess::FailedToStart)
                     {
+                        if (const auto runtime = missingTorchRuntime(m_process->errorString());
+                            m_solving && !runtime.isEmpty())
+                        {
+                            m_stepLabel->clear();
+                            showTorchNotice(this, runtime, m_chinese);
+                            return;
+                        }
                         m_stepLabel->setText(m_process->errorString());
                         m_outputLog->appendPlainText(m_process->errorString());
                     }
@@ -207,6 +215,15 @@ namespace morphopt::ui
             {
                 if (code || status != QProcess::NormalExit)
                 {
+                    if (const auto runtime = missingTorchRuntime(m_outputLog->toPlainText(), code);
+                        m_solving && !m_stopped && !runtime.isEmpty())
+                    {
+                        m_outputLog->clear();
+                        m_stepLabel->clear();
+                        updateControls();
+                        showTorchNotice(this, runtime, m_chinese);
+                        return;
+                    }
                     m_stepLabel->setText(m_stopped ? (m_chinese ? "任务已停止" : "Job stopped")
                                                    : (m_chinese ? "任务失败，请查看输出" : "Job failed. See output."));
                     if (!m_stopped)
@@ -328,7 +345,7 @@ namespace morphopt::ui
         const auto current = m_cases->indexOfTopLevelItem(m_cases->currentItem());
         const bool ready = idle && current >= 0 && !m_layers.at(current).output.isEmpty();
         m_export->setEnabled(ready);
-        m_solve->setEnabled(ready);
+        m_solve->setEnabled(ready && kernelAvailable());
     }
 
     void AnalysisPage::setLanguage(bool chinese)
@@ -347,6 +364,13 @@ namespace morphopt::ui
         m_hint->setText(chinese ? "修改当前模型副本的载荷参数，数值采用模型单位。各分量分别填写，修改后需重新求解。"
                                 : "Edit the loads on a copy of the current model. Enter each component in model units, "
                                   "then solve again.");
+        if (!kernelAvailable())
+        {
+            m_hint->setText(
+                chinese
+                    ? "可查看已保存的载荷和结果。修改载荷并重新求解需要 MorphOpt 优化内核。"
+                    : "Saved loads and results are available. Editing loads and solving require the MorphOpt kernel.");
+        }
         m_tabs->setTabText(0, m_group->title());
         m_tabs->setTabText(1, chinese ? "结果数据导出" : "Result export");
         m_tabs->setTabText(2, chinese ? "求解日志" : "Solve log");
@@ -445,9 +469,6 @@ namespace morphopt::ui
         {
             return true;
         }
-        QFile cases(folder + "/load_cases.json");
-        const auto names =
-            cases.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(cases.readAll()).array() : QJsonArray{};
         if (busy())
         {
             m_stopped = true;
@@ -508,13 +529,8 @@ namespace morphopt::ui
             m_stepLabel->clear();
             m_view->clear();
             bool visible = false;
-            for (const auto &value : names)
+            for (const auto &key : fea::savedCases(folder, iteration))
             {
-                const auto key = value.toString();
-                if (!QFileInfo::exists(caseRequest(key, iteration).value("result").toString()))
-                {
-                    continue;
-                }
                 addLayer(key);
                 const int i = m_layers.size() - 1;
                 if (key == selected)
@@ -611,6 +627,10 @@ namespace morphopt::ui
         auto json = caseRequest(m_layers.at(m_requested).name, m_step);
         if (solve)
         {
+            if (!kernelAvailable())
+            {
+                return;
+            }
             QJsonObject loads;
             for (int row = 0; row < m_loads->rowCount(); ++row)
             {
@@ -652,7 +672,14 @@ namespace morphopt::ui
         try
         {
             writeJson(input, json);
-            m_process->start(kernelExecutable(), {"analyze", input, output});
+            if (solve)
+            {
+                m_process->start(kernelExecutable(), {"analyze", input, output});
+            }
+            else
+            {
+                m_process->start(desktopExecutable(), {"--worker", "analyze", input, output});
+            }
         }
         catch (const std::exception &error)
         {
@@ -741,6 +768,7 @@ namespace morphopt::ui
                                                       {"SpringRpPoint", "SpringToGround"},
                                                       {"SpringRpRp", "SpringBetweenRPs"},
                                                       {"PenaltyDof", "PenaltyDoF"}};
+        const bool readOnly = !kernelAvailable();
         int parameter = 0;
         for (const QJsonValue load : data["loads"].toArray())
         {
@@ -779,6 +807,7 @@ namespace morphopt::ui
                     number += ".0";
                 }
                 auto *edit = new QLineEdit(layer.edits.value(parameter, number));
+                edit->setReadOnly(readOnly);
                 connect(edit, &QLineEdit::textEdited, this,
                         [this, index, parameter](const QString &value)
                         {
@@ -883,7 +912,8 @@ namespace morphopt::ui
             {
                 continue;
             }
-            const auto request = caseRequest(layer.name, step);
+            auto request = caseRequest(layer.name, step);
+            request["mesh_only"] = true;
             if (!QFileInfo::exists(request.value("result").toString()))
             {
                 continue;
@@ -893,7 +923,7 @@ namespace morphopt::ui
             const auto prefix = workspace.filePath(QString::number(i));
             writeJson(input, request);
             QProcess worker;
-            worker.start(kernelExecutable(), {"analyze", input, prefix});
+            worker.start(desktopExecutable(), {"--worker", "analyze", input, prefix});
             if (!worker.waitForStarted())
             {
                 throw std::runtime_error(worker.errorString().toStdString());

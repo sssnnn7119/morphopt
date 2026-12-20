@@ -1,5 +1,8 @@
 #include "component_export.h"
+#include "inp_export.h"
 #include "application/definitions.h"
+#include "postprocess/sample.h"
+#include "postprocess/step_export.h"
 
 #include <QDir>
 #include <QFile>
@@ -77,6 +80,65 @@ namespace morphopt::ui
             }
             return {};
         }
+    }
+
+    void exportArchive(const QStringList &args)
+    {
+        if (args.size() == 3 && args[0] == "step")
+        {
+            export_step(QFileInfo(args[1]).filesystemFilePath(), QFileInfo(args[2]).filesystemFilePath());
+        }
+        else if (args.size() == 3 && args[0] == "sample")
+        {
+            QFile file(args[1]);
+            require(file.open(QIODevice::ReadOnly), args[1]);
+            sample(Json::parse(file.readAll().toStdString()), QFileInfo(args[2]).filesystemFilePath());
+        }
+        else if (args.size() >= 3 && args[0] == "inp")
+        {
+            const bool linear = args.size() > 3 && args.last() == "--linear";
+            require(args.size() - int(linear) <= 4, "Expected one load case or --parts.");
+            exportInp(args[1], args[2], args.size() - int(linear) == 4 ? args[3] : QString(), linear);
+        }
+        else
+        {
+            throw std::invalid_argument("Invalid export request");
+        }
+    }
+
+    QFileInfoList surfaceCheckpoints(const QString &directory, int iteration)
+    {
+        // The solve uses the control net from before this iteration's update.
+        const auto stem = QString("Surface-*_iter-%1").arg(iteration - 1);
+        const QDir geometry(directory + "/log/geometry");
+        QFileInfoList files;
+        for (const auto &part : geometry.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
+        {
+            const QDir folder(geometry.filePath(part));
+            files.append(folder.entryInfoList({stem + ".cpgeo", stem + ".npz"}, QDir::Files | QDir::NoSymLinks));
+        }
+        return files;
+    }
+
+    QString ComponentExport::surfaceCheckpoint(int index) const
+    {
+        if (!files.contains("net_" + QString::number(index)))
+        {
+            return {};
+        }
+        const auto stem = QString("%1/log/geometry/%2/Surface-%3_iter-%4")
+                              .arg(directory, files.value("name").toString())
+                              .arg(index)
+                              .arg(iteration - 1);
+        for (const auto suffix : {".cpgeo", ".npz"})
+        {
+            const auto path = stem + suffix;
+            if (QFile::exists(path))
+            {
+                return path;
+            }
+        }
+        return {};
     }
 
     void ComponentExport::write(const QString &destination, const std::function<void(const QStringList &)> &run) const
@@ -192,8 +254,7 @@ namespace morphopt::ui
             for (int i = 0; i < formats.size(); ++i)
             {
                 const auto id = QString("surface_%1").arg(i);
-                const auto checkpoint =
-                    QString("%1/log/geometry/%2/Surface-%3_iter-%4.npz").arg(directory, name).arg(i).arg(iteration - 1);
+                const auto checkpoint = surfaceCheckpoint(i);
                 const auto path = target.filePath(id + "." + formats[i]);
                 if (formats[i] == "stp")
                 {
@@ -201,7 +262,7 @@ namespace morphopt::ui
                     continue;
                 }
                 auto source = files.value(id).toString();
-                if (files.contains("net_" + QString::number(i)) && seeds.value(i) > 0 && QFile::exists(checkpoint))
+                if (checkpoint.endsWith(".cpgeo") && seeds.value(i) > 0)
                 {
                     source = sample({{"checkpoint", checkpoint}, {"seed_size", seeds[i]}}, id + ".vtp");
                 }

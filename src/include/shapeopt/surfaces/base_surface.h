@@ -108,9 +108,19 @@ namespace morphopt
         /// @param[in] p_points CPU double coordinates in control order.
         virtual void set_control_points(const at::Tensor &p_points) = 0;
 
+        /// Name the checkpoint used for both saving and resuming this surface.
+        ///
+        /// @param[in] p_index Part-local surface index.
+        /// @param[in] p_step Completed iteration, or zero for the initial design.
+        /// @return File name relative to the part's geometry directory.
+        [[nodiscard]] std::string checkpoint_name(std::size_t p_index, int p_step) const
+        {
+            return "Surface-" + std::to_string(p_index) + "_iter-" + std::to_string(p_step) + checkpoint_extension();
+        }
+
         /// Save the accepted control net for a later restart.
         ///
-        /// @param[in] p_path Destination NPZ file.
+        /// @param[in] p_path Destination checkpoint file.
         virtual void save(const fs::path &p_path) const = 0;
 
     protected:
@@ -120,5 +130,9 @@ namespace morphopt
         /// @param[in] p_updatable Include control points in shape updates.
         /// @param[in] p_size Target spacing in model units.
         ControlPointSurface(const std::string &p_name, bool p_updatable, double p_size);
+
+    private:
+        /// @return File extension of the surface's native checkpoint format.
+        [[nodiscard]] virtual const char *checkpoint_extension() const = 0;
     };
 }
