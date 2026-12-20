@@ -81,22 +81,21 @@ def _environment(binary: Path | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env.setdefault("MORPHOPT_PYTHON", sys.executable)
     libraries = [(binary or _executable()).parent]
-    for name in ("torchfea", "cpgeo"):
-        spec = find_spec(name)
-        if spec and spec.origin:
-            package = Path(spec.origin).resolve().parent
-            libraries.append(package if name == "torchfea" else package / "lib")
     prefix = Path(sys.prefix)
     directories = [prefix / folder for folder in ("Library/bin", "lib", "bin", "")]
-    if override := env.get("LIBTORCH_ROOT"):
-        root = Path(override).expanduser().resolve()
-    else:
-        spec = find_spec("torch")
-        root = Path(spec.origin).resolve().parent if spec and spec.origin else None
-    if root is not None:
-        libraries.append(root / "lib")
-        directories.insert(0, root / "lib")
-        bundled = root.parent / "torch.libs"
+    for name in ("torchfea", "cpgeo", "torch"):
+        if name == "torch" and (override := env.get("LIBTORCH_ROOT")):
+            root = Path(override).expanduser().resolve()
+        else:
+            spec = find_spec(name)
+            if not spec or not spec.origin:
+                continue
+            root = Path(spec.origin).resolve().parent
+        libraries.append(root if name == "torchfea" else root / "lib")
+        if name == "torch":
+            directories.insert(0, root / "lib")
+        # Repaired wheels can place transitive dependencies beside the package.
+        bundled = root.parent / f"{name}.libs"
         if bundled.is_dir():
             libraries.append(bundled)
 
@@ -145,7 +144,9 @@ def main() -> NoReturn:
     if sys.platform == "win32":
         # Let subprocess quote Windows arguments and wait for the actual solver.
         result = subprocess.run([binary, *sys.argv[1:]], env=env, check=False)
-        raise SystemExit(result.returncode)
+        # SystemExit expects a signed C long. Keep all 32 bits of Windows loader errors.
+        code = result.returncode
+        raise SystemExit(code if code < 2**31 else code - 2**32)
     os.execve(binary, ["morphopt", *sys.argv[1:]], env)
 
 

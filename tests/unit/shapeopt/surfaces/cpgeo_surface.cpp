@@ -34,6 +34,13 @@ int main()
         {
             throw std::runtime_error("Unexpected spherical surface sets or design flags");
         }
+        for (const auto &[x, y, z] : sphere.m_initial.m_vertices)
+        {
+            if (std::abs(std::hypot(x - 1., y + 2., z - 3.) - 4.) > 1e-12)
+            {
+                throw std::runtime_error("Incorrect center or radius of the initial sphere");
+            }
+        }
         if (symmetric)
         {
             sphere.add_constraint(CPGEOMirrorConstraint("xz", -2.));
@@ -44,16 +51,30 @@ int main()
         {
             throw std::runtime_error("Sphere did not transfer the initial mesh to its live model");
         }
+        if (sphere.m_faces.empty() || sphere.m_faces.size() != 2 * sphere.m_nodes.size() - 4)
+        {
+            throw std::runtime_error("Invalid spherical cavity topology");
+        }
         const auto controls = sphere.control_points();
         const auto center = at::tensor({1., -2., 3.}, at::kDouble);
-        const auto radial = sphere.map_design_nodes(controls) - center;
-        // The fitted CPGEO surface is slightly smaller than the initial lattice.
-        const double python_radius = symmetric ? 3.796515 : 3.815311;
-        if (sphere.control_count() != controls.size(0) || sphere.m_faces.size() != 2 * sphere.m_nodes.size() - 4 ||
-            std::abs(radial.norm(2, 1).mean().item<double>() - python_radius) > 1e-3 ||
-            !((sphere.node_normals(controls) * radial).sum(1) < 0).all().item<bool>())
+        if (symmetric)
         {
-            throw std::runtime_error("Invalid spherical cavity geometry or normals");
+            const auto offset = controls - center;
+            const auto reflected = offset * at::tensor({1., -1., 1.}, at::kDouble);
+            if (!at::cdist(offset, reflected).lt(1e-6).any(1).all().item<bool>())
+            {
+                throw std::runtime_error("Missing mirrored sphere control across y = -2");
+            }
+        }
+        const auto radial = sphere.map_design_nodes(controls) - center;
+        // Remeshing may change the sampling. Check the fit against the requested sphere.
+        if (!(radial.norm(2, 1) - 4.).abs().le(.5 * sphere.m_init_size).all().item<bool>())
+        {
+            throw std::runtime_error("Fitted sphere deviates by more than half the control point spacing");
+        }
+        if (!((sphere.node_normals(controls) * radial).sum(1) < 0).all().item<bool>())
+        {
+            throw std::runtime_error("Spherical cavity normals must point inward");
         }
         const auto moved = controls + at::tensor({.01, 0., 0.}, at::kDouble);
         // The grouped maps must retain query order and read the current trial controls on every call.

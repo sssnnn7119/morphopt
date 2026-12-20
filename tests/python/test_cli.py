@@ -57,6 +57,22 @@ class RuntimeTests(unittest.TestCase):
                 launch.assert_called_once_with([override, *args], env={}, check=False)
                 self.assertEqual(exit_status.exception.code, 7)
 
+    def test_windows_loader_error(self) -> None:
+        """Preserve STATUS_DLL_NOT_FOUND through the Windows console entry point."""
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(cli, "_executable", return_value=Path("morphopt.exe")),
+            patch.object(cli, "_environment", return_value={}),
+            patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0xC0000135),
+            ),
+            self.assertRaises(SystemExit) as exit_status,
+        ):
+            cli.main()
+        self.assertEqual(exit_status.exception.code, -1073741515)
+
     def test_runtime_search(self) -> None:
         """Find wheel libraries, Conda MKL and packaged dependencies before inherited paths."""
         for platform, search, gmsh_name, mkl_name in (
@@ -78,7 +94,8 @@ class RuntimeTests(unittest.TestCase):
                     "gmsh": [SimpleNamespace(name=gmsh_name, locate=gmsh.resolve)]
                 }
                 torch = root / "user packages/torch"
-                (torch.parent / "torch.libs").mkdir(parents=True)
+                for name in ("torchfea", "cpgeo", "torch"):
+                    (torch.parent / f"{name}.libs").mkdir(parents=True)
                 if mkl_name:
                     mkl = (
                         root
@@ -111,7 +128,9 @@ class RuntimeTests(unittest.TestCase):
                 expected = [
                     binary.parent,
                     torch.parent / "torchfea",
+                    torch.parent / "torchfea.libs",
                     torch.parent / "cpgeo/lib",
+                    torch.parent / "cpgeo.libs",
                     torch / "lib",
                     torch.parent / "torch.libs",
                 ]
