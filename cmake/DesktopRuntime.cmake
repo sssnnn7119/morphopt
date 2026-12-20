@@ -12,6 +12,36 @@ else()
     endif()
 endif()
 
+# Use the wheel's standalone encoder without importing Python at runtime.
+if(NOT MORPHOPT_FFMPEG_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        execute_process(COMMAND "${Python3_EXECUTABLE}" -c
+            "from importlib.metadata import files
+print(next(f.locate().resolve().as_posix() for f in files('imageio-ffmpeg') if f.name.startswith('ffmpeg-')))"
+            OUTPUT_VARIABLE MORPHOPT_FFMPEG_EXECUTABLE OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    endif()
+endif()
+if(NOT MORPHOPT_FFMPEG_EXECUTABLE)
+    unset(MORPHOPT_FFMPEG_EXECUTABLE)
+    # Avoid shipping a system executable that depends on unbundled shared libraries.
+    if(MORPHOPT_STATIC_UI)
+        find_program(MORPHOPT_FFMPEG_EXECUTABLE ffmpeg PATHS "${MORPHOPT_UI_SDK}/bin" NO_DEFAULT_PATH NO_CACHE)
+    else()
+        find_program(MORPHOPT_FFMPEG_EXECUTABLE ffmpeg NO_CACHE)
+    endif()
+endif()
+if(NOT EXISTS "${MORPHOPT_FFMPEG_EXECUTABLE}")
+    message(FATAL_ERROR "Install imageio-ffmpeg or set MORPHOPT_FFMPEG_EXECUTABLE to a standalone FFmpeg with libx264")
+endif()
+set(ffmpeg_name "ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
+add_custom_command(TARGET morphopt-ui POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${MORPHOPT_FFMPEG_EXECUTABLE}" "$<TARGET_FILE_DIR:morphopt-ui>/${ffmpeg_name}" VERBATIM)
+install(PROGRAMS "${MORPHOPT_FFMPEG_EXECUTABLE}" DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    RENAME "${ffmpeg_name}" COMPONENT morphopt)
+install(FILES "${PROJECT_SOURCE_DIR}/thirdparty/desktop/FFmpeg.txt" DESTINATION licenses COMPONENT morphopt)
+
 install(IMPORTED_RUNTIME_ARTIFACTS CPGEO::capi Gmsh::gmsh
     RUNTIME DESTINATION "${desktop_libdir}" COMPONENT morphopt
     LIBRARY DESTINATION "${desktop_libdir}" COMPONENT morphopt)

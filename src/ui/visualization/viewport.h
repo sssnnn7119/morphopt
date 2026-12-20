@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFont>
 #include <QImage>
 #include <QJsonObject>
 #include <QWidget>
@@ -9,6 +10,16 @@
 namespace morphopt::ui
 {
     struct RenderSettings;
+
+    /// Per-export overrides. The legend font is sized in output pixels.
+    struct FrameStyle
+    {
+        QFont legendFont;
+        bool legend;
+        bool axes;
+        bool transparent;
+    };
+
     struct AnalysisModel
     {
         QString vtpPath;
@@ -45,7 +56,12 @@ namespace morphopt::ui
         int layerCount() const;
         QString message() const;
         QImage screenshot() const;
-        QImage screenshot(const QSize &size) const;
+        /// Whether a visible layer uses the scalar color map, regardless of legend visibility.
+        bool hasContours() const;
+        /// Read defaults from the current viewport without changing its layer settings.
+        FrameStyle frameStyle() const;
+        /// Render a preview or animation frame and restore the interactive viewport.
+        QImage screenshot(const QSize &size, const FrameStyle &style) const;
         bool exportMesh(const QString &filePath) const;
 
     signals:

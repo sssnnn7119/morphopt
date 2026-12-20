@@ -17,6 +17,8 @@ CMakeUserPresets.json
 /python/morphopt/bin/morphopt.exe
 /python/morphopt/bin/morphopt-ui
 /python/morphopt/bin/morphopt-ui.exe
+/python/morphopt/bin/ffmpeg
+/python/morphopt/bin/ffmpeg.exe
 *.so
 *.so.*
 *.dll

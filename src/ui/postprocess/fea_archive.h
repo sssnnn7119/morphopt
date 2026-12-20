@@ -11,6 +11,11 @@ namespace morphopt::ui::fea
     /// List the saved equilibria in their original order, excluding missing files.
     QStringList savedCases(const QString &folder, int iteration);
 
+    /// Identify the archived inputs used for one visualization or table export.
+    /// @param[in] request Model path and optional equilibrium path and case.
+    /// @return Source paths, sizes and modification times for cache validation.
+    QString sourceStamp(const QJsonObject &request);
+
     using Point = std::array<double, 3>;
     using Indices = std::vector<qint64>;
     using Values = std::vector<double>;

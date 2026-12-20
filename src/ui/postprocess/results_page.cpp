@@ -157,11 +157,44 @@ namespace morphopt::ui
         connect(m_options, &QListWidget::currentRowChanged, this, &ResultsPage::displaySelection);
         connect(m_previous, &QPushButton::clicked, this, [this] { m_slider->setValue(m_slider->value() - 1); });
         connect(m_next, &QPushButton::clicked, this, [this] { m_slider->setValue(m_slider->value() + 1); });
+        // Keep only the latest thumb position while a previous frame is being restored.
+        auto scrub = new QTimer(m_slider);
+        scrub->setInterval(16);
+        const auto commit = [this, scrub]
+        {
+            scrub->stop();
+            select(m_slider->value() - 1);
+        };
+        connect(scrub, &QTimer::timeout, this,
+                [this, commit]
+                {
+                    auto *analysis = qobject_cast<AnalysisPage *>(m_analysis);
+                    if (!analysis || !analysis->busy())
+                    {
+                        commit();
+                    }
+                });
+        connect(m_slider, &QSlider::sliderReleased, this,
+                [scrub, commit]
+                {
+                    if (scrub->isActive())
+                    {
+                        commit();
+                    }
+                });
         connect(m_slider, &QSlider::valueChanged, this,
-                [this](int value)
+                [this, scrub, commit]
                 {
                     m_playback->stop();
-                    select(value - 1);
+                    if (m_slider->isSliderDown() && m_selection == "cases")
+                    {
+                        if (!scrub->isActive())
+                        {
+                            scrub->start();
+                        }
+                        return;
+                    }
+                    commit();
                 });
         connect(m_follow, &QCheckBox::toggled, this,
                 [this](bool checked)
@@ -225,13 +258,13 @@ namespace morphopt::ui
         m_iterations->setTitle(p_chinese ? "迭代步" : "Iteration");
         m_curveLabel->setText(p_chinese ? "显示曲线" : "Display curve");
         m_export->setText(p_chinese ? "导出优化历史…" : "Export optimization history…");
-        m_export->setToolTip(p_chinese ? "导出 GIF、可更新组件或 Abaqus INP。"
-                                       : "Export GIF animations, design components or Abaqus INP files.");
+        m_export->setToolTip(p_chinese ? "导出 MP4、GIF、可更新组件或 Abaqus INP。"
+                                       : "Export MP4, GIF, design components or Abaqus INP files.");
         m_follow->setText(p_chinese ? "自动跟踪最新" : "Follow latest");
         m_exportMenu->setTitle(m_export->text());
         m_csv->setText(p_chinese ? "优化指标表 (CSV)…" : "Metrics table (CSV)…");
         m_chart->setText(p_chinese ? "当前曲线 (PNG / SVG)…" : "Selected curve (PNG / SVG)…");
-        m_animation->setText(p_chinese ? "迭代动画 (GIF)…" : "Iteration animation (GIF)…");
+        m_animation->setText(p_chinese ? "迭代动画 (MP4 / GIF)…" : "Iteration animation (MP4 / GIF)…");
         m_files->setTitle(p_chinese ? "当前步的模型与结果" : "Current model and results");
         syncFields();
         syncOptions();
@@ -645,7 +678,6 @@ namespace morphopt::ui
         HistoryExport dialog(this, scene, m_directory, iteration(), lastIteration(), m_chinese,
                              m_options->currentItem()->data(Qt::UserRole + 1).toString(),
                              analysis && !analysis->hasVisibleCase());
-        const auto dimensions = [&] { return dialog.dimensions(); };
         QTemporaryDir workspace;
         if (analysis && !workspace.isValid())
         {
@@ -692,9 +724,7 @@ namespace morphopt::ui
         {
             const int first = m_history->rowForStep(dialog.first());
             const int count = m_history->rowForStep(dialog.last()) - first + 1;
-            Animation animation(path);
-            // GIF stores hundredths of a second. Round cumulative time to avoid frame-rate drift.
-            const auto ticks = [&dialog](int index) { return qRound(100. * index / dialog.fps()); };
+            Animation animation(path, dialog.fps(), dialog.transparent(), &dialog);
             for (int frame = 0; frame < count; ++frame)
             {
                 QCoreApplication::processEvents();
@@ -702,16 +732,13 @@ namespace morphopt::ui
                 {
                     return false;
                 }
-                if (!showFrame(first + frame, &dialog) ||
-                    !animation.append(scene->screenshot(dimensions()), 10 * (ticks(frame + 1) - ticks(frame))))
+                if (!showFrame(first + frame, &dialog))
                 {
                     throw std::runtime_error((error.isEmpty() ? path : error).toStdString());
                 }
+                animation.append(dialog.capture(dialog.dimensions()));
             }
-            if (!animation.finish())
-            {
-                throw std::runtime_error(path.toStdString());
-            }
+            animation.finish();
             return true;
         };
         dialog.exec();

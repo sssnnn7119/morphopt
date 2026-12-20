@@ -1,4 +1,4 @@
-"""Build both platform executables shipped with the Python launcher."""
+"""Build the native programs shipped with the Python launcher."""
 
 import os
 import shlex
@@ -27,18 +27,20 @@ class NativePrograms(build_ext):
     """Stage the CMake executables in a wheel or the editable source tree."""
 
     def _targets(self, inplace: bool = False) -> list[Path]:
-        """Find both binaries in the build tree or the editable source package.
+        """Find the binaries in the build tree or the editable source package.
 
         Args:
             inplace: Use the source package for editable installs.
 
         Returns:
-            Absolute paths to the optimization engine and the desktop app.
+            Absolute paths to the optimization engine, desktop app and encoder.
         """
         root = Path(__file__).parent / "python" if inplace else Path(self.build_lib)
         folder = (root / "morphopt" / "bin").resolve()
         suffix = ".exe" if sys.platform == "win32" else ""
-        return [folder / (name + suffix) for name in ("morphopt", "morphopt-ui")]
+        return [
+            folder / (name + suffix) for name in ("morphopt", "morphopt-ui", "ffmpeg")
+        ]
 
     def run(self) -> None:
         """Install the optimizer and the native desktop in the Python package."""
@@ -74,6 +76,7 @@ class NativePrograms(build_ext):
             "LIBTORCH_ROOT",
             "MORPHOPT_UI_SDK",
             "MORPHOPT_GMSH_LIBRARY",
+            "MORPHOPT_FFMPEG_EXECUTABLE",
         ):
             if value := os.environ.get(name):
                 arguments.append(f"-D{name}={Path(value).resolve().as_posix()}")

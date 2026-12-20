@@ -5,6 +5,8 @@
 #include <memory>
 
 class QComboBox;
+class QCheckBox;
+class QFontComboBox;
 class QDoubleSpinBox;
 class QSpinBox;
 class QTabWidget;
@@ -24,7 +26,10 @@ namespace morphopt::ui
         int first() const;
         int last() const;
         int fps() const;
+        bool transparent() const;
         QSize dimensions() const;
+        /// Capture the current frame with the export-specific options scaled to the requested size.
+        QImage capture(QSize size) const;
         void preview();
         std::function<QString(int)> showFrame;
         std::function<bool(const QString &)> saveAnimation;
@@ -41,7 +46,10 @@ namespace morphopt::ui
         QString m_destination;
         void run(const QStringList &arguments);
         QSpinBox *m_first, *m_last, *m_fps, *m_width, *m_height;
-        QComboBox *m_resolution;
+        QComboBox *m_resolution, *m_format;
+        QCheckBox *m_transparent, *m_legend, *m_axes;
+        QFontComboBox *m_font;
+        QSpinBox *m_fontSize;
         QLabel *m_preview, *m_error;
         std::function<bool()> m_components, m_inp;
         void components(int step, int last, const QString &initial);

@@ -205,73 +205,64 @@ namespace morphopt::ui
                             showTorchNotice(this, runtime, m_chinese);
                             return;
                         }
+                        if (!m_solving)
+                        {
+                            m_view->clear();
+                        }
                         m_stepLabel->setText(m_process->errorString());
                         m_outputLog->appendPlainText(m_process->errorString());
                     }
                 });
-        connect(
-            m_process, &QProcess::finished, this,
-            [this](int code, QProcess::ExitStatus status)
-            {
-                if (code || status != QProcess::NormalExit)
+        connect(m_process, &QProcess::finished, this,
+                [this](int code, QProcess::ExitStatus status)
                 {
-                    if (const auto runtime = missingTorchRuntime(m_outputLog->toPlainText(), code);
-                        m_solving && !m_stopped && !runtime.isEmpty())
+                    if (code || status != QProcess::NormalExit)
                     {
-                        m_outputLog->clear();
-                        m_stepLabel->clear();
+                        if (const auto runtime = missingTorchRuntime(m_outputLog->toPlainText(), code);
+                            m_solving && !m_stopped && !runtime.isEmpty())
+                        {
+                            m_outputLog->clear();
+                            m_stepLabel->clear();
+                            updateControls();
+                            showTorchNotice(this, runtime, m_chinese);
+                            return;
+                        }
+                        m_stepLabel->setText(m_stopped
+                                                 ? (m_chinese ? "任务已停止" : "Job stopped")
+                                                 : (m_chinese ? "任务失败，请查看输出" : "Job failed. See output."));
+                        if (!m_solving && !m_stopped)
+                        {
+                            m_view->clear();
+                        }
+                        if (!m_stopped)
+                        {
+                            m_tabs->setCurrentWidget(m_outputLog);
+                        }
                         updateControls();
-                        showTorchNotice(this, runtime, m_chinese);
                         return;
                     }
-                    m_stepLabel->setText(m_stopped ? (m_chinese ? "任务已停止" : "Job stopped")
-                                                   : (m_chinese ? "任务失败，请查看输出" : "Job failed. See output."));
-                    if (!m_stopped)
+                    if (m_solving)
                     {
-                        m_tabs->setCurrentWidget(m_outputLog);
-                    }
-                    updateControls();
-                    return;
-                }
-                const auto output = m_directory.filePath(QString::number(m_serial));
-                if (m_solving)
-                {
-                    m_outputLog->appendPlainText("FEA completed.");
-                    addLayer(m_layers[m_requested].name, output);
-                    {
-                        QSignalBlocker guard(m_cases);
-                        for (int i = 0; i < m_layers.size(); ++i)
+                        m_outputLog->appendPlainText("FEA completed.");
+                        addLayer(m_layers[m_requested].name, m_directory.filePath(QString::number(m_serial)));
                         {
-                            m_cases->topLevelItem(i)->setCheckState(0, i == m_layers.size() - 1 ? Qt::Checked
-                                                                                                : Qt::Unchecked);
+                            QSignalBlocker guard(m_cases);
+                            for (int i = 0; i < m_layers.size(); ++i)
+                            {
+                                m_cases->topLevelItem(i)->setCheckState(0, i == m_layers.size() - 1 ? Qt::Checked
+                                                                                                    : Qt::Unchecked);
+                            }
                         }
-                    }
-                    m_cases->setCurrentItem(m_cases->topLevelItem(m_layers.size() - 1));
-                }
-                else
-                {
-                    auto &layer = m_layers[m_requested];
-                    layer.output = output;
-                    layer.view.vtpPath = output + ".vtp";
-                    if (m_requested == m_cases->indexOfTopLevelItem(m_cases->currentItem()))
-                    {
-                        display();
+                        m_cases->setCurrentItem(m_cases->topLevelItem(m_layers.size() - 1));
                     }
                     else
                     {
-                        showField();
+                        auto &layer = m_layers[m_requested];
+                        layer.output = m_frame->filePath(QString::number(m_requested));
+                        layer.view.vtpPath = layer.output + ".vtp";
+                        selectLayer(m_cases->currentItem());
                     }
-                    // Load the other checked layers after the selected model, keeping it editable.
-                    for (int i = 0; i < m_originals; ++i)
-                    {
-                        if (m_cases->topLevelItem(i)->checkState(0) == Qt::Checked && m_layers.at(i).output.isEmpty())
-                        {
-                            request(false, i);
-                            break;
-                        }
-                    }
-                }
-            });
+                });
         connect(m_cases, &QTreeWidget::currentItemChanged, this,
                 [this](auto current, auto previous)
                 {
@@ -306,6 +297,10 @@ namespace morphopt::ui
         connect(m_stop, &QPushButton::clicked, this,
                 [this]
                 {
+                    if (!m_solving && !m_export->busy())
+                    {
+                        m_view->clear();
+                    }
                     m_stopped = true;
                     m_export->cancel();
                     m_process->kill();
@@ -441,6 +436,9 @@ namespace morphopt::ui
         m_folder.clear();
         m_layers.clear();
         m_private.clear();
+        m_frame.reset();
+        m_frames.clear();
+        m_sources.clear();
         m_step = m_originals = 0;
         m_stepLabel->clear();
         m_loads->setRowCount(0);
@@ -465,7 +463,22 @@ namespace morphopt::ui
             return false;
         }
         const auto folder = directory + "/log/femodel&results";
-        if (m_folder == folder && m_step == iteration && !m_layers.empty())
+        if (!m_folder.isEmpty() && m_folder != folder)
+        {
+            clearResult();
+        }
+        m_folder = folder;
+        auto cases = fea::savedCases(folder, iteration);
+        if (cases.isEmpty() && QFileInfo::exists(caseRequest({}, iteration)["model"].toString()))
+        {
+            cases.append(QString{}); // An unsolved model still has a mesh and editable loads.
+        }
+        QStringList sources;
+        for (const auto &name : std::as_const(cases))
+        {
+            sources.append(fea::sourceStamp(caseRequest(name, iteration)));
+        }
+        if (m_step == iteration && !m_layers.empty() && sources == m_sources)
         {
             return true;
         }
@@ -477,10 +490,8 @@ namespace morphopt::ui
         }
         QHash<QString, QPair<AnalysisModel, bool>> styles;
         QString selected;
-        if (folder == m_folder)
+        if (m_frame)
         {
-            auto &history = m_private[m_step];
-            history.clear();
             for (int i = 0; i < m_layers.size(); ++i)
             {
                 auto &layer = m_layers[i];
@@ -492,33 +503,37 @@ namespace morphopt::ui
                         selected = layer.name;
                     }
                     styles.insert(layer.name, {layer.view, item->checkState(0) == Qt::Checked});
-                    if (!layer.output.isEmpty())
-                    {
-                        QDir workspace(m_directory.path());
-                        for (auto file : workspace.entryList({QFileInfo(layer.output).fileName() + ".*"}, QDir::Files))
-                        {
-                            workspace.remove(file);
-                        }
-                    }
                 }
                 else
                 {
                     layer.edits.clear();
-                    history.append(layer);
+                    m_private[m_step].append(layer);
                 }
             }
-        }
-        else
-        {
-            m_private.clear();
-            QDir workspace(m_directory.path());
-            for (auto file : workspace.entryList(QDir::Files))
+            qsizetype cost = 0;
+            for (const auto &file : QDir(m_frame->path()).entryInfoList(QDir::Files))
             {
-                workspace.remove(file);
+                cost += (file.size() + 1023) / 1024;
+            }
+            if (cost)
+            {
+                m_frames.insert(m_sources, m_frame.release(), cost);
             }
         }
-        m_folder = folder;
         m_step = iteration;
+        m_sources = sources;
+        m_frame.reset(m_frames.take(m_sources));
+        if (!m_frame)
+        {
+            m_frame = std::make_unique<QTemporaryDir>(m_directory.filePath("frame-XXXXXX"));
+            if (!m_frame->isValid())
+            {
+                const auto error = m_frame->errorString();
+                clearResult();
+                m_stepLabel->setText(error);
+                return false;
+            }
+        }
         int current = 0;
         {
             QSignalBlocker block(m_cases);
@@ -527,9 +542,8 @@ namespace morphopt::ui
             m_loads->setRowCount(0);
             m_outputLog->clear();
             m_stepLabel->clear();
-            m_view->clear();
             bool visible = false;
-            for (const auto &key : fea::savedCases(folder, iteration))
+            for (const auto &key : std::as_const(cases))
             {
                 addLayer(key);
                 const int i = m_layers.size() - 1;
@@ -548,11 +562,13 @@ namespace morphopt::ui
                         visible = true;
                     }
                 }
-            }
-            if (m_layers.isEmpty() && QFileInfo::exists(caseRequest({}, iteration)["model"].toString()))
-            {
-                // An unsolved model still has an undeformed mesh and editable saved loads.
-                addLayer({});
+                // The worker commits its JSON report only after writing the mesh.
+                const auto prefix = m_frame->filePath(QString::number(i));
+                if (QFileInfo::exists(prefix + ".json") && QFileInfo::exists(prefix + ".vtp"))
+                {
+                    m_layers[i].output = prefix;
+                    m_layers[i].view.vtpPath = prefix + ".vtp";
+                }
             }
             m_originals = m_layers.size();
             for (const auto &entry : m_private.take(iteration))
@@ -571,6 +587,7 @@ namespace morphopt::ui
         }
         if (m_layers.empty())
         {
+            m_view->clear();
             m_stepLabel->setText(m_chinese ? "该轮缺少已保存的有限元模型或工况结果。"
                                            : "No saved model and load-case result are available for this iteration.");
             updateControls();
@@ -594,11 +611,18 @@ namespace morphopt::ui
         if (m_layers[index].output.isEmpty())
         {
             request(false);
+            return;
         }
-        else
+        // The selected case may be unchecked while other cases are visible.
+        for (int i = 0; i < m_originals; ++i)
         {
-            display();
+            if (m_cases->topLevelItem(i)->checkState(0) == Qt::Checked && m_layers.at(i).output.isEmpty())
+            {
+                request(false, i);
+                return;
+            }
         }
+        display();
     }
 
     QJsonObject AnalysisPage::caseRequest(const QString &name, int iteration) const
@@ -659,6 +683,10 @@ namespace morphopt::ui
             }
             json["loads"] = loads;
         }
+        else
+        {
+            json["mesh_only"] = true;
+        }
         m_solving = solve;
         m_stopped = false;
         if (index < 0)
@@ -668,7 +696,8 @@ namespace morphopt::ui
                                        : (m_chinese ? "正在加载…" : "Loading…"));
         }
         const auto input = m_directory.filePath("request.json");
-        const auto output = m_directory.filePath(QString::number(++m_serial));
+        const auto output =
+            solve ? m_directory.filePath(QString::number(++m_serial)) : m_frame->filePath(QString::number(m_requested));
         try
         {
             writeJson(input, json);
@@ -835,7 +864,7 @@ namespace morphopt::ui
             m_loads->setCellWidget(row, 3, values);
         }
         m_loads->resizeRowsToContents();
-        m_export->setResult(m_folder, m_step, layer.edits.isEmpty() ? layer.output : QString(), layer.name);
+        m_export->setResult(m_folder, m_step, layer.edits.isEmpty() ? layer.output : QString(), layer.name, data);
         QStringList solved;
         for (int i = m_originals; i < m_layers.size(); ++i)
         {

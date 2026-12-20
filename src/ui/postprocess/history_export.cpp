@@ -10,12 +10,14 @@
 #include <QDir>
 #include <QDoubleSpinBox>
 #include "widgets/file_dialogs.h"
+#include <QFontComboBox>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QJsonArray>
 #include <QLabel>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QEventLoop>
@@ -94,6 +96,16 @@ namespace morphopt::ui
     {
         return m_fps->value();
     }
+    bool HistoryExport::transparent() const
+    {
+        return m_format->currentData() == "gif" && m_transparent->isChecked();
+    }
+    QImage HistoryExport::capture(QSize size) const
+    {
+        auto font = m_font->currentFont();
+        font.setPixelSize(qMax(1, qRound(double(m_fontSize->value()) * size.height() / dimensions().height())));
+        return m_scene->screenshot(size, {font, m_legend->isChecked(), m_axes->isChecked(), transparent()});
+    }
     QSize HistoryExport::dimensions() const
     {
         return m_resolution->currentData().isValid() ? m_resolution->currentData().toSize()
@@ -104,20 +116,31 @@ namespace morphopt::ui
         : QDialog(parent), m_camera(std::make_unique<Camera>()), m_scene(view), m_directory(directory), m_chinese(zh)
     {
         setWindowTitle(zh ? "导出优化历史" : "Export optimization history");
-        resize(950, 525);
+        resize(1080, 700);
         auto layout = new QVBoxLayout(this);
         m_tabs = new QTabWidget;
         layout->addWidget(m_tabs, 1);
-        auto gif = new QWidget;
-        m_tabs->addTab(gif, zh ? "GIF 动画" : "GIF animation");
-        auto cols = new QHBoxLayout(gif);
-        auto form = m_camera->form = new QFormLayout;
-        cols->addLayout(form);
+        auto animation = new QWidget;
+        m_tabs->addTab(animation, zh ? "动画 (MP4 / GIF)" : "Animation (MP4 / GIF)");
+        auto cols = new QHBoxLayout(animation);
+        auto scroll = new QScrollArea;
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        auto settings = new QWidget;
+        auto form = m_camera->form = new QFormLayout(settings);
+        form->setContentsMargins(0, 0, 6, 0);
+        scroll->setWidget(settings);
+        cols->addWidget(scroll);
         auto context = new QLabel(zh ? "导出当前视图中的可见对象，沿用图层设置。"
                                      : "Export the visible objects in the current view using its layer settings.");
         context->setWordWrap(true);
         context->setProperty("textRole", "muted");
         form->addRow(context);
+        m_format = new QComboBox;
+        m_format->setObjectName("animationFormat");
+        m_format->addItem("MP4 (H.264)", "mp4");
+        m_format->addItem("GIF", "gif");
+        form->addRow(zh ? "动画格式" : "Format", m_format);
         auto spin = [](int low, int high, int val)
         {
             auto s = new QSpinBox;
@@ -216,7 +239,68 @@ namespace morphopt::ui
         c->height->setKeyboardTracking(false);
         form->addRow(zh ? "视野高度（模型单位）" : "View height (model units)", c->height);
         auto background = new QPushButton;
-        form->addRow(zh ? "背景颜色" : "Background color", background);
+        auto backgroundRow = new QHBoxLayout;
+        backgroundRow->addWidget(background, 1);
+        m_transparent = new QCheckBox(zh ? "透明背景（仅 GIF）" : "Transparent (GIF only)");
+        m_transparent->setObjectName("transparentBackground");
+        m_transparent->setEnabled(false);
+        backgroundRow->addWidget(m_transparent);
+        form->addRow(zh ? "背景" : "Background", backgroundRow);
+        const auto style = view->frameStyle();
+        const bool contours = view->hasContours();
+        auto overlays = new QHBoxLayout;
+        m_legend = new QCheckBox(zh ? "颜色条" : "Color bar");
+        m_legend->setObjectName("showColorBar");
+        m_legend->setEnabled(contours);
+        m_legend->setChecked(style.legend);
+        m_axes = new QCheckBox(zh ? "坐标系" : "Axes");
+        m_axes->setObjectName("showAxes");
+        m_axes->setChecked(style.axes);
+        overlays->addWidget(m_legend);
+        overlays->addWidget(m_axes);
+        form->addRow(zh ? "显示" : "Show", overlays);
+        auto fontRow = new QHBoxLayout;
+        m_font = new QFontComboBox;
+        m_font->setObjectName("colorBarFont");
+        m_font->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        m_font->setCurrentFont(style.legendFont);
+        m_fontSize = spin(6, 512, style.legendFont.pixelSize());
+        m_fontSize->setObjectName("colorBarFontSize");
+        m_fontSize->setSuffix(" px");
+        m_fontSize->setKeyboardTracking(false);
+        fontRow->addWidget(m_font, 1);
+        fontRow->addWidget(m_fontSize);
+        form->addRow(zh ? "颜色条字体" : "Color bar font", fontRow);
+        if (!contours)
+        {
+            auto hint = new QLabel(zh ? "颜色条需要云图。请在「工况与有限元」中开启「显示结果云图」，或在材料视图中开启密度云图。"
+                                      : "To export a color bar, turn on Show contours in Load cases and FEA "
+                                        "or enable density contours in the material view.");
+            hint->setWordWrap(true);
+            hint->setProperty("textRole", "muted");
+            form->addRow(hint);
+        }
+        m_font->setEnabled(style.legend);
+        m_fontSize->setEnabled(style.legend);
+        connect(m_format, &QComboBox::currentIndexChanged, this,
+                [this]
+                {
+                    const bool gif = m_format->currentData() == "gif";
+                    m_transparent->setEnabled(gif);
+                    if (!gif)
+                    {
+                        m_transparent->setChecked(false);
+                    }
+                });
+        connect(m_transparent, &QCheckBox::toggled, background, &QWidget::setDisabled);
+        connect(m_transparent, &QCheckBox::toggled, this, &HistoryExport::preview);
+        connect(m_legend, &QCheckBox::toggled, m_font, &QWidget::setEnabled);
+        connect(m_legend, &QCheckBox::toggled, m_fontSize, &QWidget::setEnabled);
+        connect(m_legend, &QCheckBox::toggled, this, &HistoryExport::preview);
+        connect(m_axes, &QCheckBox::toggled, this, &HistoryExport::preview);
+        connect(m_font, &QFontComboBox::currentFontChanged, this, &HistoryExport::preview);
+        connect(m_fontSize, &QSpinBox::valueChanged, this, &HistoryExport::preview);
+        scroll->setMinimumWidth(qMax(420, form->minimumSize().width() + 24));
         auto right = new QVBoxLayout;
         cols->addLayout(right, 1);
         auto header = new QHBoxLayout;
@@ -232,7 +316,7 @@ namespace morphopt::ui
         m_preview = new QLabel(frame);
         m_preview->setAlignment(Qt::AlignCenter);
         m_preview->setFrameShape(QFrame::Box);
-        m_preview->setObjectName("gifPreviewOutline");
+        m_preview->setObjectName("animationPreviewOutline");
         m_preview->installEventFilter(this);
         right->addWidget(frame, 1);
         m_error = new QLabel;
@@ -323,7 +407,7 @@ namespace morphopt::ui
         }
         else
         {
-            gif->setEnabled(false);
+            animation->setEnabled(false);
         }
         auto timer = new QTimer(this);
         timer->setSingleShot(true);
@@ -353,9 +437,11 @@ namespace morphopt::ui
                         {
                             return;
                         }
-                        m_destination =
-                            FileDialog::getSaveFileName(this, windowTitle(), QDir(m_directory).filePath(name + ".gif"),
-                                                        zh ? "GIF 动图 (*.gif)" : "Animated GIF (*.gif)");
+                        const auto suffix = m_format->currentData().toString();
+                        const auto filter = suffix == "gif" ? (zh ? "GIF 动图 (*.gif)" : "Animated GIF (*.gif)")
+                                                            : (zh ? "MP4 视频 (*.mp4)" : "MP4 video (*.mp4)");
+                        m_destination = FileDialog::getSaveFileName(
+                            this, windowTitle(), QDir(m_directory).filePath(name + "." + suffix), filter);
                         if (m_destination.isEmpty())
                         {
                             return;
@@ -448,7 +534,21 @@ namespace morphopt::ui
         auto box = QRect(QPoint(), size).marginsAdded(margins);
         box.moveCenter(area.center());
         m_preview->setGeometry(box);
-        m_preview->setPixmap(QPixmap::fromImage(m_scene->screenshot(size)));
+        auto image = capture(size);
+        if (transparent() && !image.isNull())
+        {
+            // The checkerboard is a preview aid and never enters the encoded frame.
+            QPixmap tile(20, 20);
+            tile.fill(QColor(206, 206, 206));
+            QPainter painter(&tile);
+            painter.fillRect(0, 0, 10, 10, Qt::white);
+            painter.fillRect(10, 10, 10, 10, Qt::white);
+            painter.end();
+            QPainter composite(&image);
+            composite.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+            composite.drawTiledPixmap(image.rect(), tile);
+        }
+        m_preview->setPixmap(QPixmap::fromImage(image));
     }
 
     bool HistoryExport::eventFilter(QObject *object, QEvent *event)

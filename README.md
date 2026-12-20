@@ -22,9 +22,11 @@ MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlin
 
 ### Standalone desktop
 
-For editing tasks and inspecting results on a workstation without Python, Torch or CUDA, unpack the `desktop-<platform>` artifact from the [build workflow](.github/workflows/release.yml). Keep the extracted directory together. Launch `MorphOpt/bin/morphopt-ui` (`morphopt-ui.exe` on Windows) and choose a `.morph` file or a run directory. The desktop includes CPGEO, Gmsh and their runtime libraries. The Python wheel carries the same portable desktop. To move it, copy the complete `morphopt/bin/` and `morphopt/licenses/` directories. You may omit the `morphopt` optimizer executable. Use a compatible OS and architecture with a working display and graphics driver.
+For editing tasks and inspecting results on a workstation without Python, Torch or CUDA, unpack the `desktop-<platform>` artifact from the [build workflow](.github/workflows/release.yml). Keep the extracted directory together. Launch `MorphOpt/bin/morphopt-ui` (`morphopt-ui.exe` on Windows) and choose a `.morph` file or a run directory. The desktop includes CPGEO, Gmsh, FFmpeg and their runtime libraries. The Python wheel carries the same portable desktop. To move it, copy the complete `morphopt/bin/` and `morphopt/licenses/` directories. You may omit the `morphopt` optimizer executable. Use a compatible OS and architecture with a working display and graphics driver.
 
 You can edit and save tasks with external assets, preview CAD and INP parts, inspect saved displacements and stresses, and export geometry, tables and animations. Python objectives can be edited without executing them. Set `MORPHOPT_PYTHON` to an interpreter for full syntax checks. The standalone editor checks the callback name and supports template insertion without an interpreter.
+
+When exporting iteration history, choose MP4 (H.264) for a solid background or GIF for optional transparency. The complete GIF frame shares 256 palette entries, including one reserved for transparency when enabled. You can choose the color bar font and size and toggle the color bar and axes independently.
 
 The desktop enables optimization, resume and new finite element solves when it finds the `morphopt` engine beside the desktop executable or at `MORPHOPT_EXECUTABLE`. These operations require a configured solver environment. The standard Python installation includes both programs.
 
@@ -291,6 +293,17 @@ When running an installed or archived binary directly, expose TorchFEA, CPGEO, G
 ### Build the native desktop
 
 Install Ninja and your platform’s graphics development libraries. Linux needs X11, XCB, XKB, font and OpenGL development packages. See the [release workflow](.github/workflows/release.yml) for the package list. The first static configure downloads, verifies and builds Qt Base, Qt SVG and VTK. Allow about 10 GB for intermediate files.
+
+To create a standalone desktop archive, run the following commands in a Python environment with CPGEO, Gmsh and NumPy installed.
+
+```sh
+python -m pip install imageio-ffmpeg==0.6.0
+python scripts/ci/desktop.py
+```
+
+The script detects the host platform, builds and tests the desktop in `build/desktop-only`, checks that it runs after relocation and writes the archive to `build/standalone-dist/`. It reuses static Qt and VTK from `build/desktop-sdk/install` by default. Set `MORPHOPT_UI_SDK` only if the SDK is elsewhere. Keep the directory structure intact when distributing the archive.
+
+The build copies the FFmpeg executable from the [imageio-ffmpeg wheel](https://pypi.org/project/imageio-ffmpeg/0.6.0/) into `bin/`. You can also supply a standalone FFmpeg with libx264, palettegen and paletteuse via `-DMORPHOPT_FFMPEG_EXECUTABLE=/path/to/ffmpeg` or place it in the desktop SDK's `bin/` directory. The desktop runs FFmpeg directly without Python.
 
 For the desktop alone, point CMake to the CPGEO 2.1.8 SDK prefix and the Gmsh 4.15.2 SDK prefix. Installation places the native libraries alongside the desktop. The optimizer, TorchFEA, LibTorch and Qhull are omitted.
 

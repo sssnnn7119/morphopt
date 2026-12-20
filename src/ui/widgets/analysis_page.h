@@ -1,6 +1,8 @@
 #pragma once
 #include "visualization/viewport.h"
+#include <QCache>
 #include <QTemporaryDir>
+#include <memory>
 
 class QComboBox;
 class QDoubleSpinBox;
@@ -59,6 +61,10 @@ namespace morphopt::ui
         void updateStyle();
         void updateControls();
         QTemporaryDir m_directory;
+        // Only inactive iterations count against the scratch cache budget (KiB).
+        QCache<QStringList, QTemporaryDir> m_frames{256 * 1024};
+        std::unique_ptr<QTemporaryDir> m_frame;
+        QStringList m_sources;
         QString m_folder;
         QList<Layer> m_layers;
         QHash<int, QList<Layer>> m_private;

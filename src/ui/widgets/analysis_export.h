@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QGroupBox>
+#include <QJsonObject>
 #include <QStringList>
 
 class QCheckBox;
@@ -21,7 +22,15 @@ namespace morphopt::ui
         void setLanguage(bool p_chinese);
         bool busy() const { return m_worker != nullptr; }
         void cancel(bool wait = false);
-        void setResult(const QString &p_folder, int p_step, const QString &p_output, const QString &p_case = {});
+
+        /// Select the displayed result and its available export tables.
+        /// @param[in] p_folder Directory containing model and equilibrium archives.
+        /// @param[in] p_step One-based optimization iteration.
+        /// @param[in] p_output Analysis output prefix, empty for edited loads.
+        /// @param[in] p_case Original load case name.
+        /// @param[in] report Mesh preview metadata for deferred table generation.
+        void setResult(const QString &p_folder, int p_step, const QString &p_output, const QString &p_case = {},
+                       const QJsonObject &report = {});
         void setAnalyses(const QStringList &p_prefixes);
 
         /// Export checked fields at the selected record location to CSV or NPZ.
@@ -52,6 +61,7 @@ namespace morphopt::ui
         QString m_folder;
         QString m_output;
         QString m_case;
+        QJsonObject m_archive;
         int m_step = 0;
         QStringList m_analyses;
         QLabel *m_label;

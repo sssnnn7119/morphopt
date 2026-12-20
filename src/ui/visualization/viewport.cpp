@@ -25,6 +25,7 @@
 #include <QLabel>
 #include <QTreeWidget>
 #include <QPainter>
+#include <QPainterPath>
 #include <QElapsedTimer>
 #include <QMenu>
 #include <QMessageBox>
@@ -35,6 +36,7 @@
 #include <QSet>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QSlider>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -72,7 +74,7 @@
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
 #include <vtkRenderer.h>
-#include <vtkResizingWindowToImageFilter.h>
+#include <vtkWindowToImageFilter.h>
 #include <vtkScalarBarActor.h>
 #include <vtkSphereSource.h>
 #include <vtkTransform.h>
@@ -410,6 +412,7 @@ namespace morphopt::ui
                 vtkNew<vtkInteractorStyleTrackballCamera> interaction;
                 canvas->interactor()->SetInteractorStyle(interaction);
                 axes->SetOrientationMarker(marker);
+                axes->SetDefaultRenderer(renderer);
                 axes->SetInteractor(canvas->interactor());
                 marker->SetXAxisLabelText("X");
                 marker->SetYAxisLabelText("Y");
@@ -417,13 +420,7 @@ namespace morphopt::ui
                 marker->SetConeRadius(.4);
                 marker->SetNormalizedShaftLength(.8, .8, .8);
                 marker->SetNormalizedTipLength(.2, .2, .2);
-                for (auto *axis : {marker->GetXAxisCaptionActor2D(), marker->GetYAxisCaptionActor2D(),
-                                   marker->GetZAxisCaptionActor2D()})
-                {
-                    axis->SetWidth(.25);
-                    axis->SetHeight(.10);
-                    axis->GetCaptionTextProperty()->ShadowOff();
-                }
+                sizeAxisLabels(1);
                 axes->EnabledOn();
                 axes->InteractiveOff();
                 sceneLayout->addWidget(canvas, 1);
@@ -867,6 +864,74 @@ namespace morphopt::ui
                        " · L0: " + QString::number(values.at(1).toDouble());
             }
             return "kind: " + type + name;
+        }
+
+        /// Compensate for VTK applying the tile scale twice to 2D captions.
+        void sizeAxisLabels(int scale)
+        {
+            for (auto *axis : {marker->GetXAxisCaptionActor2D(), marker->GetYAxisCaptionActor2D(),
+                               marker->GetZAxisCaptionActor2D()})
+            {
+                axis->SetWidth(.25 / scale);
+                axis->SetHeight(.10 / scale);
+                axis->GetCaptionTextProperty()->ShadowOff();
+            }
+        }
+
+        /// Draw the legend once at final pixel size, independent of VTK tiling and screen DPI.
+        void drawLegend(QPainter &paint, QSize size, const FrameStyle &style) const
+        {
+            const auto *range = lookup->GetTableRange();
+            const int intervals = scalarBar->GetNumberOfLabels() - 1;
+            const QFontMetricsF metrics(style.legendFont);
+            QStringList ticks;
+            double width = 0.;
+            for (int i = 0; i <= intervals; ++i)
+            {
+                const auto value = std::lerp(range[0], range[1], double(i) / intervals);
+                ticks.append(QString::number(value, 'g', 4));
+                width = std::max(width, metrics.horizontalAdvance(ticks.last()));
+            }
+
+            const double line = metrics.height();
+            const auto *pos = scalarBar->GetPosition();
+            const double left = pos[0] * size.width();
+            const double right = std::min((pos[0] + scalarBar->GetWidth()) * size.width(),
+                                          size.width() - width / 2. - 2.);
+            const double bottom = (1. - pos[1]) * size.height() - line;
+            const QRectF bar(left, bottom - .025 * size.height(), right - left, .025 * size.height());
+            QLinearGradient gradient(bar.topLeft(), bar.topRight());
+            const int colors = lookup->GetNumberOfTableValues();
+            for (int i = 0; i < colors; ++i)
+            {
+                const auto *rgb = lookup->GetTableValue(i);
+                gradient.setColorAt(double(i) / (colors - 1), QColor::fromRgbF(rgb[0], rgb[1], rgb[2]));
+            }
+            paint.fillRect(bar, gradient);
+
+            QPainterPath text;
+            const auto centered = [&](double x, double y, const QString &label)
+            {
+                text.addText(x - metrics.horizontalAdvance(label) / 2., y + metrics.ascent(), style.legendFont, label);
+            };
+            centered(bar.center().x(), bar.top() - line, QString::fromUtf8(scalarBar->GetTitle()));
+            int stride = 1;
+            while (stride < intervals && bar.width() * stride / intervals < width + .5 * line)
+            {
+                stride *= 2;
+            }
+            for (int i = 0; i <= intervals; i += stride)
+            {
+                centered(std::lerp(left, right, double(i) / intervals), bottom, ticks[i]);
+            }
+            const auto *rgb = renderer->GetBackground();
+            const bool light = QColor::fromRgbF(rgb[0], rgb[1], rgb[2]).lightnessF() > .5;
+            paint.setRenderHint(QPainter::Antialiasing);
+            if (style.transparent)
+            {
+                paint.strokePath(text, QPen(Qt::black, std::max(2., .09 * line)));
+            }
+            paint.fillPath(text, light && !style.transparent ? Qt::black : Qt::white);
         }
 
         void drawLabels(QPainter &paint, QSize size)
@@ -2413,7 +2478,7 @@ namespace morphopt::ui
     {
         auto &s = *m_state;
         const bool preserve = s.mode == State::Mode::Mesh;
-        if (!preserve)
+        if (!preserve && s.mode != State::Mode::Empty)
         {
             clear();
         }
@@ -2513,23 +2578,75 @@ namespace morphopt::ui
         return result;
     }
 
-    QImage Viewport::screenshot(const QSize &size) const
+    bool Viewport::hasContours() const
     {
-        auto *canvas = m_state->canvas;
+        const auto &s = *m_state;
+        return std::ranges::any_of(s.items,
+                                   [&](const auto &item)
+                                   {
+                                       auto *mapper = item.actor->GetMapper();
+                                       return item.style.visible && !item.layer.field.isEmpty() &&
+                                              mapper->GetScalarVisibility() && mapper->GetLookupTable() == s.lookup;
+                                   });
+    }
+
+    FrameStyle Viewport::frameStyle() const
+    {
+        const auto &s = *m_state;
+        auto legendFont = font();
+        legendFont.setPixelSize(s.scalarBar->GetLabelTextProperty()->GetFontSize());
+        return {legendFont, hasContours() && s.scalarBar->GetVisibility(), s.markers->isChecked(), false};
+    }
+
+    QImage Viewport::screenshot(const QSize &size, const FrameStyle &style) const
+    {
+        auto &s = *m_state;
+        auto *canvas = s.canvas;
         if (!canvas || !canvas->isValid() || size.isEmpty())
         {
             return {};
         }
-        vtkNew<vtkResizingWindowToImageFilter> capture;
-        capture->SetInput(canvas->renderWindow());
-        capture->SetSize(size.width(), size.height());
-        capture->SetInputBufferTypeToRGB();
+        double background[3];
+        s.renderer->GetBackground(background);
+        const auto alpha = s.renderer->GetBackgroundAlpha();
+        const auto legend = s.scalarBar->GetVisibility();
+        const auto axes = s.axes->GetEnabled();
+        auto *window = canvas->renderWindow();
+        const QSize original(window->GetSize()[0], window->GetSize()[1]);
+        const auto restore = qScopeGuard(
+            [&]
+            {
+                window->SetSize(original.width(), original.height());
+                s.renderer->SetBackground(background);
+                s.renderer->SetBackgroundAlpha(alpha);
+                s.scalarBar->SetVisibility(legend);
+                s.axes->SetEnabled(axes);
+                s.sizeAxisLabels(1);
+                s.render();
+            });
+        s.scalarBar->VisibilityOff();
+        s.axes->SetEnabled(style.axes);
+        // Tile large exports with the same RGBA-capable filter at every resolution.
+        const int scale = (std::max(size.width(), size.height()) + 2047) / 2048;
+        s.sizeAxisLabels(scale);
+        window->SetSize((size.width() + scale - 1) / scale, (size.height() + scale - 1) / scale);
+        vtkNew<vtkWindowToImageFilter> capture;
+        capture->SetInput(window);
+        capture->SetScale(scale);
+        capture->ReadFrontBufferOff();
+        if (style.transparent)
+        {
+            // Render onto transparent black so partially covered pixels contain premultiplied color.
+            s.renderer->SetBackground(0., 0., 0.);
+            s.renderer->SetBackgroundAlpha(0.);
+            capture->SetInputBufferTypeToRGBA();
+        }
         capture->Update();
         auto *image = capture->GetOutput();
         const auto *dims = image->GetDimensions();
-        QImage pixels(static_cast<const uchar *>(image->GetScalarPointer()), dims[0], dims[1], dims[0] * 3,
-                      QImage::Format_RGB888);
-        m_state->render();
+        const auto format = style.transparent ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGB888;
+        QImage pixels(static_cast<const uchar *>(image->GetScalarPointer()), dims[0], dims[1],
+                      dims[0] * image->GetNumberOfScalarComponents(), format);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
         auto result = pixels.flipped(Qt::Vertical).scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 #else
@@ -2538,7 +2655,11 @@ namespace morphopt::ui
         if (!result.isNull())
         {
             QPainter paint(&result);
-            m_state->drawLabels(paint, size);
+            s.drawLabels(paint, size);
+            if (style.legend && hasContours())
+            {
+                s.drawLegend(paint, size, style);
+            }
         }
         return result;
     }

@@ -1,6 +1,7 @@
 #include "visualization/scene.h"
 #include "visualization/settings.h"
 #include "visualization/viewport.h"
+#include "postprocess/history_export.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -12,6 +13,7 @@
 #include <QTimer>
 #include <QComboBox>
 #include <QFile>
+#include <QFontComboBox>
 #include <QJsonDocument>
 #include <QMouseEvent>
 #include <QTreeWidget>
@@ -81,7 +83,8 @@ int main(int argc, char **argv)
         viewport.resize(800, 600);
         viewport.show();
         app.processEvents();
-        if (viewport.screenshot().isNull() || viewport.screenshot(QSize(520, 420)).size() != QSize(520, 420))
+        const QSize size(520, 420);
+        if (viewport.screenshot().isNull() || viewport.screenshot(size, viewport.frameStyle()).size() != size)
         {
             throw std::runtime_error("No renderable scene");
         }
@@ -247,12 +250,16 @@ int main(int argc, char **argv)
     threshold->setValue(.8);
     colormap->setCurrentText("gray");
     bar->setChecked(false);
+    if (!viewport.hasContours() || viewport.frameStyle().legend)
+    {
+        throw std::runtime_error("Hiding a color bar must keep its contours available for export");
+    }
     edges->setChecked(true);
     line->setValue(2.);
     opacity->setValue(.4);
     viewport.setResultComponent("shape");
     viewport.showResult(temp.path(), 1);
-    if (!threshold->isHidden() || presets->itemData(1) != "surface:0" ||
+    if (viewport.hasContours() || !threshold->isHidden() || presets->itemData(1) != "surface:0" ||
         presets->itemData(2) != "surface:0:control-net")
     {
         throw std::runtime_error("Unexpected controls on surface view");
@@ -265,7 +272,7 @@ int main(int argc, char **argv)
         throw std::runtime_error("Material settings lost after switching components");
     }
     viewport.findChild<QCheckBox *>("layerScalars")->setChecked(false);
-    if (!colormap->isHidden() || !bar->isHidden())
+    if (viewport.hasContours() || !colormap->isHidden() || !bar->isHidden())
     {
         throw std::runtime_error("Scalar controls remain visible without contours");
     }
@@ -310,9 +317,52 @@ int main(int argc, char **argv)
     }
     viewport.showAnalysis({{fea.fileName(), .5, true, true, false}, {fea.fileName(), 1., false, false, true}}, "Mises",
                           true);
-    if (viewport.layerCount() != 2 || cases->isVisibleTo(&viewport))
+    if (viewport.layerCount() != 2 || cases->isVisibleTo(&viewport) || !viewport.hasContours())
     {
         throw std::runtime_error("Expected two independent analyses");
+    }
+    {
+        HistoryExport dialog(nullptr, &viewport, temp.path(), 1, 1, false, {}, true);
+        auto *legend = dialog.findChild<QCheckBox *>("showColorBar");
+        auto *font = dialog.findChild<QFontComboBox *>("colorBarFont");
+        if (!legend->isEnabledTo(legend->parentWidget()) || !legend->isChecked() ||
+            !font->isEnabledTo(font->parentWidget()))
+        {
+            throw std::runtime_error("Visible stress contours must enable color bar export");
+        }
+        legend->setChecked(false);
+        if (font->isEnabledTo(font->parentWidget()) || !viewport.frameStyle().legend)
+        {
+            throw std::runtime_error("Export legend options changed the live view");
+        }
+    }
+    if (viewport.isVisible())
+    {
+        const QSize size(520, 420);
+        const auto original = viewport.frameStyle();
+        const auto before = viewport.screenshot(size, original);
+        auto style = original;
+        style.transparent = true;
+        style.axes = false;
+        style.legend = false;
+        const auto plain = viewport.screenshot(size, style);
+        style.axes = true;
+        const auto axes = viewport.screenshot(size, style);
+        style.axes = false;
+        style.legend = true;
+        const auto legend = viewport.screenshot(size, style);
+        style.legendFont.setPixelSize(28);
+        const auto large = viewport.screenshot(size, style);
+        const auto restored = viewport.frameStyle();
+        if (plain.isNull() || !plain.hasAlphaChannel() || qAlpha(plain.pixel(0, 0)) != 0 ||
+            qAlpha(before.pixel(0, 0)) != 255 || axes.copy(0, 320, 120, 100) == plain.copy(0, 320, 120, 100) ||
+            legend.copy(180, 320, 320, 100) == plain.copy(180, 320, 320, 100) || large == legend ||
+            restored.axes != original.axes || restored.legend != original.legend ||
+            restored.legendFont != original.legendFont ||
+            viewport.screenshot(size, restored).pixel(0, 0) != before.pixel(0, 0))
+        {
+            throw std::runtime_error("Frame overrides failed or changed the interactive viewport");
+        }
     }
     bool applied = false;
     QTimer::singleShot(0,

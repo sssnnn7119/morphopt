@@ -285,9 +285,11 @@ namespace morphopt::ui::fea
         {
             throw std::runtime_error("Solving a new load condition requires the optimization kernel");
         }
-        const auto model = readModel(request["model"].toString());
         const auto path = request["result"].toString();
         const bool solved = !path.isEmpty();
+        const bool preview = request["mesh_only"].toBool();
+        const auto stamp = preview && solved ? sourceStamp(request) : QString();
+        const auto model = readModel(request["model"].toString());
         Equilibrium result;
         if (solved)
         {
@@ -307,6 +309,28 @@ namespace morphopt::ui::fea
             result.step = model.steps.empty() ? Step{"analysis", {}, {}} : model.steps.front();
         }
         const auto state = assemble(model, result.gc, solved);
+        // A deferred export needs only its selected table. Ordinary analysis still emits all three.
+        const auto location = request["table"].toString();
+        const auto wants = [&](const char *key)
+        { return solved && !preview && (location.isEmpty() || location == key); };
+        if (wants("reference_points"))
+        {
+            auto references = table(prefix + ".reference_points.csv");
+            references << "reference_point_id,reference_point,X,Y,Z,U1,U2,U3,U,UR1,UR2,UR3,UR,x,y,z\n";
+            size_t serial = 0;
+            for (const auto &[name, motion] : state.motions)
+            {
+                const auto x = model.points.at(name);
+                const auto &[u, r] = motion;
+                references << ++serial << ',' << quoted(name) << x << u << ',' << vtkMath::Norm(u.data()) << r << ','
+                           << vtkMath::Norm(r.data()) << (x + u) << '\n';
+            }
+            references.close();
+            if (!location.isEmpty())
+            {
+                return;
+            }
+        }
         vtkNew<vtkPolyData> mesh;
         vtkNew<vtkPoints> points;
         points->SetDataTypeToDouble();
@@ -318,15 +342,18 @@ namespace morphopt::ui::fea
         std::vector<vtkSmartPointer<vtkDoubleArray>> arrays;
         std::ofstream nodes, elements;
         double maximum = 0;
-        const bool tables = solved && !request["mesh_only"].toBool();
-        if (tables)
+        bool hasElements = false;
+        if (wants("elements"))
         {
-            nodes = table(prefix + ".csv");
             elements = table(prefix + ".elements.csv");
-            nodes << "instance,node_id,X,Y,Z,U1,U2,U3,U,x,y,z";
             elements << "instance,element_block,element_id,integration_point,CX,CY,CZ,X,Y,Z,"
                         "strain_energy_density,reference_volume,strain_energy,S11,S22,S33,S12,S13,S23,"
                         "S_Mises,E11,E22,E33,E12,E13,E23\n";
+        }
+        if (wants("nodes"))
+        {
+            nodes = table(prefix + ".csv");
+            nodes << "instance,node_id,X,Y,Z,U1,U2,U3,U,x,y,z";
             for (const auto *name : contours)
             {
                 nodes << ',' << name;
@@ -354,6 +381,8 @@ namespace morphopt::ui::fea
         for (const auto &[name, view] : state.instances)
         {
             const auto &part = model.parts.at(model.instances.at(name).part);
+            hasElements |=
+                std::ranges::any_of(part.blocks, [](const auto &entry) { return !entry.second.rows.empty(); });
             const auto offset = points->GetNumberOfPoints();
             for (const auto &face : exterior(part))
             {
@@ -384,7 +413,7 @@ namespace morphopt::ui::fea
                 {
                     arrays[k + 4]->InsertNextValue(values[index][k]);
                 }
-                if (tables)
+                if (nodes.is_open())
                 {
                     nodes << label << ',' << index + 1 << x << u << ',' << magnitude << (x + u);
                     for (double v : values[index])
@@ -395,27 +424,30 @@ namespace morphopt::ui::fea
                 }
             }
         }
-        if (tables)
+        if (nodes.is_open())
         {
             nodes.close();
+        }
+        if (elements.is_open())
+        {
             elements.close();
-            auto references = table(prefix + ".reference_points.csv");
-            references << "reference_point_id,reference_point,X,Y,Z,U1,U2,U3,U,UR1,UR2,UR3,UR,x,y,z\n";
-            size_t serial = 0;
-            for (const auto &[name, motion] : state.motions)
-            {
-                const auto x = model.points.at(name);
-                const auto &[u, r] = motion;
-                references << ++serial << ',' << quoted(name) << x << u << ',' << vtkMath::Norm(u.data()) << r << ','
-                           << vtkMath::Norm(r.data()) << (x + u) << '\n';
-            }
-            references.close();
+        }
+        if (!location.isEmpty())
+        {
+            return;
         }
         mesh->SetPoints(points);
         mesh->SetPolys(triangles);
         mesh->GetPointData()->AddArray(displacements);
         vtkNew<vtkXMLPolyDataWriter> writer;
         writer->SetInputData(mesh);
+        if (preview)
+        {
+            // Temporary meshes are read locally as soon as the worker exits.
+            writer->SetDataModeToAppended();
+            writer->EncodeAppendedDataOff();
+            writer->SetCompressorTypeToNone();
+        }
         writer->SetFileName((prefix + ".vtp").toUtf8().constData());
         if (!writer->Write())
         {
@@ -427,9 +459,20 @@ namespace morphopt::ui::fea
                                           .arg(model.points.size())
                                           .arg(maximum, 0, 'g', 8)
                                     : QString("%1 nodes").arg(points->GetNumberOfPoints());
-        writeJson(prefix + ".json", {{"case", solved ? request["case"].toString() : result.step.name},
-                                     {"fields", fields},
-                                     {"loads", loadTable(model, result.step)},
-                                     {"summary", summary}});
+        QJsonObject report{{"case", solved ? request["case"].toString() : result.step.name},
+                           {"fields", fields},
+                           {"loads", loadTable(model, result.step)},
+                           {"summary", summary}};
+        if (preview && solved)
+        {
+            report["archive"] = QJsonObject{{"model", request["model"]},
+                                            {"result", path},
+                                            {"case", request["case"]},
+                                            {"stamp", stamp},
+                                            {"nodes", points->GetNumberOfPoints() > 0},
+                                            {"reference_points", !state.motions.empty()},
+                                            {"elements", hasElements}};
+        }
+        writeJson(prefix + ".json", report);
     }
 }

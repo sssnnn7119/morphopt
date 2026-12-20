@@ -22,9 +22,11 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 
 ### 独立桌面版
 
-编辑任务和查看已有结果时，无需安装 Python、Torch 或 CUDA。从[构建工作流](.github/workflows/release.yml)下载对应平台的 `desktop-<平台>` 压缩包，解压后保留完整目录。运行 `MorphOpt/bin/morphopt-ui`（Windows 上为 `morphopt-ui.exe`），打开 `.morph` 文件或单次优化的结果目录。桌面版随附 CPGEO、Gmsh 及其运行库。Python 安装包中也包含相同的便携桌面版。迁移时完整复制 `morphopt/bin/` 和 `morphopt/licenses/`，可以省略 `morphopt` 优化程序。目标机器需要兼容的操作系统、处理器架构、图形环境和驱动。
+编辑任务和查看已有结果时，无需安装 Python、Torch 或 CUDA。从[构建工作流](.github/workflows/release.yml)下载对应平台的 `desktop-<平台>` 压缩包，解压后保留完整目录。运行 `MorphOpt/bin/morphopt-ui`（Windows 上为 `morphopt-ui.exe`），打开 `.morph` 文件或单次优化的结果目录。桌面版随附 CPGEO、Gmsh、FFmpeg 及其运行库。Python 安装包中也包含相同的便携桌面版。迁移时完整复制 `morphopt/bin/` 和 `morphopt/licenses/`，可以省略 `morphopt` 优化程序。目标机器需要兼容的操作系统、处理器架构、图形环境和驱动。
 
 可以编辑和保存带外部资产的任务，预览 CAD 和 INP 部件，查看已保存的位移和应力，导出几何、数据表和动画。编辑 Python 目标函数时不会执行脚本。没有解释器时可检查回调名称和插入模板。将 `MORPHOPT_PYTHON` 设为解释器路径后可进行完整语法检查。
+
+导出迭代历史时，MP4（H.264）使用实色背景，GIF 可选透明背景。GIF 每帧的整幅画面共用 256 个色位，启用透明背景时其中一个色位用于透明。可以单独设置色条字体和字号，分别显示或隐藏色条和坐标系。
 
 优化、续算和重新求解有限元需要已配置好运行环境的内核。桌面程序在同目录或 `MORPHOPT_EXECUTABLE` 指定的位置找到 `morphopt` 后会启用计算功能。标准 Python 安装包仍包含两个程序。
 
@@ -291,6 +293,17 @@ cmake --install build --config Release --component morphopt --prefix "$INSTALL_P
 ### 构建原生桌面程序
 
 需要 Ninja 和平台图形开发库。Linux 需要 X11、XCB、XKB、字体和 OpenGL 开发包，完整列表见[发布工作流](.github/workflows/release.yml)。首次静态配置会下载并校验 Qt Base、Qt SVG 和 VTK 源码，再进行编译。建议为中间文件预留约 10 GB 空间。
+
+要生成独立桌面压缩包，在已安装 CPGEO、Gmsh 和 NumPy 的 Python 环境中运行以下命令。
+
+```sh
+python -m pip install imageio-ffmpeg==0.6.0
+python scripts/ci/desktop.py
+```
+
+脚本自动识别当前平台，在 `build/desktop-only` 中编译并测试桌面程序，验证移动后的程序可以独立运行，再将压缩包写入 `build/standalone-dist/`。默认复用 `build/desktop-sdk/install` 下的静态 Qt 和 VTK。仅当 SDK 位于其他目录时，才需要设置 `MORPHOPT_UI_SDK`。分发时保留压缩包内的目录结构。
+
+构建时会从 [imageio-ffmpeg 安装包](https://pypi.org/project/imageio-ffmpeg/0.6.0/) 中复制 FFmpeg 可执行文件到 `bin/`。也可用 `-DMORPHOPT_FFMPEG_EXECUTABLE=/path/to/ffmpeg` 指定提供 libx264、palettegen 和 paletteuse 的独立 FFmpeg，或把该程序放入桌面 SDK 的 `bin/` 目录。运行时桌面程序直接调用 FFmpeg，无需 Python。
 
 只构建桌面版时，指定 CPGEO 2.1.8 SDK 的安装前缀和 Gmsh 4.15.2 SDK 的安装前缀。安装时会将两个库放入桌面程序目录。该配置跳过优化内核、TorchFEA、LibTorch 和 Qhull。
 

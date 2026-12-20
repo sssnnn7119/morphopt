@@ -1,22 +1,41 @@
-"""Build and exercise the standalone native desktop before installing the solver."""
+"""Build, test and package the standalone native desktop."""
 
+import argparse
 import os
+import platform
 import shutil
 import subprocess
 import sys
-from importlib.metadata import distribution
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-build = Path(os.environ.get("MORPHOPT_BUILD_DIRECTORY", "build/desktop-only")).resolve()
-sdk = Path(os.environ["MORPHOPT_UI_SDK"]).resolve()
-geometry = distribution("cpgeo").locate_file("cpgeo").resolve()
+system = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
+machine = platform.machine().lower().replace("amd64", "x86_64")
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument(
+    "label", nargs="?", default=f"{system}-{machine}", help="Archive name suffix"
+)
+args = parser.parse_args()
+
+root = Path(__file__).resolve().parents[2]
+build = Path(
+    os.getenv("MORPHOPT_BUILD_DIRECTORY") or root / "build/desktop-only"
+).resolve()
+sdk = Path(os.getenv("MORPHOPT_UI_SDK") or root / "build/desktop-sdk/install").resolve()
+os.environ.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", "4")
+
+# Editable installs keep the SDK next to the package source.
+cpgeo = find_spec("cpgeo")
+if not cpgeo or not cpgeo.origin:
+    parser.error(f"Install cpgeo in the environment used by {sys.executable}")
+geometry = Path(cpgeo.origin).resolve().parent
 
 subprocess.run(
     [
         "cmake",
         "-S",
-        ".",
+        root,
         "-B",
         build,
         "-DCMAKE_BUILD_TYPE=Release",
@@ -43,7 +62,7 @@ subprocess.run(
     check=True,
 )
 
-destination = Path("build/standalone-dist").resolve()
+destination = root / "build/standalone-dist"
 destination.mkdir(parents=True, exist_ok=True)
 with TemporaryDirectory(prefix="MorphOpt desktop ") as temporary:
     prefix = Path(temporary) / "MorphOpt"
@@ -59,7 +78,7 @@ with TemporaryDirectory(prefix="MorphOpt desktop ") as temporary:
         check=True,
     )
     archive = shutil.make_archive(
-        str(destination / ("MorphOpt-UI-" + sys.argv[1])),
+        str(destination / ("MorphOpt-UI-" + args.label)),
         "zip" if os.name == "nt" else "gztar",
         root_dir=temporary,
         base_dir=prefix.name,

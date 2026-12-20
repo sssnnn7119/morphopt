@@ -166,8 +166,8 @@ jobs:
           import tomllib
           from pathlib import Path
 
-          requirements = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
-          native = [item for item in requirements if item.startswith(("cpgeo", "gmsh"))]
+          requirements = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["build-system"]["requires"]
+          native = [item for item in requirements if item.startswith(("cpgeo", "gmsh", "imageio-ffmpeg"))]
           subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:", "--no-deps",
                           *native], check=True)
       - name: Build and test the standalone desktop before installing Torch

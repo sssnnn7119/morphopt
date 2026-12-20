@@ -1,5 +1,6 @@
 #include "fea_archive.h"
 
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -32,6 +33,22 @@ namespace morphopt::ui::fea
             }
         }
         return names;
+    }
+
+    QString sourceStamp(const QJsonObject &request)
+    {
+        QStringList stamp{request["case"].toString()};
+        for (const auto key : {"model", "result"})
+        {
+            const auto path = request[key].toString();
+            if (!path.isEmpty())
+            {
+                const QFileInfo file(path);
+                stamp << file.absoluteFilePath() << QString::number(file.size())
+                      << QString::number(file.lastModified().toMSecsSinceEpoch());
+            }
+        }
+        return stamp.join(QChar::Null);
     }
 
     namespace

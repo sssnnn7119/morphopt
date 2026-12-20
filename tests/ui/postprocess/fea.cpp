@@ -6,6 +6,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QLineEdit>
@@ -160,9 +161,10 @@ int main(int argc, char **argv)
     check(rejected, "Mismatched model hash was accepted");
 
     AnalysisPage analysis;
-    auto open = [&]
+    auto open = [&](int step, bool cached = false)
     {
-        check(analysis.openIteration(root.path(), 1), "Cannot open analysis");
+        check(analysis.openIteration(root.path(), step), "Cannot open analysis");
+        check(analysis.busy() != cached, "Unexpected finite element frame cache state");
         QElapsedTimer clock;
         clock.start();
         while (analysis.busy() && clock.elapsed() < 15000)
@@ -173,7 +175,7 @@ int main(int argc, char **argv)
         check(!analysis.busy() && analysis.viewport()->layerCount() == 1,
               analysis.findChild<QPlainTextEdit *>()->toPlainText());
     };
-    open();
+    open(1);
     auto *fields = analysis.findChild<QComboBox *>("analysisField");
     auto *table = analysis.findChild<QTableWidget *>();
     auto *solve = analysis.findChild<QPushButton *>("solve");
@@ -184,6 +186,9 @@ int main(int argc, char **argv)
               QFile::copy(result, folder + "/result_bend_iter_2.tres"),
           "Missing second animation frame");
     fields->setCurrentIndex(fields->findData("S_Mises"));
+    open(2);
+    open(1, true);
+    check(fields->currentData() == "S_Mises", "Lost the selected field on a cache hit");
     analysis.showAnimationFrame(2, frames);
     check(analysis.viewport()->layerCount() == 1 && QFileInfo::exists(frames.filePath("0.vtp")) &&
               QDir(frames.path()).entryList({"*.csv"}, QDir::Files).isEmpty(),
@@ -196,9 +201,36 @@ int main(int argc, char **argv)
     check(QFileInfo(root.filePath("nodes.csv")).size() > 0 && QFileInfo(root.filePath("nodes.npz")).size() > 0,
           "Missing table export");
     check(!exporter->writeBundle(root.path(), "saved").isEmpty(), "No native model bundle");
+    auto *location = exporter->findChild<QComboBox *>("exportLocation");
+    for (const auto &name : QStringList{"reference_points", "elements"})
+    {
+        location->setCurrentIndex(location->findData(name));
+        check(data->isEnabled(), "Missing field selection for " + name);
+        QFile csv(root.filePath(name + ".csv"));
+        exporter->writeTable(csv.fileName());
+        check(csv.open(QIODevice::ReadOnly) && csv.readAll().count('\n') == 2, "Incorrect deferred table " + name);
+    }
+    // A resumed optimization may overwrite a result with the same name and size.
+    QFile replaced(result);
+    check(replaced.open(QIODevice::ReadWrite) &&
+              replaced.setFileTime(QDateTime::currentDateTime().addSecs(-60), QFileDevice::FileModificationTime),
+          "Cannot change result timestamp");
+    replaced.close();
+    bool stale = false;
+    try
+    {
+        exporter->writeTable(root.filePath("stale.csv"));
+    }
+    catch (const std::runtime_error &)
+    {
+        stale = true;
+    }
+    check(stale && !QFileInfo::exists(root.filePath("stale.csv")), "Exported a frame after its source changed");
+    open(2, true);
+    open(1);
     analysis.clearResult();
     check(QFile::remove(result), "Cannot prepare model-only test");
-    open();
+    open(1);
     check(!solve->isEnabled() && !fields->isEnabled() && !data->isEnabled() && table->rowCount() == 1,
           "Invalid unsolved case controls");
 }

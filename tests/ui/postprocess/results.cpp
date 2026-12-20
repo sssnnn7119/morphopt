@@ -1,8 +1,10 @@
 #include "postprocess/animation.h"
 #include "postprocess/history.h"
+#include "postprocess/history_export.h"
 #include "postprocess/history_plot.h"
 #include "postprocess/live_log.h"
 #include "postprocess/results_page.h"
+#include "visualization/viewport.h"
 #include "widgets/analysis_export.h"
 
 #include <QApplication>
@@ -11,6 +13,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
+#include <QFontComboBox>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -24,6 +27,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSlider>
+#include <QSpinBox>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -207,7 +211,13 @@ int main(int argc, char **argv)
             "Display row 2 must expose density image 2 and both CPGEO and BSP surfaces from step 1");
     curve->setCurrentIndex(curve->findData("metrics.other"));
     follow->setChecked(false);
+    slider->setSliderDown(true);
     slider->setValue(1);
+    slider->setValue(2);
+    slider->setValue(1);
+    require(analyses == 1, "Intermediate drag positions started redundant analyses");
+    slider->setSliderDown(false);
+    require(page.iteration() == 1 && analyses == 2, "Slider release did not select the final frame");
     write(path, third, QIODevice::Append);
     write(log, utf8.mid(2), QIODevice::Append);
     page.refresh();
@@ -273,8 +283,30 @@ int main(int argc, char **argv)
                 editor.writeBundle(root.path(), "iteration") == bundle + "_2",
             "Preserve archived conditions and disabled-load model identity without overwriting earlier exports");
 
+    {
+        Viewport viewport;
+        HistoryExport dialog(nullptr, &viewport, root.path(), 1, 2, false, {}, false);
+        auto *format = dialog.findChild<QComboBox *>("animationFormat");
+        auto *alpha = dialog.findChild<QCheckBox *>("transparentBackground");
+        auto *legend = dialog.findChild<QCheckBox *>("showColorBar");
+        auto *axes = dialog.findChild<QCheckBox *>("showAxes");
+        auto *font = dialog.findChild<QFontComboBox *>("colorBarFont");
+        auto *size = dialog.findChild<QSpinBox *>("colorBarFontSize");
+        require(format && alpha && legend && axes && font && size && format->currentData() == "mp4" &&
+                    !alpha->isEnabledTo(alpha->parentWidget()) && !dialog.transparent(),
+                "MP4 must default to a solid background");
+        format->setCurrentIndex(format->findData("gif"));
+        alpha->setChecked(true);
+        axes->setChecked(false);
+        require(alpha->isEnabledTo(alpha->parentWidget()) && dialog.transparent() && !axes->isChecked() &&
+                    !legend->isEnabledTo(legend->parentWidget()) && !legend->isChecked() &&
+                    !font->isEnabledTo(font->parentWidget()) && !size->isEnabledTo(size->parentWidget()),
+                "Without contours the legend must be unavailable independently of the axes and transparency");
+        format->setCurrentIndex(format->findData("mp4"));
+        require(!dialog.transparent() && !alpha->isChecked(), "MP4 must clear the GIF transparency setting");
+    }
     const auto destination = root.filePath("playback.gif");
-    Animation animation(destination);
+    Animation animation(destination, 10);
     QImage image(321, 170, QImage::Format_RGB32);
     for (int y = 0; y < image.height(); ++y)
     {
@@ -283,9 +315,20 @@ int main(int argc, char **argv)
             image.setPixel(x, y, x < 64 && y < 64 ? qRgb(15, 22, 31) : qRgb(x, y, (y * x) % 256));
         }
     }
-    require(animation.append(image, 100), "Missing first frame");
+    animation.append(image);
     image.fill(Qt::red);
-    require(animation.append(image, 100) && animation.finish(), "Animation export failed");
+    animation.append(image);
+    animation.finish();
+    const auto transparent = root.filePath("transparent.gif");
+    Animation overlay(transparent, 10, true);
+    QImage moving(64, 64, QImage::Format_RGBA8888);
+    for (int x : {5, 55})
+    {
+        moving.fill(Qt::transparent);
+        moving.setPixelColor(x, 32, Qt::blue);
+        overlay.append(moving);
+    }
+    overlay.finish();
     if (QImageReader::supportedImageFormats().contains("gif"))
     {
         QImageReader decoder(destination);
@@ -297,5 +340,27 @@ int main(int argc, char **argv)
         {
             require(frame.pixel(x, 22) == frame.pixel(0, 22), "Solid backgrounds must not acquire dither noise");
         }
+        QImageReader alpha(transparent);
+        const auto first = alpha.read();
+        const auto second = alpha.read();
+        require(first.pixelColor(5, 32) == Qt::blue && first.pixelColor(55, 32).alpha() == 0 &&
+                    second.pixelColor(5, 32).alpha() == 0 && second.pixelColor(55, 32) == Qt::blue,
+                "Transparent GIF frames must clear the previous position");
     }
+    const auto video = root.filePath("movie.mp4");
+    write(video, "previous export");
+    {
+        Animation interrupted(video, 8);
+        interrupted.append(image);
+    }
+    QFile mp4(video);
+    require(mp4.open(QIODevice::ReadOnly) && mp4.readAll() == "previous export", "Canceled export replaced a file");
+    mp4.close();
+    Animation movie(video, 8);
+    movie.append(image);
+    image.fill(Qt::blue);
+    movie.append(image);
+    movie.finish();
+    require(mp4.open(QIODevice::ReadOnly) && mp4.read(8).endsWith("ftyp") && mp4.readAll().contains("avc1"),
+            "Expected an H.264 MP4 for odd input dimensions");
 }

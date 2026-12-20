@@ -14,7 +14,7 @@ import numpy as np
 
 
 def check_portable(source: Path) -> None:
-    """Open tasks and run native geometry workers with only the shipped bin tree.
+    """Check animation codecs, open tasks and run geometry workers with only the shipped bin tree.
 
     Args:
         source: Installed directory containing the desktop and its private libraries.
@@ -52,6 +52,17 @@ def check_portable(source: Path) -> None:
             MORPHOPT_PYTHON=str(root / "missing-python"),
             TORCHFEA_GMSH_LIBRARY=str(root / "missing-gmsh"),
         )
+        encoder = folder / ("ffmpeg" + suffix)
+        for option, required in (
+            ("-encoders", ("libx264", "gif")),
+            ("-filters", ("palettegen", "paletteuse")),
+        ):
+            capabilities = subprocess.check_output(
+                [encoder, "-hide_banner", option], cwd=root, env=env, text=True, timeout=15
+            ).split()
+            for name in required:
+                assert name in capabilities, f"Missing FFmpeg capability {name}"
+
         if sys.platform == "linux":
             # A wheel RUNPATH can silently pick up a system copy of a bundled library.
             trace = subprocess.check_output(

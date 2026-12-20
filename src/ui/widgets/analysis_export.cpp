@@ -1,9 +1,13 @@
 #include "analysis_export.h"
 
+#include "application/definitions.h"
+#include "application/kernel.h"
+#include "postprocess/fea_archive.h"
+#include "widgets/file_dialogs.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
-#include "widgets/file_dialogs.h"
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -11,6 +15,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -26,6 +31,7 @@
 #include <utility>
 #include <array>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 namespace morphopt::ui
@@ -339,7 +345,8 @@ namespace morphopt::ui
         updateFields();
     }
 
-    void AnalysisExport::setResult(const QString &p_folder, int p_step, const QString &p_output, const QString &p_case)
+    void AnalysisExport::setResult(const QString &p_folder, int p_step, const QString &p_output, const QString &p_case,
+                                   const QJsonObject &report)
     {
         if (m_folder != p_folder || m_step != p_step)
         {
@@ -349,6 +356,7 @@ namespace morphopt::ui
         m_step = p_step;
         m_output = p_output;
         m_case = p_case;
+        m_archive = p_output.isEmpty() ? QJsonObject{} : report["archive"].toObject();
         updateFields();
     }
 
@@ -361,13 +369,14 @@ namespace morphopt::ui
     {
         const auto index = m_location->currentIndex();
         QFile file(m_output + locations[index].suffix);
-        const bool loaded = !m_output.isEmpty() && file.open(QIODevice::ReadOnly);
-        const auto columns = loaded ? file.readLine().trimmed().split(',') : QByteArrayList{};
-        const bool rows = loaded && !file.atEnd();
+        const bool deferred = !m_archive.isEmpty();
+        const bool loaded = deferred || (!m_output.isEmpty() && file.open(QIODevice::ReadOnly));
+        const auto columns = file.isOpen() ? file.readLine().trimmed().split(',') : QByteArrayList{};
+        const bool rows = deferred ? m_archive[locations[index].key].toBool() : loaded && !file.atEnd();
         for (int i = 0; i < fields.size(); ++i)
         {
             const auto &field = fields[i];
-            const bool available = !loaded || (rows && columns.contains(field.columns.front()));
+            const bool available = !loaded || (rows && (deferred || columns.contains(field.columns.front())));
             m_fields[i]->setVisible(index == field.location && available);
             m_fields[i]->setEnabled(available);
         }
@@ -376,8 +385,8 @@ namespace morphopt::ui
                 ? (m_chinese ? "当前模型没有可导出的参考点。" : "The current model has no reference points to export.")
                 : (m_chinese ? "当前模型没有可用的高斯点数据，仅提供单元数据。"
                              : "This model has no available integration-point data. Only element data is offered."));
-        m_notice->setVisible(
-            loaded && ((index == 1 && !rows) || (index == 2 && (!rows || !columns.contains("integration_point")))));
+        const bool gauss = deferred || columns.contains("integration_point");
+        m_notice->setVisible(loaded && ((index == 1 && !rows) || (index == 2 && (!rows || !gauss))));
         m_data->setEnabled(rows);
         m_native->setEnabled(!m_folder.isEmpty() &&
                              QFileInfo(QDir(m_folder).filePath(QString("femodel_%1.tfea").arg(m_step))).isFile());
@@ -387,6 +396,7 @@ namespace morphopt::ui
     struct AnalysisExport::Request
     {
         QString m_folder, m_output, m_case;
+        QJsonObject archive;
         QStringList m_analyses;
         int m_step, index;
         bool m_chinese;
@@ -397,7 +407,8 @@ namespace morphopt::ui
 
     AnalysisExport::Request AnalysisExport::selection() const
     {
-        Request result{m_folder, m_output, m_case, m_analyses, m_step, m_location->currentIndex(), m_chinese, {}};
+        Request result{m_folder,  m_output, m_case, m_archive, m_analyses, m_step, m_location->currentIndex(),
+                       m_chinese, {}};
         for (auto *field : m_fields)
         {
             if (field->isChecked() && field->isEnabled())
@@ -420,7 +431,47 @@ namespace morphopt::ui
     void AnalysisExport::Request::writeTable(const QString &p_path) const
     {
         const auto &location = locations[index];
+        std::optional<QTemporaryDir> workspace;
         QFile input(m_output + location.suffix);
+        if (!archive.isEmpty())
+        {
+            // Keep the cached mesh immutable. Canceling the export discards only these temporary files.
+            const auto verify = [&]
+            {
+                require(fea::sourceStamp(archive) == archive["stamp"].toString(),
+                        m_chinese ? "模型或结果文件已更改，请重新加载后再导出。"
+                                  : "The model or result changed. Reload the iteration before exporting.");
+            };
+            verify();
+            workspace.emplace();
+            require(workspace->isValid(), workspace->errorString());
+            const auto path = workspace->filePath("request.json");
+            const auto prefix = workspace->filePath("table");
+            auto request = archive;
+            request["table"] = location.key;
+            writeJson(path, request);
+            QProcess worker;
+            worker.start(desktopExecutable(), {"--worker", "analyze", path, prefix});
+            if (!worker.waitForStarted())
+            {
+                throw std::runtime_error(worker.errorString().toStdString());
+            }
+            while (worker.state() != QProcess::NotRunning)
+            {
+                if (QThread::currentThread()->isInterruptionRequested())
+                {
+                    worker.kill();
+                    worker.waitForFinished();
+                    return;
+                }
+                worker.waitForFinished(100);
+            }
+            const auto error = kernelText(worker.readAllStandardError()).trimmed();
+            require(worker.exitStatus() == QProcess::NormalExit && worker.exitCode() == 0,
+                    error.isEmpty() ? worker.errorString() : error);
+            verify();
+            input.setFileName(prefix + location.suffix);
+        }
         require(input.open(QIODevice::ReadOnly), input.errorString());
         const auto header = readRow(input);
         auto names = location.identifiers;
