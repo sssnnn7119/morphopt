@@ -2,11 +2,11 @@
 
 from contextlib import contextmanager
 from types import SimpleNamespace
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QApplication, QWidget
 
 from morphopt.ui.application import ProblemLibrary
 from morphopt.ui.widgets import viewer as viewer_module
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QApplication, QWidget
 
 
 def test_viewer_defers_vtk_scene_render_until_the_widget_is_shown(monkeypatch):
@@ -27,6 +27,7 @@ def test_viewer_defers_vtk_scene_render_until_the_widget_is_shown(monkeypatch):
 
     class PlotHost(QWidget):
         viewChanged = Signal()
+
         def __init__(self, parent=None):
             super().__init__(parent)
             self.plotter = Plotter(self)
@@ -76,9 +77,11 @@ def test_viewer_defers_vtk_scene_render_until_the_widget_is_shown(monkeypatch):
     widget.close()
 
 
-def test_result_viewport_keeps_latest_scene_until_visible_and_redraws_on_return(monkeypatch):
-    from morphopt.ui.widgets import viewport as pages
+def test_result_viewport_keeps_latest_scene_until_visible_and_redraws_on_return(
+    monkeypatch,
+):
     import pyvista as pv
+    from morphopt.ui.widgets import viewport as pages
 
     app = QApplication.instance() or QApplication([])
     events = []
@@ -88,7 +91,9 @@ def test_result_viewport_keeps_latest_scene_until_visible_and_redraws_on_return(
             assert auto_update is False
             self.interactor = QWidget(parent)
             self.camera = pv.Camera()
-            self.renderer = SimpleNamespace(ComputeVisiblePropBounds=lambda: (-1, 1, -1, 1, -1, 1))
+            self.renderer = SimpleNamespace(
+                ComputeVisiblePropBounds=lambda: (-1, 1, -1, 1, -1, 1)
+            )
 
         def clear(self):
             events.append("clear")
@@ -131,37 +136,21 @@ def test_result_viewport_keeps_latest_scene_until_visible_and_redraws_on_return(
     widget.close()
 
 
-def test_test_morph_keeps_both_surface_actors_across_result_switches(tmp_path, monkeypatch, iteration_model):
-    from pathlib import Path
-    import runpy
-    from types import SimpleNamespace
+def test_native_run_keeps_both_surface_actors_across_result_switches(
+    tmp_path, monkeypatch, design_archive
+):
+    import shutil
+
     import numpy as np
     import pyvista as pv
-    from morphopt.ui.widgets import observation_pages as pages
-    from morphopt.ui.visualization.rendering import configure_plotter
-
-    app = QApplication.instance() or QApplication([])
-    definition = ProblemLibrary.load(Path(__file__).resolve().parents[2] / "examples/bending_actuator/bending_actuator.morph")
-    script = ProblemLibrary.export_python_bundle(definition, tmp_path / "case")
-    namespace = runpy.run_path(str(script), run_name="result_surface_regression")
-
-    from morphopt.optcore.history import History
-    from morphopt.postprocess import cpu_torch_defaults
-    from morphopt.postprocess.snapshots import capture_design, save_snapshot
     from morphopt.ui.application.results import ResultSession
+    from morphopt.ui.visualization.rendering import configure_plotter
+    from morphopt.ui.widgets import observation_pages as pages
 
-    _, controller, _ = iteration_model
+    _app = QApplication.instance() or QApplication([])
+    edited = shutil.copytree(design_archive.folder, tmp_path / "edited")
     results = []
-    for folder in (tmp_path / "first", tmp_path / "edited"):
-        log = folder / "log"
-        with cpu_torch_defaults():
-            params = namespace["ThisController"].Params()
-            params.geometry.initialize()
-            save_snapshot(log, 1, capture_design(params),
-                          SimpleNamespace(fe=controller, fe_results={}))
-        history = History()
-        history.append(objective=1)
-        history.save(str(log))
+    for folder in (design_archive.folder, edited):
         session = ResultSession()
         session.load_iteration(str(folder), 1)
         results.append(session)
@@ -181,12 +170,20 @@ def test_test_morph_keeps_both_surface_actors_across_result_switches(tmp_path, m
     try:
         for result in results * 2:
             page.build(result, 1)
-            actors = {name: actor for name, actor in page.viewport.plotter.actors.items()
-                      if str(name).rsplit('/', 1)[-1].startswith("surface_")}
+            actors = {
+                name: actor
+                for name, actor in page.viewport.plotter.actors.items()
+                if str(name).rsplit("/", 1)[-1].startswith("surface_")
+            }
             assert len(actors) == 2
             assert {str(name).rsplit("surface_", 1)[1] for name in actors} == {"0", "1"}
-            assert all(actor.visibility and actor.mapper.dataset.n_points > 0 for actor in actors.values())
-            outer = next(actor for name, actor in actors.items() if name.endswith("surface_0"))
+            assert all(
+                actor.visibility and actor.mapper.dataset.n_points > 0
+                for actor in actors.values()
+            )
+            outer = next(
+                actor for name, actor in actors.items() if name.endswith("surface_0")
+            )
             assert 0 < outer.prop.opacity < 1
             assert not page.viewport.plotter.renderer.GetUseDepthPeeling()
             assert page.viewport.plotter.renderer.GetUseOIT()
@@ -203,3 +200,19 @@ def test_test_morph_keeps_both_surface_actors_across_result_switches(tmp_path, m
     finally:
         page.viewport.plotter.close()
         page.close()
+
+
+def test_preview_label_before_first_resize():
+    """A new QtInteractor can expose a zero-height render window on first show."""
+    import numpy as np
+    import pyvista as pv
+    from morphopt.ui.widgets.preview_renderer import PreviewRenderer
+
+    plotter = pv.Plotter(off_screen=True, window_size=(400, 400))
+    try:
+        renderer = PreviewRenderer(plotter, track_mouse_events=False)
+        plotter.window_size = (0, 0)
+        point = renderer._callout_position(np.zeros(3), "RP_1")
+        assert np.isfinite(point).all()
+    finally:
+        plotter.close()

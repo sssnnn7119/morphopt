@@ -4,20 +4,18 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PySide6.QtWidgets import QApplication, QComboBox
-
-from morphopt.optcore.modelparams.parts import INPPart
 from morphopt.ui.application import ProblemLibrary
 from morphopt.ui.application.editing import set_node_field
 from morphopt.ui.application.fields import dynamic_choices, fields_for_node
+from morphopt.ui.application.part_mesh import build_part_mesh
 from morphopt.ui.application.part_sets import PartSetCatalog, PartSets
 from morphopt.ui.model.node_types.parts import INPPartNode
 from morphopt.ui.model.problem import FEAComponentNode
 from morphopt.ui.widgets.definition_actions import DefinitionActions
 from morphopt.ui.widgets.definition_manager import DefinitionManagerEditor
+from PySide6.QtWidgets import QApplication, QComboBox
 
-
-REFERENCE = Path(__file__).resolve().parents[2] / "scripts/docs/assets/reference-box.inp"
+REFERENCE = Path(__file__).parent / "assets/reference-box.inp"
 
 
 @pytest.fixture
@@ -28,28 +26,34 @@ def multi_part_inp(tmp_path):
     )
     path = tmp_path / "assembly.inp"
     path.write_text(
-        "*Part, name=Body\n" + block.replace("extern", "body_outer")
+        "*Part, name=Body\n"
+        + block.replace("extern", "body_outer")
         + "*End Part\n*Part, name=Lid\n"
         + block.replace("extern", "lid_outer").replace("nodes_xmin", "lid_fixed")
-        + "*End Part\n" + materials
+        + "*End Part\n"
+        + materials
     )
     return path
 
 
 def test_inp_catalog_matches_imported_mesh_sets():
     part = INPPartNode(name="imported", mesh_file=str(REFERENCE))
-    imported = INPPart(str(REFERENCE), part_name=part.name).get_part()
+    imported = build_part_mesh(part, ProblemLibrary.create_blank())
 
     assert PartSetCatalog.inp(part) == PartSets(
-        tuple(sorted(imported.node_sets, reverse=True)), tuple(imported.surfaces.keys()), tuple(imported.elements)
+        tuple(sorted(imported.node_sets, reverse=True)),
+        tuple(imported.surfaces.keys()),
+        tuple(imported.elements),
     )
-    fields, _, choices = fields_for_node(part)
+    fields, choices = fields_for_node(part)
     assert choices == {
-        "inp_part_name": ["ReferenceBox"], "exterior_surface": ["extern"]
+        "inp_part_name": ["ReferenceBox"],
+        "exterior_surface": ["extern"],
     }
     assert all(
         field.type == "combo" and not field.editable
-        for field in fields if field.key in choices
+        for field in fields
+        if field.key in choices
     )
 
 
@@ -58,7 +62,7 @@ def test_multi_part_catalog_does_not_require_a_part_selection(multi_part_inp):
     part = INPPartNode(name="imported", mesh_file=str(multi_part_inp))
     problem.add_part(part)
     catalog = PartSetCatalog(problem)
-    _, _, choices = fields_for_node(part, problem, sets=catalog)
+    _, choices = fields_for_node(part, problem, sets=catalog)
 
     assert choices == {"inp_part_name": ["Body", "Lid"], "exterior_surface": []}
     assert catalog.for_part(part) == PartSets()
@@ -72,7 +76,7 @@ def test_multi_part_catalog_does_not_require_a_part_selection(multi_part_inp):
         "surface_name"
     ] == ["lid_outer"]
     assert catalog.for_part(part).nodes == ("lid_fixed", "nodes_xmax")
-    imported = INPPart(str(multi_part_inp), inp_part_name="Lid").get_part()
+    imported = build_part_mesh(part, problem)
     assert catalog.for_part(part).elements == tuple(imported.elements)
     assert "lid_fixed" in imported.node_sets
     assert "lid_outer" in imported.surfaces
@@ -95,8 +99,12 @@ def test_mixed_inp_preserves_element_blocks_and_sparse_label_sets(tmp_path):
         "*End Part\n*Material, name=Elastic\n*Elastic\n1.0, 0.3\n"
     )
     definition = INPPartNode(name="body", mesh_file=str(path))
-    imported = INPPart(str(path), part_name="body").get_part()
-    assert PartSetCatalog.inp(definition).elements == tuple(imported.elements) == ("C3D4", "C3D6")
+    imported = build_part_mesh(definition, ProblemLibrary.create_blank())
+    assert (
+        PartSetCatalog.inp(definition).elements
+        == tuple(imported.elements)
+        == ("C3D4", "C3D6")
+    )
     np.testing.assert_array_equal(imported.elements["C3D4"].elems, [[0, 1, 2, 3]])
     np.testing.assert_array_equal(imported.elements["C3D6"].elems, [[4, 5, 6, 7, 8, 9]])
 
@@ -161,28 +169,30 @@ def test_inp_choices_do_not_construct_a_finite_element_model(tmp_path, monkeypat
     monkeypatch.setattr(torchfea, "from_inp", forbid_import)
     path = tmp_path / "unfinished.inp"
     path.write_text(
-        '** *Part, name=Comment\n'
+        "** *Part, name=Comment\n"
         '*PART, NAME="Body"\n'
-        '*ELEMENT, TYPE=c3d8\n'
-        '*NSET, NSET=Fixed\n'
-        '*SURFACE, TYPE=ELEMENT, NAME=Outer\n'
-        '*SURFACE, TYPE=ELEMENT, NAME=Outer\n'
-        '*END PART\n'
-        '*Assembly, name=Assembly\n'
-        '*Surface, name=AssemblySurface\n'
-        '*End Assembly\n'
+        "*ELEMENT, TYPE=c3d8\n"
+        "*NSET, NSET=Fixed\n"
+        "*SURFACE, TYPE=ELEMENT, NAME=Outer\n"
+        "*SURFACE, TYPE=ELEMENT, NAME=Outer\n"
+        "*END PART\n"
+        "*Assembly, name=Assembly\n"
+        "*Surface, name=AssemblySurface\n"
+        "*End Assembly\n"
     )
     assert PartSetCatalog.inp_parts(str(path)) == {
         "Body": PartSets(nodes=("Fixed",), surfaces=("Outer",), elements=("C3D8",))
     }
     # A replacement at the same path must not reuse the previous file's names.
-    path.write_text('*Part, name=NewBody\n*Surface, name=NewOuter\n*End Part\n')
+    path.write_text("*Part, name=NewBody\n*Surface, name=NewOuter\n*End Part\n")
     assert PartSetCatalog.inp_parts(str(path)) == {
         "NewBody": PartSets(surfaces=("NewOuter",))
     }
 
 
-@pytest.mark.parametrize("file_kind", ["empty", "missing", "directory", "invalid_encoding"])
+@pytest.mark.parametrize(
+    "file_kind", ["empty", "missing", "directory", "invalid_encoding"]
+)
 def test_unavailable_inp_keeps_selection_fields_editable(tmp_path, file_kind):
     path = tmp_path / "mesh.inp"
     if file_kind == "directory":
@@ -194,4 +204,28 @@ def test_unavailable_inp_keeps_selection_fields_editable(tmp_path, file_kind):
     )
     set_node_field(part, "mesh_file", "" if file_kind == "empty" else str(path))
     assert part.inp_part_name == part.exterior_surface == ""
-    assert fields_for_node(part)[2] == {"inp_part_name": [], "exterior_surface": []}
+    assert fields_for_node(part)[1] == {"inp_part_name": [], "exterior_surface": []}
+
+
+def test_mesh_cache_follows_file_replacement_but_reuses_geometry_after_instance_motion(
+    tmp_path,
+):
+    from morphopt.ui.visualization.geometry import PreviewGeometry
+
+    path = tmp_path / "body.inp"
+    path.write_bytes(REFERENCE.read_bytes())
+    problem = ProblemLibrary.create_blank()
+    part = INPPartNode(name="body", mesh_file=str(path))
+    problem.add_part(part)
+    preview = PreviewGeometry()
+    preview.build(problem, "assembly")
+    mesh = preview.kernel_part(part)
+    part.instances[0].translation = [1.0, 0.0, 0.0]
+    preview.build(problem, "assembly")
+    assert preview.kernel_part(part) is mesh
+
+    path.write_text(REFERENCE.read_text().replace("nodes_xmin", "left_boundary"))
+    preview.build(problem, "assembly")
+    replacement = preview.kernel_part(part)
+    assert replacement is not mesh
+    assert "left_boundary" in replacement.node_sets

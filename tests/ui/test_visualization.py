@@ -3,17 +3,16 @@
 from dataclasses import replace
 
 import numpy as np
-import pyvista as pv
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QMouseEvent
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QWidget
-
+import pyvista as pv
 from morphopt.ui.theme import visualization as preferences
 from morphopt.ui.visualization.rendering import apply_visualization, configure_plotter
 from morphopt.ui.widgets import viewport
 from morphopt.ui.widgets.visualization_settings import VisualizationSettingsDialog
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QWidget
 
 
 @pytest.fixture
@@ -53,7 +52,9 @@ def offscreen_viewports(app, monkeypatch):
 
 
 def test_settings_restore_and_light_strength_does_not_accumulate(isolated_settings):
-    settings = replace(isolated_settings.settings, light_intensity=1.8, parallel_projection=False)
+    settings = replace(
+        isolated_settings.settings, light_intensity=1.8, parallel_projection=False
+    )
     isolated_settings.apply(settings)
     restored = preferences.VisualizationManager()
     restored.restore()
@@ -63,13 +64,17 @@ def test_settings_restore_and_light_strength_does_not_accumulate(isolated_settin
         configure_plotter(plotter, settings=settings)
         intensity = [light.intensity for light in plotter.renderer.lights]
         configure_plotter(plotter, settings=settings)
-        np.testing.assert_allclose([light.intensity for light in plotter.renderer.lights], intensity)
+        np.testing.assert_allclose(
+            [light.intensity for light in plotter.renderer.lights], intensity
+        )
         assert not plotter.camera.parallel_projection
     finally:
         plotter.close()
 
 
-def test_material_preferences_change_render_without_changing_overlays(isolated_settings):
+def test_material_preferences_change_render_without_changing_overlays(
+    isolated_settings,
+):
     plotter = pv.Plotter(off_screen=True, window_size=(250, 250))
     try:
         configure_plotter(plotter)
@@ -77,8 +82,14 @@ def test_material_preferences_change_render_without_changing_overlays(isolated_s
         overlay = plotter.add_mesh(pv.Cube().outline(), lighting=False, color="red")
         before = plotter.screenshot(return_img=True)
         camera = plotter.camera_position
-        settings = replace(isolated_settings.settings, ambient=0, diffuse=0, specular=0,
-                           light_intensity=0, smooth_shading=False)
+        settings = replace(
+            isolated_settings.settings,
+            ambient=0,
+            diffuse=0,
+            specular=0,
+            light_intensity=0,
+            smooth_shading=False,
+        )
         configure_plotter(plotter, settings=settings)
         apply_visualization(plotter, settings)
         plotter.render()
@@ -106,7 +117,9 @@ def test_axis_views_survive_iteration_updates_and_hidden_settings_changes(
             widget.set_view(name)
             expected = -np.array(vector, dtype=float)
             expected /= np.linalg.norm(expected)
-            np.testing.assert_allclose(widget.plotter.camera.direction, expected, atol=1e-7)
+            np.testing.assert_allclose(
+                widget.plotter.camera.direction, expected, atol=1e-7
+            )
         widget.set_view("-x")
         widget.plotter.camera.zoom(1.4)
         camera = widget.plotter.camera_position
@@ -119,8 +132,12 @@ def test_axis_views_survive_iteration_updates_and_hidden_settings_changes(
         actor = widget.plotter.actors["geometry"]
         view_changes = []
         widget.viewChanged.connect(lambda: view_changes.append(True))
-        isolated_settings.apply(replace(isolated_settings.settings, ambient=0.65,
-                                        parallel_projection=False), persist=False)
+        isolated_settings.apply(
+            replace(
+                isolated_settings.settings, ambient=0.65, parallel_projection=False
+            ),
+            persist=False,
+        )
         widget.show()
         app.processEvents()
         assert widget.plotter.actors["geometry"] is actor
@@ -128,7 +145,9 @@ def test_axis_views_survive_iteration_updates_and_hidden_settings_changes(
         assert not widget.plotter.camera.parallel_projection
         assert view_changes == [True]
         widget.fit_button.click()
-        np.testing.assert_allclose(widget.plotter.camera.direction, [1, 0, 0], atol=1e-7)
+        np.testing.assert_allclose(
+            widget.plotter.camera.direction, [1, 0, 0], atol=1e-7
+        )
     finally:
         widget.close()
 
@@ -136,7 +155,10 @@ def test_axis_views_survive_iteration_updates_and_hidden_settings_changes(
 @pytest.mark.parametrize("parallel", [True, False])
 @pytest.mark.parametrize("window_size", [(640, 320), (320, 640)])
 def test_fit_button_frames_actual_geometry_in_current_projection(
-    app, offscreen_viewports, parallel, window_size,
+    app,
+    offscreen_viewports,
+    parallel,
+    window_size,
 ):
     from morphopt.constants import CONSTANT
 
@@ -164,10 +186,14 @@ def test_fit_button_frames_actual_geometry_in_current_projection(
             assert camera.parallel_scale < 10
 
         projection = camera.GetCompositeProjectionTransformMatrix(
-            plotter.renderer.GetTiledAspectRatio(), -1, 1,
+            plotter.renderer.GetTiledAspectRatio(),
+            -1,
+            1,
         )
         world = mesh.points + actor.position
-        clip = np.c_[world, np.ones(mesh.n_points)] @ pv.array_from_vtkmatrix(projection).T
+        clip = (
+            np.c_[world, np.ones(mesh.n_points)] @ pv.array_from_vtkmatrix(projection).T
+        )
         ndc = clip[:, :3] / clip[:, 3:]
         assert np.abs(ndc[:, 2]).max() <= 1
         frame = CONSTANT.UI.CAMERA.FIT_VIEW_FRACTION
@@ -205,9 +231,14 @@ def test_settings_dialog_previews_then_applies_without_closing(
 
 @pytest.mark.parametrize("parallel", [True, False])
 def test_flight_opens_an_independent_perspective_snapshot(
-    app, isolated_settings, offscreen_viewports, parallel,
+    app,
+    isolated_settings,
+    offscreen_viewports,
+    parallel,
 ):
-    isolated_settings.apply(replace(isolated_settings.settings, parallel_projection=parallel), persist=False)
+    isolated_settings.apply(
+        replace(isolated_settings.settings, parallel_projection=parallel), persist=False
+    )
     widget = viewport.PlotViewport()
     try:
         widget.show()
@@ -222,18 +253,24 @@ def test_flight_opens_an_independent_perspective_snapshot(
         assert flight.isVisible()
         assert not flight.viewport.plotter.camera.parallel_projection
         assert not flight.viewport.controls.isVisible()
-        assert (flight.viewport.plotter.renderer.GetViewProps().GetNumberOfItems()
-                == widget.plotter.renderer.GetViewProps().GetNumberOfItems())
+        assert (
+            flight.viewport.plotter.renderer.GetViewProps().GetNumberOfItems()
+            == widget.plotter.renderer.GetViewProps().GetNumberOfItems()
+        )
         source_actor = widget.plotter.renderer.GetActors().GetItemAsObject(0)
         flight_actor = flight.viewport.plotter.renderer.GetActors().GetItemAsObject(0)
         assert flight_actor.GetMapper() is not source_actor.GetMapper()
-        assert flight_actor.GetMapper().GetInput() is source_actor.GetMapper().GetInput()
+        assert (
+            flight_actor.GetMapper().GetInput() is source_actor.GetMapper().GetInput()
+        )
         rendered = flight.viewport.plotter.screenshot(return_img=True)
         assert len(np.unique(rendered.reshape(-1, rendered.shape[-1]), axis=0)) > 100
         flight._pressed = {Qt.Key.Key_W}
         flight._advance(0.1)
         assert widget.plotter.camera == camera
-        isolated_settings.apply(replace(isolated_settings.settings, parallel_projection=True), persist=False)
+        isolated_settings.apply(
+            replace(isolated_settings.settings, parallel_projection=True), persist=False
+        )
         app.processEvents()
         assert not flight.viewport.plotter.camera.parallel_projection
         widget.open_flight()
@@ -249,7 +286,9 @@ def test_flight_opens_an_independent_perspective_snapshot(
 
 
 def test_closing_source_viewport_closes_flight_and_stops_movement(
-    app, isolated_settings, offscreen_viewports,
+    app,
+    isolated_settings,
+    offscreen_viewports,
 ):
     widget = viewport.PlotViewport()
     widget.show()
@@ -267,7 +306,9 @@ def test_closing_source_viewport_closes_flight_and_stops_movement(
 
 
 def test_flight_mouse_looks_only_while_held_without_orbit_or_roll(
-    app, isolated_settings, offscreen_viewports,
+    app,
+    isolated_settings,
+    offscreen_viewports,
 ):
     widget = viewport.PlotViewport()
     widget.plotter.add_mesh(pv.Cube())
@@ -281,9 +322,14 @@ def test_flight_mouse_looks_only_while_held_without_orbit_or_roll(
         direction = camera.direction
 
         def move(x, y):
-            event = QMouseEvent(QEvent.Type.MouseMove, QPointF(x, y), QPointF(x, y),
-                                Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
-                                Qt.KeyboardModifier.NoModifier)
+            event = QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(x, y),
+                QPointF(x, y),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
             QApplication.sendEvent(target, event)
 
         move(60, 60)
@@ -310,7 +356,10 @@ def test_flight_mouse_looks_only_while_held_without_orbit_or_roll(
 
 @pytest.mark.parametrize("pitch", [-89, 0, 89])
 def test_flight_keyboard_movement_release_focus_loss_and_reset(
-    app, isolated_settings, offscreen_viewports, pitch,
+    app,
+    isolated_settings,
+    offscreen_viewports,
+    pitch,
 ):
     widget = viewport.PlotViewport()
     widget.plotter.add_mesh(pv.Cube())
@@ -326,16 +375,23 @@ def test_flight_keyboard_movement_release_focus_loss_and_reset(
         forward /= np.linalg.norm(forward)
         right = np.cross(forward, [0, 0, 1])
         right /= np.linalg.norm(right)
-        for key, direction in ((Qt.Key.Key_W, forward), (Qt.Key.Key_S, -forward),
-                               (Qt.Key.Key_D, right), (Qt.Key.Key_A, -right),
-                               (Qt.Key.Key_E, [0, 0, 1]), (Qt.Key.Key_Q, [0, 0, -1])):
+        for key, direction in (
+            (Qt.Key.Key_W, forward),
+            (Qt.Key.Key_S, -forward),
+            (Qt.Key.Key_D, right),
+            (Qt.Key.Key_A, -right),
+            (Qt.Key.Key_E, [0, 0, 1]),
+            (Qt.Key.Key_Q, [0, 0, -1]),
+        ):
             flight._pitch = np.radians(pitch)
             flight._apply_pose()
             view_direction = camera.direction
             QTest.keyPress(target, key)
             assert flight._movement.isActive()
             flight._advance(0.1)
-            np.testing.assert_allclose(camera.position, home + 0.1 * flight._speed * np.array(direction))
+            np.testing.assert_allclose(
+                camera.position, home + 0.1 * flight._speed * np.array(direction)
+            )
             np.testing.assert_allclose(camera.direction, view_direction)
             QTest.keyRelease(target, key)
             assert not flight._movement.isActive()
@@ -347,7 +403,9 @@ def test_flight_keyboard_movement_release_focus_loss_and_reset(
         QTest.keyPress(target, Qt.Key.Key_Shift)
         QTest.keyPress(target, Qt.Key.Key_W)
         flight._advance(0.1)
-        np.testing.assert_allclose(camera.position, home + 0.4 * flight._speed * forward)
+        np.testing.assert_allclose(
+            camera.position, home + 0.4 * flight._speed * forward
+        )
         QTest.mousePress(target, Qt.MouseButton.LeftButton)
         QApplication.sendEvent(target, QEvent(QEvent.Type.FocusOut))
         assert not flight._movement.isActive()
@@ -361,10 +419,16 @@ def test_flight_keyboard_movement_release_focus_loss_and_reset(
 
 @pytest.mark.parametrize("parallel", [True, False])
 def test_first_geometry_after_an_empty_scene_is_fitted_and_fully_visible(
-    app, isolated_settings, offscreen_viewports, parallel,
+    app,
+    isolated_settings,
+    offscreen_viewports,
+    parallel,
 ):
     from itertools import product
-    isolated_settings.apply(replace(isolated_settings.settings, parallel_projection=parallel), persist=False)
+
+    isolated_settings.apply(
+        replace(isolated_settings.settings, parallel_projection=parallel), persist=False
+    )
     widget = viewport.PlotViewport()
     try:
         widget.show()
@@ -378,9 +442,13 @@ def test_first_geometry_after_an_empty_scene_is_fitted_and_fully_visible(
         np.testing.assert_allclose(widget.plotter.camera.focal_point, mesh.center)
         renderer = widget.plotter.renderer
         projection = widget.plotter.camera.GetCompositeProjectionTransformMatrix(
-            renderer.GetTiledAspectRatio(), -1, 1,
+            renderer.GetTiledAspectRatio(),
+            -1,
+            1,
         )
-        matrix = np.array([[projection.GetElement(i, j) for j in range(4)] for i in range(4)])
+        matrix = np.array(
+            [[projection.GetElement(i, j) for j in range(4)] for i in range(4)]
+        )
         corners = np.array(list(product(*np.array(mesh.bounds).reshape(3, 2))))
         projected = np.c_[corners, np.ones(len(corners))] @ matrix.T
         ndc = projected[:, :3] / projected[:, 3:]
@@ -396,11 +464,13 @@ def test_first_geometry_after_an_empty_scene_is_fitted_and_fully_visible(
         widget.close()
 
 
-def test_definition_preview_fits_the_first_bsp_surface(app, isolated_settings, offscreen_viewports):
+def test_definition_preview_fits_the_first_bsp_surface(
+    app, isolated_settings, offscreen_viewports
+):
     from morphopt.ui.application import ProblemLibrary
     from morphopt.ui.model.node_types.parts import BoundaryPartNode, BoxPartNode
-    from morphopt.ui.model.node_types.surfaces import BspCylinderSurfaceNode
     from morphopt.ui.model.node_types.structural import InstanceNode
+    from morphopt.ui.model.node_types.surfaces import BspCylinderSurfaceNode
     from morphopt.ui.widgets.viewer import PreviewViewer
 
     problem = ProblemLibrary.create_blank()
@@ -412,11 +482,15 @@ def test_definition_preview_fits_the_first_bsp_surface(app, isolated_settings, o
         widget.set_problem(problem)
         app.processEvents()
         assert not widget.host._scene_has_geometry
-        part.add_child(BspCylinderSurfaceNode(name="surface_0", r0=4, length=74, seed_size=1.4))
+        part.add_child(
+            BspCylinderSurfaceNode(name="surface_0", r0=4, length=74, seed_size=1.4)
+        )
         widget.set_problem(problem)  # Same definition: no explicit camera reset.
         app.processEvents()
         assert widget.host._scene_has_geometry
-        np.testing.assert_allclose(widget.host.plotter.camera.focal_point, [0, 0, 37], atol=1e-5)
+        np.testing.assert_allclose(
+            widget.host.plotter.camera.focal_point, [0, 0, 37], atol=1e-5
+        )
         assert widget.host.plotter.camera.parallel_scale > 30
         widget.host.set_view("x")
         widget.host.plotter.camera.zoom(2)
@@ -427,26 +501,38 @@ def test_definition_preview_fits_the_first_bsp_surface(app, isolated_settings, o
         zoomed_scale = widget.host.plotter.camera.parallel_scale
         # An internal surface leaves the bounds unchanged, but it is still
         # new geometry and must restore the complete model to the viewport.
-        part.add_child(BspCylinderSurfaceNode(
-            name="surface_1", r0=2, length=60, seed_size=1.4, init_location=[0, 0, 7],
-        ))
+        part.add_child(
+            BspCylinderSurfaceNode(
+                name="surface_1",
+                r0=2,
+                length=60,
+                seed_size=1.4,
+                init_location=[0, 0, 7],
+            )
+        )
         widget.set_problem(problem)
         app.processEvents()
         assert widget.host.plotter.camera.parallel_scale > zoomed_scale
-        np.testing.assert_allclose(widget.host.plotter.camera.focal_point, [0, 0, 37], atol=1e-5)
+        np.testing.assert_allclose(
+            widget.host.plotter.camera.focal_point, [0, 0, 37], atol=1e-5
+        )
         np.testing.assert_allclose(widget.host.plotter.camera.direction, direction)
         instance = InstanceNode(name="part1-2")
         instance.translation = [100, 0, 0]
         part.add_instance(instance)
         widget.set_problem(problem)
         app.processEvents()
-        np.testing.assert_allclose(widget.host.plotter.camera.focal_point, [50, 0, 37], atol=1e-5)
+        np.testing.assert_allclose(
+            widget.host.plotter.camera.focal_point, [50, 0, 37], atol=1e-5
+        )
         new_part = BoxPartNode(name="second", length=2, height=2, depth=2)
         new_part.instances[0].translation = [200, 0, 0]
         problem.add_part(new_part)
         widget.set_problem(problem)
         app.processEvents()
-        np.testing.assert_allclose(widget.host.plotter.camera.focal_point, [99, 0, 37], atol=1e-5)
+        np.testing.assert_allclose(
+            widget.host.plotter.camera.focal_point, [99, 0, 37], atol=1e-5
+        )
         widget.host.plotter.camera.zoom(1.3)
         camera = widget.host.plotter.camera_position
         scale = widget.host.plotter.camera.parallel_scale
@@ -460,12 +546,16 @@ def test_definition_preview_fits_the_first_bsp_surface(app, isolated_settings, o
 
 
 def test_shared_viewport_refits_new_geometry_keys_without_resetting_orientation(
-    app, isolated_settings, offscreen_viewports,
+    app,
+    isolated_settings,
+    offscreen_viewports,
 ):
     widget = viewport.PlotViewport()
     try:
         widget.show()
-        widget.rebuild(lambda plotter: plotter.add_mesh(pv.Cube()), geometry_keys=("first",))
+        widget.rebuild(
+            lambda plotter: plotter.add_mesh(pv.Cube()), geometry_keys=("first",)
+        )
         app.processEvents()
         widget.set_view("z")
         widget.plotter.camera.zoom(2)

@@ -3,17 +3,16 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 import torchfea
-
 from morphopt.postprocess import (
     FiniteElementResults,
     IterationModel,
@@ -76,7 +75,9 @@ def test_analysis_worker_changes_loads_without_changing_optimization(iteration_m
 def test_extension_labels_use_field_descriptions_and_format_names():
     from morphopt.ui.presentation.result_fields import export_format_label, field_label
 
-    assert field_label("custom_field", "Custom physical field") == "Custom physical field"
+    assert (
+        field_label("custom_field", "Custom physical field") == "Custom physical field"
+    )
     assert export_format_label("xyz") == "XYZ (*.xyz)"
 
 
@@ -88,16 +89,20 @@ def test_result_options_keep_sparse_original_cases_and_separate_model_contexts(
     try:
         with cpu_torch_defaults():
             controller = torchfea.load_model(str(source.model_path))
-            controller.solver.get_step("0").load_parameters["body_force"].force_density *= 2
-            another_case, = controller.solve()
+            controller.solver.get_step("0").load_parameters[
+                "body_force"
+            ].force_density *= 2
+            (another_case,) = controller.solve()
             assert another_case.converged
             another_case.save(str(source.model_path.parent / "result_7_iter_3.tres"))
         loads = []
         load_model = torchfea.load_model
+
         def counted_load(path, **kwargs):
             loads.append(path)
             return load_model(path, **kwargs)
-        monkeypatch.setattr(torchfea, 'load_model', counted_load)
+
+        monkeypatch.setattr(torchfea, "load_model", counted_load)
         options = session.result_options(source.folder, source.iteration)
         assert [entry.source.case for entry in options] == ["0", "7"]
         session.select_result(options[1])
@@ -107,7 +112,7 @@ def test_result_options_keep_sparse_original_cases_and_separate_model_contexts(
         assert session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.002)
         assert torch.allclose(session.result.GC, original_result.GC)
         assert len(loads) == 1
-        session.apply_loads({'body_force': (True, [0.01, 0.0, 0.0])})
+        session.apply_loads({"body_force": (True, [0.01, 0.0, 0.0])})
         session.select_result(options[0])
         assert len(loads) == 2
         assert session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.002)
@@ -128,7 +133,7 @@ def test_result_options_keep_sparse_original_cases_and_separate_model_contexts(
             controller.solver.options.maximum_iteration = 1
             controller.solver.options.maximum_cutbacks = 0
             session.solve_request()
-            rejected, = controller.solve()
+            (rejected,) = controller.solve()
             assert not rejected.converged
             rejected.save(session.directory / "result.tres")
             assert not (session.directory / "result.tres").exists()
@@ -150,7 +155,7 @@ def test_staging_another_definition_does_not_stop_or_mutate_active_run(
 
     original = ProblemLibrary.create_blank("original")
     process = object()
-    monkeypatch.setattr(launcher, "run_job", lambda problem: ("job.py", process))
+    monkeypatch.setattr(launcher, "run_job", lambda problem: (None, process))
     monkeypatch.setattr(launcher, "run_root_for", lambda problem: str(tmp_path))
     monkeypatch.setattr(
         launcher,
@@ -171,9 +176,8 @@ def test_staging_another_definition_does_not_stop_or_mutate_active_run(
 def test_fea_widget_solves_and_exports_after_being_hidden(
     iteration_model, monkeypatch, tmp_path
 ):
-    from PySide6.QtWidgets import QApplication, QWidget
-
     from morphopt.ui.widgets import finite_element
+    from PySide6.QtWidgets import QApplication, QWidget
 
     app = QApplication.instance() or QApplication([])
 
@@ -233,10 +237,14 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
         assert second_gc.abs().max() > first_gc.abs().max()
 
         # Selecting a case restores its model, loads, solution, and own solver log.
-        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(page.cases.index(original_entry)))
+        page.layers.tree.setCurrentItem(
+            page.layers.tree.topLevelItem(page.cases.index(original_entry))
+        )
         assert page.session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.002)
         assert torch.allclose(page.session.result.GC, original_result.GC)
-        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(page.cases.index(first_entry)))
+        page.layers.tree.setCurrentItem(
+            page.layers.tree.topLevelItem(page.cases.index(first_entry))
+        )
         assert page.session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.004)
         assert torch.allclose(page.session.result.GC, first_gc)
         assert "FEA completed." in page.output.toPlainText()
@@ -285,27 +293,46 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
 
         # Native export includes every saved result, independent of the selected
         # case, record location or checked CSV/NPZ columns above.
-        native_parent = tmp_path / 'native_exports'
-        monkeypatch.setattr(finite_element, 'choose_directory', lambda *args: str(native_parent))
-        monkeypatch.setattr(finite_element.QInputDialog, 'getText', lambda *args, **kwargs: ('actuator', True))
+        native_parent = tmp_path / "native_exports"
+        monkeypatch.setattr(
+            finite_element, "choose_directory", lambda *args: str(native_parent)
+        )
+        monkeypatch.setattr(
+            finite_element.QInputDialog,
+            "getText",
+            lambda *args, **kwargs: ("actuator", True),
+        )
         page.native_export_button.click()
         assert not page.native_export_button.isEnabled()
         wait_for_job()
-        archive = native_parent / 'actuator'
-        native_manifest = json.loads((archive / 'actuator_manifest.json').read_text())
-        assert [path.name for path in archive.glob('*_femodel.tfea')] == ['actuator_femodel.tfea']
-        assert {path.name for path in archive.glob('*.t*')} == {
-            'actuator_femodel.tfea', 'actuator_case0.tres', 'actuator_analysis1.tres', 'actuator_analysis2.tres'}
-        assert native_manifest['iteration'] == 3
-        assert [entry['key'] for entry in native_manifest['results']] == [
-            original_entry.key, first_entry.key, second_entry.key]
+        archive = native_parent / "actuator"
+        native_manifest = json.loads((archive / "actuator_manifest.json").read_text())
+        assert [path.name for path in archive.glob("*_femodel.tfea")] == [
+            "actuator_femodel.tfea"
+        ]
+        assert {path.name for path in archive.glob("*.t*")} == {
+            "actuator_femodel.tfea",
+            "actuator_case0.tres",
+            "actuator_analysis1.tres",
+            "actuator_analysis2.tres",
+        }
+        assert native_manifest["iteration"] == 3
+        assert [entry["key"] for entry in native_manifest["results"]] == [
+            original_entry.key,
+            first_entry.key,
+            second_entry.key,
+        ]
         assert len(page.cases) == 3
         assert page.current_result == first_entry
         expected_results = (original_result.GC, first_gc, second_gc)
         with cpu_torch_defaults():
-            for entry, expected in zip(native_manifest['results'], expected_results, strict=True):
-                model = torchfea.load_model(str(archive / entry['model']))
-                result = torchfea.solver.StaticResult.load(str(archive / entry['result']))
+            for entry, expected in zip(
+                native_manifest["results"], expected_results, strict=True
+            ):
+                model = torchfea.load_model(str(archive / entry["model"]))
+                result = torchfea.solver.StaticResult.load(
+                    str(archive / entry["result"])
+                )
                 runtime = model.initialize()
                 runtime.apply(None, result.work_condition)
                 assert result.gc.numel() == runtime.get_num_gc_dofs()
@@ -313,26 +340,36 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
         assert str(archive) in page.output.toPlainText()
 
         # Editing or restoring an original must not mutate previously completed analyses.
-        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(page.cases.index(second_entry)))
+        page.layers.tree.setCurrentItem(
+            page.layers.tree.topLevelItem(page.cases.index(second_entry))
+        )
         assert torch.allclose(page.session.result.GC, second_gc)
         edit_load_value(page, 0, 0, 0.009)
         assert page.session.result is None
         assert page.native_export_button.isEnabled()
-        original_files = {path.name: path.read_bytes() for path in archive.glob('*.t*')}
+        original_files = {path.name: path.read_bytes() for path in archive.glob("*.t*")}
         page.native_export_button.click()
         wait_for_job()
-        second_archive = native_parent / 'actuator_2'
-        assert {path.name: path.read_bytes() for path in second_archive.glob('*.t*')} == original_files
-        assert {path.name: path.read_bytes() for path in archive.glob('*.t*')} == original_files
+        second_archive = native_parent / "actuator_2"
+        assert {
+            path.name: path.read_bytes() for path in second_archive.glob("*.t*")
+        } == original_files
+        assert {
+            path.name: path.read_bytes() for path in archive.glob("*.t*")
+        } == original_files
         assert page.loads.cellWidget(0, 3).value() == [0.009, 0.0, 0.0]
         assert page.session.result is None
         page.apply_language()
         assert page.loads.cellWidget(0, 3).value() == [0.009, 0.0, 0.0]
         assert page.session.result is None
-        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(page.cases.index(original_entry)))
+        page.layers.tree.setCurrentItem(
+            page.layers.tree.topLevelItem(page.cases.index(original_entry))
+        )
         assert page.current_result.is_original
         assert page.session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.002)
-        page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(page.cases.index(second_entry)))
+        page.layers.tree.setCurrentItem(
+            page.layers.tree.topLevelItem(page.cases.index(second_entry))
+        )
         assert page.session.load_values()[0][-1].reshape(-1)[0] == pytest.approx(0.006)
         assert torch.allclose(page.session.result.GC, second_gc)
         page.import_iteration(source.folder, source.iteration)
@@ -347,10 +384,9 @@ def test_fea_widget_solves_and_exports_after_being_hidden(
 def test_reference_point_exports_use_solved_six_dof_state(
     iteration_model, tmp_path, monkeypatch
 ):
-    from PySide6.QtWidgets import QApplication, QWidget
-
     from morphopt.ui.widgets import finite_element
     from morphopt.ui.widgets.file_dialogs import SaveFileSelection
+    from PySide6.QtWidgets import QApplication, QWidget
 
     source, controller, _ = iteration_model
     with cpu_torch_defaults():
@@ -365,17 +401,20 @@ def test_reference_point_exports_use_solved_six_dof_state(
                 name,
             )
         controller.definition.add_constraint(
-            torchfea.constraints.CoupleDefinition("body-1", "nodes_xmax", "RP_tip"), "tip_couple"
+            torchfea.constraints.CoupleDefinition("body-1", "nodes_xmax", "RP_tip"),
+            "tip_couple",
         )
         controller.definition.add_boundary(
             torchfea.boundarys.BoundaryConditionRpDefinition("RP_base"), "fixed_rp"
         )
-        controller.definition.add_load(torchfea.loads.MomentDefinition("RP_tip"), "moment")
-        controller.solver.get_step("0").load_parameters["moment"] = torchfea.loads.MomentParameters(
-            [0.0, 1e-4, 0.0]
+        controller.definition.add_load(
+            torchfea.loads.MomentDefinition("RP_tip"), "moment"
+        )
+        controller.solver.get_step("0").load_parameters["moment"] = (
+            torchfea.loads.MomentParameters([0.0, 1e-4, 0.0])
         )
         controller.initialize()
-        result, = controller.solve()
+        (result,) = controller.solve()
         assert result.converged
         controller.save_model(str(source.model_path))
         result.save(str(source.model_path.parent / "result_0_iter_3.tres"))
@@ -390,7 +429,12 @@ def test_reference_point_exports_use_solved_six_dof_state(
         "rp_deformed_coordinates",
     }
     assert (
-        set(FiniteElementResults(controller, result).available_fields("reference_points")) == expected_fields
+        set(
+            FiniteElementResults(controller, result).available_fields(
+                "reference_points"
+            )
+        )
+        == expected_fields
     )
     path = export_fields(
         controller,
@@ -483,12 +527,14 @@ def test_reference_point_exports_use_solved_six_dof_state(
 def test_model_without_reference_points_disables_rp_export(
     iteration_model, monkeypatch, tmp_path
 ):
+    from morphopt.ui.widgets import finite_element
     from PySide6.QtWidgets import QApplication, QWidget
 
-    from morphopt.ui.widgets import finite_element
-
     source, controller, result = iteration_model
-    assert FiniteElementResults(controller, result).available_fields("reference_points") == ()
+    assert (
+        FiniteElementResults(controller, result).available_fields("reference_points")
+        == ()
+    )
     with pytest.raises(ValueError, match="no data"):
         export_fields(
             controller,
@@ -530,39 +576,50 @@ def test_analysis_views_share_selection_and_keep_fea_edits_during_navigation(
 ):
     from pathlib import Path
 
-    from PySide6.QtWidgets import QApplication, QWidget
-
     from morphopt.ui import mainwindow, workbench
     from morphopt.ui.widgets import finite_element, observation_pages
+    from PySide6.QtWidgets import QApplication, QWidget
 
     app = QApplication.instance() or QApplication([])
 
     class Viewer(QWidget):
-        def refresh_ui(self, context): pass
-        def apply_language(self): pass
-        def apply_theme(self): pass
+        def refresh_ui(self, context):
+            pass
+
+        def apply_language(self):
+            pass
+
+        def apply_theme(self):
+            pass
 
     class Viewport(QWidget):
-        def rebuild(self, build): pass
-        def apply_theme(self): pass
+        def rebuild(self, build):
+            pass
 
-    monkeypatch.setattr(workbench, 'PreviewViewer', Viewer)
-    monkeypatch.setattr(observation_pages, 'PlotViewport', Viewport)
-    monkeypatch.setattr(finite_element, 'PlotViewport', Viewport)
+        def apply_theme(self):
+            pass
+
+    monkeypatch.setattr(workbench, "PreviewViewer", Viewer)
+    monkeypatch.setattr(observation_pages, "PlotViewport", Viewport)
+    monkeypatch.setattr(finite_element, "PlotViewport", Viewport)
     source, _, _ = iteration_model
     folder = Path(source.folder)
-    scripts = folder / 'scripts'
+    scripts = folder / "scripts"
     scripts.mkdir()
-    (scripts / 'MAIN_SCRIPT_FOR_RESTART.py').write_text('')
-    history = folder / 'log/history_record.csv'
-    history.write_text('iteration,objective\n1,3.0\n2,2.0\n3,1.0\n')
-    shutil.copyfile(source.model_path, source.model_path.with_name('femodel_2.tfea'))
-    shutil.copyfile(source.model_path.parent / 'result_0_iter_3.tres',
-                    source.model_path.parent / 'result_0_iter_2.tres')
-    monkeypatch.setattr(mainwindow, 'choose_directory', lambda *args: source.folder)
+    ProblemLibrary.save(
+        ProblemLibrary.create("simp"), scripts / "MAIN_SCRIPT_FOR_RESTART.morph"
+    )
+    history = folder / "log/history_record.csv"
+    history.write_text("iteration,objective\n1,3.0\n2,2.0\n3,1.0\n")
+    shutil.copyfile(source.model_path, source.model_path.with_name("femodel_2.tfea"))
+    shutil.copyfile(
+        source.model_path.parent / "result_0_iter_3.tres",
+        source.model_path.parent / "result_0_iter_2.tres",
+    )
+    monkeypatch.setattr(mainwindow, "choose_directory", lambda *args: source.folder)
     window = mainwindow.MainWindow()
     try:
-        window._menu_actions['open_result'].trigger()
+        window._menu_actions["open_result"].trigger()
         observer = window._observer
         window._show_analysis(finite_element=True)
         page = window._finite_element
@@ -581,10 +638,10 @@ def test_analysis_views_share_selection_and_keep_fea_edits_during_navigation(
 
         # A background optimization may finish more steps while an FEA worker
         # uses its pinned copy. Neither navigation nor polling can replace it.
-        page._process.start(sys.executable, ['-c', 'import time; time.sleep(5)'])
+        page._process.start(sys.executable, ["-c", "import time; time.sleep(5)"])
         page._update_buttons()
         assert not observer.panel.slider.isEnabled()
-        history.write_text('iteration,objective\n1,3.0\n2,2.0\n3,1.0\n4,0.5\n')
+        history.write_text("iteration,objective\n1,3.0\n2,2.0\n3,1.0\n4,0.5\n")
         observer.panel.show_iteration(source.folder, 4)
         assert observer.panel.slider.maximum() == 4
         assert observer.panel.slider.value() == 2
@@ -600,10 +657,11 @@ def test_analysis_views_share_selection_and_keep_fea_edits_during_navigation(
         app.processEvents()
 
 
-def test_fea_contours_rebuild_with_axes_and_follow_selected_solution(iteration_model, monkeypatch):
-    from PySide6.QtWidgets import QApplication, QWidget
-
+def test_fea_contours_rebuild_with_axes_and_follow_selected_solution(
+    iteration_model, monkeypatch
+):
     from morphopt.ui.widgets import finite_element
+    from PySide6.QtWidgets import QApplication, QWidget
 
     app = QApplication.instance() or QApplication([])
 
@@ -626,39 +684,41 @@ def test_fea_contours_rebuild_with_axes_and_follow_selected_solution(iteration_m
         def apply_theme(self):
             pass
 
-    monkeypatch.setattr(finite_element, 'PlotViewport', Viewport)
+    monkeypatch.setattr(finite_element, "PlotViewport", Viewport)
     source, _, _ = iteration_model
     page = finite_element.FiniteElementPage()
     try:
         page.import_iteration(source.folder, source.iteration)
         page.show()
         app.processEvents()
-        assert page.display_field.findData('S_Mises') >= 0
-        for field in ('U', 'S_Mises', 'S12', 'E33', 'strain_energy_density'):
+        assert page.display_field.findData("S_Mises") >= 0
+        for field in ("U", "S_Mises", "S12", "E33", "strain_energy_density"):
             page.display_field.setCurrentIndex(page.display_field.findData(field))
             page._render()
             plotter = page.viewport.plotter
-            assert plotter.axes['interactive'] is False
-            assert plotter.axes['color'] == finite_element.theme_manager.palette.text
+            assert plotter.axes["interactive"] is False
+            assert plotter.axes["color"] == finite_element.theme_manager.palette.text
             mesh, kwargs = plotter.meshes[0]
-            assert kwargs['scalars'] == field
+            assert kwargs["scalars"] == field
             assert np.isfinite(mesh.point_data[field]).all()
-            assert kwargs['scalar_bar_args']['title'] == field
+            assert kwargs["scalar_bar_args"]["title"] == field
         page.deformed.setChecked(False)
         undeformed_values = page.viewport.plotter.meshes[0][0].point_data[field].copy()
         page.deformed.setChecked(True)
-        np.testing.assert_allclose(page.viewport.plotter.meshes[0][0].point_data[field], undeformed_values)
+        np.testing.assert_allclose(
+            page.viewport.plotter.meshes[0][0].point_data[field], undeformed_values
+        )
         # Editing invalidates the old result and its cached fields immediately.
         edit_load_value(page, 0, 0, 0.004)
         assert page._result_fields is None
         assert not page.display_field.isEnabled()
-        assert 'scalars' not in page.viewport.plotter.meshes[0][1]
+        assert "scalars" not in page.viewport.plotter.meshes[0][1]
         assert page.viewport.plotter.axes is not None
         page._load_selected()
         assert page.display_field.isEnabled()
         assert page.display_field.currentData() == field
         assert not page._render_pending, page.output.toPlainText()
-        assert 'scalars' in page.viewport.plotter.meshes[0][1]
+        assert "scalars" in page.viewport.plotter.meshes[0][1]
     finally:
         page.hide()
         page.close_cleanup()
@@ -666,31 +726,57 @@ def test_fea_contours_rebuild_with_axes_and_follow_selected_solution(iteration_m
         app.processEvents()
 
 
-def test_native_export_keeps_sparse_cases_and_filters_other_iterations(iteration_model, tmp_path):
+def test_native_export_keeps_sparse_cases_and_filters_other_iterations(
+    iteration_model, tmp_path
+):
     from morphopt.postprocess import NativeResultSnapshot, export_native_results
 
     source, _, result = iteration_model
     # Sparse original case numbers must survive; unrelated iteration 4 is excluded.
-    shutil.copyfile(source.model_path.parent / 'result_0_iter_3.tres',
-                    source.model_path.parent / 'result_7_iter_3.tres')
-    shutil.copyfile(source.model_path, source.model_path.parent / 'femodel_4.tfea')
-    shutil.copyfile(source.model_path.parent / 'result_0_iter_3.tres',
-                    source.model_path.parent / 'result_0_iter_4.tres')
+    shutil.copyfile(
+        source.model_path.parent / "result_0_iter_3.tres",
+        source.model_path.parent / "result_7_iter_3.tres",
+    )
+    shutil.copyfile(source.model_path, source.model_path.parent / "femodel_4.tfea")
+    shutil.copyfile(
+        source.model_path.parent / "result_0_iter_3.tres",
+        source.model_path.parent / "result_0_iter_4.tres",
+    )
     session = FiniteElementSession()
     try:
         session.import_iteration(source)
-        request = json.loads(session.native_export_request(str(tmp_path / 'native'), 'actuator').read_text())
-        archive = export_native_results(request['destination'], name=request['name'], iteration=request['iteration'],
-            model_path=request['model_path'], source=request['source'],
-            results=tuple(NativeResultSnapshot(**entry) for entry in request['results']))
+        request = json.loads(
+            session.native_export_request(
+                str(tmp_path / "native"), "actuator"
+            ).read_text()
+        )
+        archive = export_native_results(
+            request["destination"],
+            name=request["name"],
+            iteration=request["iteration"],
+            model_path=request["model_path"],
+            source=request["source"],
+            results=tuple(
+                NativeResultSnapshot(**entry) for entry in request["results"]
+            ),
+        )
         assert {path.name for path in archive.iterdir()} == {
-            'actuator_femodel.tfea', 'actuator_case0.tres', 'actuator_case7.tres', 'actuator_manifest.json'}
-        manifest = json.loads((archive / 'actuator_manifest.json').read_text())
-        assert [entry['case'] for entry in manifest['results']] == ['0', '7']
+            "actuator_femodel.tfea",
+            "actuator_case0.tres",
+            "actuator_case7.tres",
+            "actuator_manifest.json",
+        }
+        manifest = json.loads((archive / "actuator_manifest.json").read_text())
+        assert [entry["case"] for entry in manifest["results"]] == ["0", "7"]
         with cpu_torch_defaults():
-            loaded = torchfea.solver.StaticResult.load(str(archive / 'actuator_case7.tres'))
+            loaded = torchfea.solver.StaticResult.load(
+                str(archive / "actuator_case7.tres")
+            )
             assert torch.allclose(loaded.GC, result.GC)
-        assert source.model_path.read_bytes() == (archive / 'actuator_femodel.tfea').read_bytes()
+        assert (
+            source.model_path.read_bytes()
+            == (archive / "actuator_femodel.tfea").read_bytes()
+        )
     finally:
         session.close()
 
@@ -699,66 +785,84 @@ def test_native_export_failure_cleans_new_directory_and_preserves_existing(
     iteration_model, tmp_path, monkeypatch
 ):
     import shutil
+
     from morphopt.postprocess import NativeResultSnapshot, export_native_results
 
     source, _, _ = iteration_model
     session = FiniteElementSession()
     try:
         session.import_iteration(source)
-        request = json.loads(session.native_export_request(str(tmp_path / 'native'), 'actuator').read_text())
-        arguments = dict(name=request['name'], iteration=request['iteration'], model_path=request['model_path'],
-                         source=request['source'], results=tuple(
-                             NativeResultSnapshot(**entry) for entry in request['results']))
-        first = export_native_results(request['destination'], **arguments)
+        request = json.loads(
+            session.native_export_request(
+                str(tmp_path / "native"), "actuator"
+            ).read_text()
+        )
+        arguments = dict(
+            name=request["name"],
+            iteration=request["iteration"],
+            model_path=request["model_path"],
+            source=request["source"],
+            results=tuple(
+                NativeResultSnapshot(**entry) for entry in request["results"]
+            ),
+        )
+        first = export_native_results(request["destination"], **arguments)
         before = {path.name: path.read_bytes() for path in first.iterdir()}
         copyfile = shutil.copyfile
 
         def fail_after_model(source, target):
-            if Path(target).name == 'actuator_case0.tres':
-                raise OSError('disk full')
+            if Path(target).name == "actuator_case0.tres":
+                raise OSError("disk full")
             return copyfile(source, target)
 
-        monkeypatch.setattr(shutil, 'copyfile', fail_after_model)
-        with pytest.raises(OSError, match='disk full'):
-            export_native_results(request['destination'], **arguments)
+        monkeypatch.setattr(shutil, "copyfile", fail_after_model)
+        with pytest.raises(OSError, match="disk full"):
+            export_native_results(request["destination"], **arguments)
         assert {path.name: path.read_bytes() for path in first.iterdir()} == before
         assert sorted(path.name for path in first.parent.iterdir()) == [first.name]
     finally:
         session.close()
 
 
-def test_case_layer_selection_and_reanalysis_source_stay_synchronized(iteration_model, monkeypatch):
+def test_case_layer_selection_and_reanalysis_source_stay_synchronized(
+    iteration_model, monkeypatch
+):
+    from morphopt.ui.widgets import finite_element
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QWidget
-    from morphopt.ui.widgets import finite_element
 
     app = QApplication.instance() or QApplication([])
 
     class Viewport(QWidget):
-        def rebuild(self, draw): pass
-        def apply_theme(self): pass
+        def rebuild(self, draw):
+            pass
 
-    monkeypatch.setattr(finite_element, 'PlotViewport', Viewport)
+        def apply_theme(self):
+            pass
+
+    monkeypatch.setattr(finite_element, "PlotViewport", Viewport)
     source, controller, _ = iteration_model
     loads = []
     load_model = torchfea.load_model
+
     def counted_load(path, **kwargs):
         loads.append(path)
         return load_model(path, **kwargs)
-    monkeypatch.setattr(torchfea, 'load_model', counted_load)
-    original = source.model_path.parent / 'result_0_iter_3.tres'
+
+    monkeypatch.setattr(torchfea, "load_model", counted_load)
+    original = source.model_path.parent / "result_0_iter_3.tres"
     with cpu_torch_defaults():
         controller.solver.get_step("0").load_parameters["body_force"].force_density *= 2
-        other_result, = controller.solve()
-        other_result.save(str(original.with_name('result_7_iter_3.tres')))
+        (other_result,) = controller.solve()
+        other_result.save(str(original.with_name("result_7_iter_3.tres")))
     page = finite_element.FiniteElementPage()
     try:
         page.import_iteration(source.folder, 3)
         assert page.layers.tree.topLevelItemCount() == 2
         with cpu_torch_defaults():
-            first_scene = page._case_geometry(page.cases[0], 'U')
-            second_scene = page._case_geometry(page.cases[1], 'U')
-        assert second_scene[1]['body-1'].max() > first_scene[1]['body-1'].max()
+            first_scene = page._case_geometry(page.cases[0], "U")
+            second_scene = page._case_geometry(page.cases[1], "U")
+        assert second_scene[1]["body-1"].max() > first_scene[1]["body-1"].max()
         assert page.session.load_values()[0][-1][0] == pytest.approx(0.002)
         assert len(loads) == 1
         assert isinstance(page.cases, tuple)
@@ -766,17 +870,17 @@ def test_case_layer_selection_and_reanalysis_source_stay_synchronized(iteration_
         page.layers.tree.topLevelItem(1).setCheckState(0, Qt.CheckState.Checked)
         page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(1))
         assert page.current_result == page.cases[1]
-        assert page.session.selected_result.source.case == '7'
+        assert page.session.selected_result.source.case == "7"
         assert page.session.load_values()[0][-1][0] == pytest.approx(0.004)
-        page.layers.opacity.setValue(.4)
+        page.layers.opacity.setValue(0.4)
         page.layers.tree.setCurrentItem(page.layers.tree.topLevelItem(0))
         assert page.layers.tree.currentItem() is page.layers.tree.topLevelItem(0)
-        assert page.layers.styles['original_7']['opacity'] == .4
+        assert page.layers.styles["original_7"]["opacity"] == 0.4
         assert page.session.load_values()[0][-1][0] == pytest.approx(0.002)
-        assert all(layer['visible'] for layer in page.layers.styles.values())
+        assert all(layer["visible"] for layer in page.layers.styles.values())
         with cpu_torch_defaults():
-            assert page._case_geometry(page.cases[0], 'U')[0] is first_scene[0]
-            assert page._case_geometry(page.cases[1], 'U')[0] is second_scene[0]
+            assert page._case_geometry(page.cases[0], "U")[0] is first_scene[0]
+            assert page._case_geometry(page.cases[1], "U")[0] is second_scene[0]
         assert len(loads) == 1
     finally:
         page.close_cleanup()

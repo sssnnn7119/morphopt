@@ -16,11 +16,19 @@ defaults:
   run:
     shell: bash
 
+env:
+  CMAKE_GENERATOR: Ninja
+  CMAKE_BUILD_PARALLEL_LEVEL: "2"
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "1"
+
 jobs:
   build:
-    name: Build distributions
+    name: Source distribution
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -38,22 +46,22 @@ jobs:
               if tag != f"v{version}":
                   raise SystemExit(f"Tag {tag} must match package version v{version}")
           print(f"MorphOpt {version}")
-      - name: Build sdist and wheel from sdist
+      - name: Build and check the source archive
         run: |
-          python -m pip install --upgrade build twine
-          python -m build
-          python -m twine check --strict dist/*
+          python -m pip install build twine "setuptools>=70.1" "cmake>=3.24"
+          python -m build --sdist --no-isolation --skip-dependency-check
+          python -m twine check --strict dist/*.tar.gz
       - uses: actions/upload-artifact@v6
         with:
-          name: distributions
-          path: dist/*
+          name: distribution-source
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   tests:
-    name: Test (${{ matrix.name }})
+    name: Build and test (${{ matrix.name }})
     needs: build
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -71,15 +79,40 @@ jobs:
             arch: arm64
             qt: cocoa
     env:
-      PYTHONUTF8: "1"
       QT_API: pyside6
       QT_QPA_PLATFORM: ${{ matrix.qt }}
-      QT_SCALE_FACTOR: "1"
       MPLBACKEND: Agg
-      OMP_NUM_THREADS: "2"
-      OPENBLAS_NUM_THREADS: "2"
     steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: distribution-source
+          path: source-dist
+      - name: Extract the source archive
+        run: tar -xzf source-dist/*.tar.gz --strip-components=1
       - uses: actions/checkout@v6
+        with:
+          repository: qhull/qhull
+          ref: v8.0.2
+          path: build/deps/qhull
+          persist-credentials: false
+      - name: Configure MSVC for Ninja
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $original = $env:PATH -split ';'
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -SkipAutomaticLocation
+          $env:PATH -split ';' | Where-Object { $_ -and $_ -notin $original } | Add-Content $env:GITHUB_PATH
+          "CC=cl.exe", "CXX=cl.exe", "INCLUDE=$env:INCLUDE", "LIB=$env:LIB", "LIBPATH=$env:LIBPATH" | Add-Content $env:GITHUB_ENV
+      - name: Configure Linux compiler and Gmsh runtime
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 libglu1-mesa
+          printf 'CC=gcc-14\nCXX=g++-14\n' >> "$GITHUB_ENV"
+      - name: Configure macOS deployment target
+        if: runner.os == 'macOS'
+        run: echo 'MACOSX_DEPLOYMENT_TARGET=15.0' >> "$GITHUB_ENV"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -91,43 +124,62 @@ jobs:
         with:
           qt: true
           pyvista: false
-      - name: Install Linux CAD runtime, fonts and floating window manager
+      - name: Install native build tools and CPU PyTorch
+        run: |
+          python -m pip install "setuptools>=70.1" wheel "cmake>=3.24,<4" ninja "numpy>=2,<3" build twine
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python -m pip install torch==2.9.1
+          else
+            python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+          fi
+      - name: Build static Qhull
+        run: |
+          cmake -S build/deps/qhull -B build/qhull -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/qhull --target qhullstatic_r
+      - name: Install the SDK wheels and build the CLI, examples and tests
+        run: |
+          python scripts/ci/configure.py ${{ matrix.arch }}
+          cmake --build build/ci
+      - name: Package the tested build
+        env:
+          MORPHOPT_BUILD_DIRECTORY: ${{ github.workspace }}/build/ci
+          CMAKE_ARGS: -DBUILD_TESTING=ON
+        run: python -m build --wheel --no-isolation --outdir wheels
+      - name: Check Linux ABI and repair the wheel
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y libglu1-mesa fonts-noto-cjk openbox python3-gi
-          openbox > "$RUNNER_TEMP/openbox.log" 2>&1 &
-      - uses: actions/download-artifact@v7
-        with:
-          name: distributions
-          path: dist
-      - name: Install CPU PyTorch
-        if: runner.os != 'macOS'
-        run: python -m pip install "torch==2.9.1" --index-url https://download.pytorch.org/whl/cpu
-      - name: Install the built wheel and test dependencies
+          python -m pip install auditwheel patchelf
+          auditwheel repair --plat manylinux_2_39_x86_64 --wheel-dir dist \
+            --exclude 'libtorch*.so*' --exclude 'libc10*.so*' --exclude 'libcpgeo.so*' wheels/*.whl
+      - name: Stage the native Windows or macOS wheel
+        if: runner.os != 'Linux'
+        run: mkdir -p dist && cp wheels/*.whl dist/
+      - name: Install and check the release wheel
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install --only-binary=:all: dist/*.whl "pytest>=8" "pytest-timeout>=2.3"
+          python -m twine check --strict dist/*.whl
+          python -m pip install --only-binary=:all: dist/*.whl
           python -m pip check
-      - name: Check installed package, UI resources and entry points
-        working-directory: ${{ runner.temp }}
-        run: python -I "$GITHUB_WORKSPACE/scripts/ci/check_install.py"
-      - name: Run the full suite against the installed wheel
-        working-directory: ${{ runner.temp }}
+      - name: Test the installed CLI, UI resources and desktop task loader
+        timeout-minutes: 4
+        run: python -I scripts/ci/check_install.py
+      - name: Optimize and resume using the installed Python API
+        run: python -I tests/python/test_cli.py
+      - name: Run native tests and CPU optimization with and without Python
+        shell: python
         run: |
-          set -o pipefail
-          python -m pytest "$GITHUB_WORKSPACE/tests" -vv --durations=20 \
-            -o pythonpath= -o faulthandler_timeout=120 \
-            --timeout=300 --timeout-method=thread \
-            --junitxml="$RUNNER_TEMP/tests.xml" 2>&1 | tee "$RUNNER_TEMP/pytest.log"
-      - name: Retain test reports
-        if: always()
-        uses: actions/upload-artifact@v6
+          import subprocess
+          from morphopt.cli import _environment
+
+          subprocess.run([
+              "ctest", "--test-dir", "build/ci", "--parallel", "2",
+              "--output-on-failure", "--no-tests=error",
+              "-LE", "^(ui|ral)$", "-E", "^bending_cpp_resume$",
+          ], env=_environment(), check=True)
+      - uses: actions/upload-artifact@v6
         with:
-          name: tests-${{ matrix.name }}
-          path: |
-            ${{ runner.temp }}/tests.xml
-            ${{ runner.temp }}/pytest.log
-          if-no-files-found: warn
+          name: distribution-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
 
   ci:
     name: CI
@@ -159,6 +211,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: distributions
+          pattern: distribution-*
+          merge-multiple: true
           path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,7 +1,6 @@
-from PySide6.QtWidgets import QApplication, QGroupBox
-
 from morphopt.ui.theme.manager import ThemeManager
 from morphopt.ui.theme.themes import DARK, LIGHT
+from PySide6.QtWidgets import QApplication, QGroupBox
 
 
 def test_builtin_themes_apply_stylesheets_with_numeric_tokens() -> None:

@@ -7,10 +7,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from matplotlib import font_manager as mpl_fonts
+from morphopt.ui.theme import fonts
 from PySide6.QtGui import QFont, QFontDatabase, QFontInfo, QRawFont
 from PySide6.QtWidgets import QApplication
-
-from morphopt.ui.theme import fonts
 
 
 def _app() -> QApplication:
@@ -39,7 +38,9 @@ def western_family() -> Iterator[str]:
         QFontDatabase.removeApplicationFont(font_id)
 
 
-def test_font_face_scans_name_tables_when_matplotlib_misses(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_font_face_scans_name_tables_when_matplotlib_misses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Localized families (e.g. 微软雅黑) are absent from matplotlib's index."""
 
     def missing(*_args, **_kwargs):

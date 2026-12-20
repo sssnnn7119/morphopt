@@ -10,14 +10,17 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-
 from morphopt.ui import application_icon as identity
 
 
 @pytest.mark.parametrize("hresult", (0, -2147467259))
-def test_windows_identity_uses_unicode_and_handles_native_api_failure(monkeypatch, caplog, hresult):
+def test_windows_identity_uses_unicode_and_handles_native_api_failure(
+    monkeypatch, caplog, hresult
+):
     setter = Mock(return_value=hresult)
-    loader = Mock(return_value=SimpleNamespace(SetCurrentProcessExplicitAppUserModelID=setter))
+    loader = Mock(
+        return_value=SimpleNamespace(SetCurrentProcessExplicitAppUserModelID=setter)
+    )
     monkeypatch.setattr(identity, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(ctypes, "WinDLL", loader, raising=False)
 
@@ -32,13 +35,17 @@ def test_windows_identity_uses_unicode_and_handles_native_api_failure(monkeypatc
 
 def test_missing_windows_shell_api_is_nonfatal(monkeypatch, caplog):
     monkeypatch.setattr(identity, "sys", SimpleNamespace(platform="win32"))
-    monkeypatch.setattr(ctypes, "WinDLL", Mock(side_effect=OSError("missing shell API")), raising=False)
+    monkeypatch.setattr(
+        ctypes, "WinDLL", Mock(side_effect=OSError("missing shell API")), raising=False
+    )
     assert not identity._configure_windows_taskbar()
     assert "Windows taskbar identity" in caplog.text
 
 
 def test_other_platforms_do_not_load_windows_dll(monkeypatch):
-    loader = Mock(side_effect=AssertionError("Windows DLL requested on another platform"))
+    loader = Mock(
+        side_effect=AssertionError("Windows DLL requested on another platform")
+    )
     monkeypatch.setattr(identity, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(ctypes, "WinDLL", loader, raising=False)
     assert not identity._configure_windows_taskbar()
@@ -46,9 +53,11 @@ def test_other_platforms_do_not_load_windows_dll(monkeypatch):
 
 
 @pytest.mark.parametrize("hresult", (0, -2147467259))
-def test_windows_identity_precedes_qt_and_icons_render_at_taskbar_sizes(hresult, tmp_path):
+def test_windows_identity_precedes_qt_and_icons_render_at_taskbar_sizes(
+    hresult, tmp_path
+):
     # The native Windows function is simulated; SVG loading and rendering are real.
-    code = '''
+    code = """
 import ctypes, json, os
 from types import SimpleNamespace
 from PySide6.QtWidgets import QApplication
@@ -76,17 +85,20 @@ for size in (16, 32, 48, 256, 512, 1024):
     assert image.pixelColor(size // 2, size // 5).alpha() > 0
     assert image.pixelColor(0, 0).alpha() == 0
 print(json.dumps({"identity_before_qt": True, "svg_rendered": True}))
-'''
+"""
     environment = {
         **os.environ,
         "QT_QPA_PLATFORM": "offscreen",
         "MORPHOPT_TEST_HRESULT": str(hresult),
         "XDG_DATA_HOME": str(tmp_path / "data"),
     }
-    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
+    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "python")
     completed = subprocess.run(
-        [sys.executable, "-c", code], env=environment, capture_output=True,
-        text=True, timeout=30,
+        [sys.executable, "-c", code],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     assert completed.returncode == 0, completed.stderr
     assert json.loads(completed.stdout.splitlines()[-1])["identity_before_qt"]
@@ -94,7 +106,7 @@ print(json.dumps({"identity_before_qt": True, "svg_rendered": True}))
 
 
 def test_linux_command_line_windows_inherit_svg_without_desktop_registration(tmp_path):
-    code = '''
+    code = """
 import json
 from types import SimpleNamespace
 from PySide6.QtWidgets import QApplication, QDialog, QMainWindow
@@ -111,16 +123,19 @@ for window in (QMainWindow(), QDialog()):
     assert image.pixelColor(32, 12).alpha() > 0
     assert image.pixelColor(0, 0).alpha() == 0
 print(json.dumps({"svg_inherited": True}))
-'''
+"""
     environment = {
         **os.environ,
         "QT_QPA_PLATFORM": "offscreen",
         "XDG_DATA_HOME": str(tmp_path / "data"),
     }
-    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
+    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "python")
     completed = subprocess.run(
-        [sys.executable, "-c", code], env=environment, capture_output=True,
-        text=True, timeout=30,
+        [sys.executable, "-c", code],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     assert completed.returncode == 0, completed.stderr
     assert json.loads(completed.stdout.splitlines()[-1])["svg_inherited"]

@@ -1,0 +1,5 @@
+#pragma once
+namespace morphopt
+{
+    inline constexpr char objective_script[] = R"MORPHOPT(@objective_script@)MORPHOPT";
+}

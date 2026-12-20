@@ -4,16 +4,24 @@ import subprocess
 import sys
 
 import pytest
+from morphopt.ui.app import create_application
+from morphopt.ui.i18n import localization, set_locale
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QDial, QDoubleSpinBox, QFontComboBox,
-    QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget,
+    QComboBox,
+    QDateEdit,
+    QDial,
+    QDoubleSpinBox,
+    QFontComboBox,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
 )
-
-from morphopt.ui.app import create_application
-from morphopt.ui.i18n import localization, set_locale
 
 
 @pytest.fixture(scope="module")
@@ -27,18 +35,26 @@ def app():
 def send_wheel(app, widget, *, pixels=False):
     position = widget.rect().center()
     event = QWheelEvent(
-        QPointF(position), QPointF(widget.mapToGlobal(position)),
-        QPoint(0, -30) if pixels else QPoint(), QPoint(0, -120),
-        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        QPointF(position),
+        QPointF(widget.mapToGlobal(position)),
+        QPoint(0, -30) if pixels else QPoint(),
+        QPoint(0, -120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
         Qt.ScrollPhase.ScrollUpdate if pixels else Qt.ScrollPhase.NoScrollPhase,
         False,
     )
     app.sendEvent(widget, event)
 
 
-@pytest.mark.parametrize("kind", ["combo", "editable_combo", "font", "integer", "decimal", "slider", "dial", "date"])
+@pytest.mark.parametrize(
+    "kind",
+    ["combo", "editable_combo", "font", "integer", "decimal", "slider", "dial", "date"],
+)
 @pytest.mark.parametrize("focused", [False, True])
-def test_wheel_preserves_focused_and_unfocused_values_and_scrolls_page(app, kind, focused):
+def test_wheel_preserves_focused_and_unfocused_values_and_scrolls_page(
+    app, kind, focused
+):
     area = QScrollArea()
     content = QWidget()
     layout = QVBoxLayout(content)
@@ -59,8 +75,10 @@ def test_wheel_preserves_focused_and_unfocused_values_and_scrolls_page(app, kind
         changed = control.dateChanged
     else:
         control = {
-            "integer": QSpinBox, "decimal": QDoubleSpinBox,
-            "slider": QSlider, "dial": QDial,
+            "integer": QSpinBox,
+            "decimal": QDoubleSpinBox,
+            "slider": QSlider,
+            "dial": QDial,
         }[kind]()
         control.setValue(50)
         value = control.value
@@ -119,7 +137,7 @@ def test_keyboard_and_explicit_scrollbar_wheel_still_work(app):
 def test_one_application_filter_survives_garbage_collection():
     # Repeated full initialization belongs in a fresh application: earlier
     # tests may have many live plots subscribed to font/theme updates.
-    code = '''
+    code = """
 import gc
 from PySide6.QtCore import QObject
 from morphopt.ui.app import create_application
@@ -127,8 +145,10 @@ app = create_application([])
 create_application([])
 gc.collect()
 assert len(app.findChildren(QObject, "wheelInputFilter")) == 1
-'''
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=30
+    )
     assert result.returncode == 0, result.stderr
 
 

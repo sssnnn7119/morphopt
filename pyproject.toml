@@ -1,56 +1,51 @@
 [build-system]
-requires = ["setuptools>=70.1"]
+requires = ["setuptools>=70.1", "cmake>=3.24", "torch==2.9.1", "torchfea==2.0.5", "cpgeo==2.1.7"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "morphopt"
-version = "4.2.0"
-description = "A morphing optimization framework using PyTorch and torchfea."
+version = "5.0.0.dev0"
+description = "Differentiable shape and topology optimization with the MorphOpt desktop app and native CLI"
 readme = "README.md"
 requires-python = ">=3.12"
+classifiers = [
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS :: MacOS X",
+]
 dependencies = [
     "torch==2.9.1",
-    "numpy>=2.0.0",
-    "psutil>=5.9",
-    "pyside6>=6.8.0",
+    "torchfea==2.0.5",
+    "cpgeo==2.1.7",
+    "numpy>=2.0",
+    "PySide6-Essentials>=6.8,<7",
     "pyvista>=0.47.1",
     "pyvistaqt>=0.11.3",
-    "vtk>=9.6.1",
-    "gmsh>=4.15.0",
-    "cadquery-ocp>=8.0.1.1.0",
-    "tabulate>=0.9.0",
-    "imageio>=2.37.3",
-    "fonttools>=4.0",
-    "bspmap>=1.0.4",
-    "torchfea>=2.0.2, <3",
-    "torchfea_cad>=0.1.0",
-    "trimesh>=4.11.5",
-    "networkx>=3.6.1",
-    "scipy>=1.17.1",
-    "cpgeo>=2.1.4",
+    "vtk>=9.6.1,<10",
+    "cadquery-ocp>=8.0.1.1",
+    "scipy>=1.13",
+    "matplotlib>=3.8",
+    "fonttools>=4",
+    "imageio>=2.37",
+    "pillow>=10",
 ]
 
 [project.scripts]
-# console entry for the graphical UI (after `pip install morphopt`)
+morphopt = "morphopt.cli:main"
 morphopt-ui = "morphopt.ui:run_app"
 
-[project.optional-dependencies]
-# Install with: python -m pip install -e ".[test]"
-test = [
-    "pytest>=8.0",
-]
+[tool.setuptools]
+include-package-data = false
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["src"]
-addopts = "-ra"
-
-[tool.ruff.lint]
-extend-select = ["RUF022"]
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["morphopt", "morphopt.*"]
+namespaces = false
 
 [tool.setuptools.package-data]
-"morphopt.ui" = [
-    "locales/*.json",
-    "theme/styles/*.qss",
-    "assets/*.svg",
-]
+morphopt = ["py.typed"]
+"morphopt.ui" = ["locales/*.json", "theme/styles/*.qss", "assets/*.svg"]
+
+[tool.pytest.ini_options]
+pythonpath = ["python"]
+testpaths = ["tests/python", "tests/ui"]
