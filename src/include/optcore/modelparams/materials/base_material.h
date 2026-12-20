@@ -41,6 +41,13 @@ namespace morphopt
         /// @param[in] p_step Completed outer step.
         virtual void save([[maybe_unused]] const std::filesystem::path &p_folder, [[maybe_unused]] int p_step) const {}
 
+        /// Copy a solid block's connectivity and independent energies without material assignments.
+        ///
+        /// @param[in] p_block Immutable source block.
+        /// @return Mutable block of the original element family.
+        [[nodiscard]] static torchfea::api::ElementDefinition copy_mesh(
+            const torchfea::api::ElementDefinition &p_block);
+
     protected:
         /// Define a material assignment.
         ///

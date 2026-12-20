@@ -22,7 +22,9 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 
 ### Python 启动器
 
-安装 MorphOpt 会同时提供桌面界面 `morphopt-ui`、命令行 `morphopt` 和 Python 启动器。三者共用同一个 C++ 可执行文件。请使用 Python 3.12 及以上版本和 PyTorch 2.9.1。pip 会在同一 Python 环境中自动安装 `torchfea` 和 `cpgeo`。[发布的 wheel](.github/CI.md) 中的命令行程序动态链接这两个包提供的共享库，静态链接 Qhull。桌面界面使用 PyVista 和 VTK 渲染。三个平台都支持 CPU，Windows 和 Linux 使用 CUDA 时需要相应的 PyTorch 和驱动。
+安装 MorphOpt 后会得到两个独立的 C++ 程序。桌面程序 `morphopt-ui` 使用 Qt 6 和 VTK，优化内核 `morphopt` 负责检查、计算和续算。桌面程序通过子进程调用内核。Python 启动器负责定位程序和动态库，可以在终端或 Jupyter 中直接打开窗口。
+
+请使用 Python 3.12 及以上版本和 PyTorch 2.9.1。pip 自动安装 `torchfea` 和 `cpgeo`。三个平台都支持 CPU，Windows 和 Linux 使用 CUDA 时需要相应的 PyTorch 和驱动。默认安装包含原生桌面程序，可用于编辑任务、查看结果和导出数据。
 
 从软件源安装已发布的版本时，运行 `python -m pip install morphopt`。要使用当前仓库中的开发版，请先按[源码构建说明](#从源码构建)准备原生依赖，再在仓库根目录运行以下命令。
 
@@ -38,6 +40,20 @@ morphopt-ui
 morphopt-ui example/03_bending_actuator_python.morph
 morphopt-ui --result /path/to/run
 ```
+
+以下三行分别打开空白编辑器、指定的任务文件和优化结果目录。根据需要选用其中一行。
+
+```python
+import morphopt
+
+morphopt.open_ui()
+morphopt.open_ui(task="example/03_bending_actuator.morph")
+viewer = morphopt.open_ui(result_dir="/path/to/run")
+```
+
+传入包含 `log/` 和 `scripts/` 的单次运行目录。结果页自动选中最新完成的迭代步。每次调用立即返回 `subprocess.Popen` 对象，需要等待窗口关闭时调用 `viewer.wait()`。
+
+桌面程序直接编辑 `.morph` 文件并读取结果目录。CAD 和 INP 预览、任务校验、优化、有限元分析以及 STEP 和 INP 导出会启动独立的 `morphopt` 进程。
 
 在模型树中编辑几何、材料、载荷、求解分组和更新策略。代码页实时显示当前任务的 JSON。目标函数可以组合参考点响应和 Python 变量。为每个 Python 变量选择内嵌脚本或外部 `.py` 文件，再填写函数名、使用的工况和所需的载荷雅可比列。可参考[弯曲算例](example/03_bending_actuator_python.morph)。请只运行可信脚本。
 
@@ -237,7 +253,7 @@ run_dir=outputs/03_bending_actuator/03_bending_actuator_TYYYYMMDD_HHMMSS
 git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
 cd MorphOpt
 python -m pip install torch==2.9.1 torchfea==2.0.5 cpgeo==2.1.7
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMORPHOPT_BUILD_UI=OFF \
     -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
 cmake --build build --config Release --target morphopt -j 4
 ```
@@ -249,7 +265,7 @@ cmake --build build --config Release --target morphopt -j 4
 将 `TORCHFEA_PREFIX` 和 `CPGEO_PREFIX` 设为各自的 CMake 安装前缀，`LIBTORCH_ROOT` 设为与 TorchFEA 构建时版本和 ABI 匹配的 LibTorch SDK。MorphOpt 和 TorchFEA 共享 ATen 张量及其自动微分图。以下命令可替换上面的配置步骤。
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMORPHOPT_BUILD_UI=OFF \
     -DCMAKE_PREFIX_PATH="$TORCHFEA_PREFIX;$CPGEO_PREFIX" \
     -DLIBTORCH_ROOT="$LIBTORCH_ROOT"
 ```
@@ -262,6 +278,20 @@ cmake --install build --config Release --component morphopt --prefix "$INSTALL_P
 
 直接运行已安装或已归档的程序时，将 TorchFEA、CPGEO、LibTorch 等动态库所在目录加入系统搜索路径。Windows 使用 `PATH`，Linux 使用 `LD_LIBRARY_PATH`，macOS 使用 `DYLD_LIBRARY_PATH`。使用 CUDA 需准备对应的 PyTorch 或 LibTorch 和兼容的驱动。TorchFEA 在运行时按需加载 Gmsh 和 MKL。弯曲算例需要 Gmsh 4.15。如需指定库文件，可将 `TORCHFEA_GMSH_LIBRARY` 和 `PYPARDISO_MKL_RT` 设为相应文件的完整路径。未找到 MKL PARDISO 时，TorchFEA 可使用 Eigen SparseLU。
 
+### 构建原生桌面程序
+
+在上述内核依赖之外，还需要 Ninja 和平台图形开发库。Linux 需要 X11、XCB、XKB、字体和 OpenGL 开发包，完整列表见[发布工作流](.github/workflows/release.yml)。以下命令构建两个程序。首次配置会下载校验过的 Qt Base、Qt SVG 和 VTK 源码并编译，建议为中间文件预留约 10 GB 空间。
+
+```sh
+cmake -G Ninja -S . -B build-desktop -DCMAKE_BUILD_TYPE=Release \
+    -DMORPHOPT_BUILD_UI=ON -DMORPHOPT_STATIC_UI=ON \
+    -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+cmake --build build-desktop --target morphopt_package -j 4
+./build-desktop/morphopt-ui example/03_bending_actuator.morph
+```
+
+[桌面源码](src/ui/)和[构建脚本](cmake/BuildDesktopSDK.cmake)随源码包提供。重复构建时可用 `-DMORPHOPT_UI_SDK=/path/to/prefix` 指向已安装的静态 SDK。要用本地修改的 Qt 重新链接，在新的构建目录使用同一命令并指定该 SDK。也可以使用 `-DMORPHOPT_STATIC_UI=OFF`，通过 `CMAKE_PREFIX_PATH` 指定现有的 Qt 6 和启用了 Qt 支持的 VTK。单独运行程序时将两者放在同一目录，并配置上面列出的运行时依赖。
+
 ### 从源码安装 Python 包
 
 在仓库根目录运行以下命令，第一条用于可编辑安装，第二条用于构建 wheel。
@@ -271,25 +301,28 @@ python -m pip install -e .
 python -m pip wheel --no-deps --wheel-dir dist .
 ```
 
-桌面界面、后处理和 Python 自定义目标函数直接导入当前环境中安装的包。`torchfea` 和 `cpgeo` 各自提供所需的原生动态库。可通过 `MORPHOPT_BUILD_DIRECTORY` 指定打包使用的构建目录。运行时，启动器会定位所需的动态库，也可以通过 `MORPHOPT_EXECUTABLE` 指定替代包内程序的可执行文件。
+打包默认使用静态桌面 SDK。可设置环境变量 `MORPHOPT_UI_SDK` 复用上一步的 `build-desktop/desktop-sdk/install`，用 `MORPHOPT_BUILD_DIRECTORY` 指定 CMake 构建目录。运行时可用 `MORPHOPT_EXECUTABLE` 和 `MORPHOPT_UI_EXECUTABLE` 分别指定内核和桌面程序。
 
 如需使用尚未发布的本地版本，先在同一环境里安装构建工具、匹配的 PyTorch 和两个依赖包。下面假设三个仓库在同一父目录，依赖版本与 [pyproject.toml](pyproject.toml) 一致。关闭构建隔离可以直接使用刚安装的 SDK。
 
 ```sh
-python -m pip install "setuptools>=70.1" "cmake>=3.24" wheel torch==2.9.1
+python -m pip install "setuptools>=70.1" "cmake>=3.24" ninja wheel torch==2.9.1
 python -m pip install --no-build-isolation -e ../cpgeo -e ../torchfea
 python -m pip install --no-build-isolation -e .
 ```
 
 ## 测试
 
-[单元测试](tests/unit/)的目录结构与 [src/kernel/](src/kernel/) 一致。[集成测试](tests/morphopt/)覆盖任务校验、梯度、优化和续算。运行 Python 和界面测试前，请完成可编辑安装并安装 pytest。
+[单元测试](tests/unit/)的目录结构与 [src/kernel/](src/kernel/) 一致。[集成测试](tests/morphopt/)覆盖任务校验、梯度、优化和续算。[原生界面测试](tests/ui/)覆盖编辑、渲染、结果浏览和进程控制。如需独立校验已保存的 VTK 文件，请用 `python -m pip install "pyvista>=0.47.1"` 安装测试依赖。
 
 ```sh
 cmake --build build -j 4
 ctest --test-dir build -L unit --output-on-failure
 ctest --test-dir build -L morphopt -LE ral --output-on-failure
-python -m pytest tests/python tests/ui
+python -m unittest discover -s tests/python
+cmake -S . -B build-desktop -DMORPHOPT_TEST_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+cmake --build build-desktop -j 4
+ctest --test-dir build-desktop -L desktop --output-on-failure
 ```
 
 测试 Python 回调和归档回读时，请使用已安装 MorphOpt 的解释器。完整算例测试默认读取 [example/](example/) 下的五份任务。如需测试另一组同名文件，可以在 CMake 配置时指定 `-DMORPHOPT_TASK_DIR=/path/to/optimization`。

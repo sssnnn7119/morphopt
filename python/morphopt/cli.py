@@ -20,22 +20,26 @@ _MKL = {
 }
 
 
-def _executable() -> Path:
-    """Locate the native CLI without searching PATH for the Python entry point.
+def _executable(*, desktop: bool = False) -> Path:
+    """Locate a native program without searching PATH for the Python entry point.
+
+    Args:
+        desktop: Select the desktop application instead of the optimization engine.
 
     Returns:
         The explicit executable or the binary installed with this package.
     """
-    if override := os.environ.get("MORPHOPT_EXECUTABLE"):
+    variable = "MORPHOPT_UI_EXECUTABLE" if desktop else "MORPHOPT_EXECUTABLE"
+    if override := os.environ.get(variable):
         return Path(override).expanduser().absolute()
     package = Path(__file__).resolve().parent
-    name = "morphopt.exe" if sys.platform == "win32" else "morphopt"
+    name = "morphopt-ui" if desktop else "morphopt"
+    if sys.platform == "win32":
+        name += ".exe"
     binary = package / "bin" / name
     if binary.is_file():
         return binary
-    raise FileNotFoundError(
-        "Install morphopt or set MORPHOPT_EXECUTABLE to the native CLI"
-    )
+    raise FileNotFoundError(f"Install morphopt or set {variable} to the native {name}")
 
 
 def _runtime_library(
@@ -127,19 +131,51 @@ def _environment(binary: Path | None = None) -> dict[str, str]:
         sys.platform, "LD_LIBRARY_PATH"
     )
     paths = [str(path) for path in dict.fromkeys(libraries)]
+    if binary and binary.stem == "morphopt-ui":
+        # User scripts inherit the Python environment without the native loader overrides.
+        env["MORPHOPT_SCRIPT_LIBRARY_PATH"] = os.environ.get(search, "")
     if previous := env.get(search):
         paths.append(previous)
     env[search] = os.pathsep.join(paths)
     return env
 
 
-def main() -> NoReturn:
+def open_ui(
+    result_dir: str | Path | None = None, *, task: str | Path | None = None
+) -> subprocess.Popen[bytes]:
+    """Open a native MorphOpt window in a separate process.
+
+    Args:
+        result_dir: Optimization directory to view. Omit to open the task editor.
+        task: Optional .morph task to edit. Mutually exclusive with result_dir.
+
+    Returns:
+        Running desktop process. Call wait() on it to block until the window closes.
+    """
+    args: list[str] = []
+    if result_dir is not None:
+        if task is not None:
+            raise ValueError("Choose either result_dir or task")
+        folder = Path(result_dir).expanduser().resolve(strict=True)
+        if not folder.is_dir():
+            raise NotADirectoryError(folder)
+        args = ["--result", str(folder)]
+    elif task is not None:
+        source = Path(task).expanduser().resolve(strict=True)
+        if not source.is_file():
+            raise IsADirectoryError(source)
+        args = [str(source)]
+    binary = _executable(desktop=True)
+    return subprocess.Popen([binary, *args], env=_environment(binary))
+
+
+def main(*, desktop: bool = False) -> NoReturn:
     """Forward the original command line and signals to the C++ executable.
 
     Returns:
         Never returns. The launcher forwards the native exit status.
     """
-    binary = _executable()
+    binary = _executable(desktop=True) if desktop else _executable()
     env = _environment(binary)
     if sys.platform == "win32":
         # Let subprocess quote Windows arguments and wait for the actual solver.
@@ -147,7 +183,7 @@ def main() -> NoReturn:
         # SystemExit expects a signed C long. Keep all 32 bits of Windows loader errors.
         code = result.returncode
         raise SystemExit(code if code < 2**31 else code - 2**32)
-    os.execve(binary, ["morphopt", *sys.argv[1:]], env)
+    os.execve(binary, [binary.name, *sys.argv[1:]], env)
 
 
 def check(task: str | Path) -> None:

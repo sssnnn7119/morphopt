@@ -203,16 +203,48 @@ namespace morphopt
         return points;
     }
 
+    cpgeo::api::CPGEO CPGEOSurface::load_checkpoint(const Arrays &p_arrays)
+    {
+        cpgeo::api::SurfaceOptions options;
+        auto &group = options.m_constraints;
+        const cpgeo::api::MeshView controls{values<double>(p_arrays.at("control_points"), {3}),
+                                            values<int32_t>(p_arrays.at("cp_faces"), {3})};
+        const auto reference = values<double>(p_arrays.at("reference_nodes"), {3});
+        detail::require(reference.size() == controls.m_vertices.size(), "Mismatched CPGEO reference nodes");
+        options.m_influence_count = p_arrays.at("knot_influence_num").item<int64_t>();
+        if (p_arrays.contains("fixed_control_indices"))
+        {
+            const auto fixed = values<int32_t>(p_arrays.at("fixed_control_indices"), {});
+            group.m_fixed_control_indices.assign(fixed.begin(), fixed.end());
+        }
+        cpgeo::api::SymmetryMapView map;
+        if (p_arrays.contains("symmetry_generators"))
+        {
+            const auto &direction = p_arrays.at("primary_direction");
+            detail::require(direction.numel() == 3, "Invalid CPGEO primary direction");
+            const auto generators = values<double>(p_arrays.at("symmetry_generators"), {3, 4});
+            group.m_generators.assign(generators.begin(), generators.end());
+            group.m_spacing = p_arrays.at("symmetry_spacing").item<double>();
+            std::copy_n(direction.data_ptr<double>(), 3, group.m_primary_direction.begin());
+            group.m_min_triangle_angle_degrees = p_arrays.at("min_triangle_angle_degrees").item<double>();
+            group.m_max_normal_angle_degrees = p_arrays.at("max_normal_angle_degrees").item<double>();
+            map.m_relations = values<int32_t>(p_arrays.at("correspondence"), {3});
+            map.m_transforms = values<double>(p_arrays.at("transforms"), {3, 4});
+            map.m_fixed_count = group.m_fixed_control_indices.size();
+        }
+        return cpgeo::api::CPGEO(controls, options, reference, map);
+    }
+
     void CPGEOSurface::reinitialize(const std::filesystem::path &p_checkpoint)
     {
         // Restored meshes use the same support-area criterion as subsequent iterations.
         this->m_rebuilt = !this->m_model && p_checkpoint.empty();
         if (!this->m_model)
         {
-            cpgeo::api::SurfaceOptions options;
-            auto &group = options.m_constraints;
             if (p_checkpoint.empty())
             {
+                cpgeo::api::SurfaceOptions options;
+                auto &group = options.m_constraints;
                 detail::require(!this->m_initial.m_vertices.empty(),
                                 "Initial control mesh already consumed: " + this->m_name);
                 options.m_influence_count = std::min(options.m_influence_count, this->m_initial.m_vertices.size() - 1);
@@ -228,33 +260,7 @@ namespace morphopt
             }
             else
             {
-                const auto arrays = load_npz(p_checkpoint);
-                const cpgeo::api::MeshView controls{values<double>(arrays.at("control_points"), {3}),
-                                                    values<int32_t>(arrays.at("cp_faces"), {3})};
-                const auto reference = values<double>(arrays.at("reference_nodes"), {3});
-                detail::require(reference.size() == controls.m_vertices.size(), "Mismatched CPGEO reference nodes");
-                options.m_influence_count = arrays.at("knot_influence_num").item<int64_t>();
-                if (arrays.contains("fixed_control_indices"))
-                {
-                    const auto fixed = values<int32_t>(arrays.at("fixed_control_indices"), {});
-                    group.m_fixed_control_indices.assign(fixed.begin(), fixed.end());
-                }
-                cpgeo::api::SymmetryMapView map;
-                if (arrays.contains("symmetry_generators"))
-                {
-                    const auto &direction = arrays.at("primary_direction");
-                    detail::require(direction.numel() == 3, "Invalid CPGEO primary direction");
-                    const auto generators = values<double>(arrays.at("symmetry_generators"), {3, 4});
-                    group.m_generators.assign(generators.begin(), generators.end());
-                    group.m_spacing = arrays.at("symmetry_spacing").item<double>();
-                    std::copy_n(direction.data_ptr<double>(), 3, group.m_primary_direction.begin());
-                    group.m_min_triangle_angle_degrees = arrays.at("min_triangle_angle_degrees").item<double>();
-                    group.m_max_normal_angle_degrees = arrays.at("max_normal_angle_degrees").item<double>();
-                    map.m_relations = values<int32_t>(arrays.at("correspondence"), {3});
-                    map.m_transforms = values<double>(arrays.at("transforms"), {3, 4});
-                    map.m_fixed_count = group.m_fixed_control_indices.size();
-                }
-                this->m_model.emplace(controls, options, reference, map);
+                this->m_model.emplace(load_checkpoint(load_npz(p_checkpoint)));
             }
             this->m_initial = {};
             this->m_fixed = {};

@@ -35,6 +35,11 @@ namespace morphopt
         /// @return Part ready for shared ownership by the geometry collection.
         static std::shared_ptr<Part> parse_part(const Json &p_part, const Json &p_updates = Json::array());
 
+        /// Decode the CAD history for both interactive previews and volume meshing.
+        /// @param[in] p_part CAD part with ordered operations and resolved STEP paths.
+        /// @return TorchFEA document without a tetrahedral mesh.
+        static torchfea::api::CADHistory parse_cad(const Json &p_part);
+
     private:
         Json m_document;                   ///< Device-independent task definition.
         std::filesystem::path m_directory; ///< Base directory for task-relative files.

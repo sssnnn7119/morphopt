@@ -1,4 +1,4 @@
-"""Verify genuine bending solves, checkpoint recovery and the archive reader contract."""
+"""Verify bending solves, checkpoint recovery and the native result files."""
 
 import csv
 import json
@@ -12,7 +12,6 @@ import numpy as np
 import pyvista as pv
 import torchfea
 from cpgeo import CPGEO
-from morphopt.postprocess import export_design_components
 
 EXECUTABLE = "morphopt.exe" if os.name == "nt" else "morphopt"
 
@@ -231,13 +230,12 @@ def run(
                     in log
                 )
         verify(root, 1)
-        outputs = export_design_components(
-            str(root),
-            1,
-            str(folder / "export"),
-            [{"category": "Part", "name": "actuator", "mode": "all_surfaces"}],
-        )
-        assert len(outputs) == 2 and all(pv.read(file).n_cells for file in outputs)
+        # The first displayed iteration uses the two surfaces before the first update.
+        for index in range(2):
+            checkpoint = root / f"log/geometry/actuator/Surface-{index}_iter-0.npz"
+            output = folder / f"surface_{index}.step"
+            subprocess.run([binary, "step", checkpoint, output], check=True)
+            assert b"MANIFOLD_SOLID_BREP" in output.read_bytes()
         return
     variable = variables["objective"]
     marker = folder / "fail_once"

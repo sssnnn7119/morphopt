@@ -221,6 +221,17 @@ namespace morphopt
         }
     }
 
+    void ContourMesh::save(const fs::path &p_path) const
+    {
+        DataSet data;
+        auto fields = data.array("U", 3, m_displacements.data(), m_displacements.size());
+        for (const auto &[name, values] : m_fields)
+        {
+            fields += data.array(name, 1, values.data(), values.size());
+        }
+        data.mesh(p_path, m_points.data(), m_points.size() / 3, m_triangles.data(), m_triangles.size() / 3, 3, fields);
+    }
+
     void save_snapshot(const Params &p_params, ObjectiveFunction &p_objective, const fs::path &p_log, int p_step)
     {
         const auto stem = std::format("iteration_{:06}", p_step);

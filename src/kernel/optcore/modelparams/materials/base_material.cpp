@@ -17,6 +17,13 @@ namespace morphopt
                                                                     const torchfea::api::MaterialDefinition &p_law,
                                                                     const std::string &p_name)
     {
+        auto block = copy_mesh(p_block);
+        block.add_material(p_law, p_name);
+        return block;
+    }
+
+    torchfea::api::ElementDefinition BaseMaterial::copy_mesh(const torchfea::api::ElementDefinition &p_block)
+    {
         using torchfea::api::ElementDefinition;
         const auto connectivity = to_aten(p_block.get_connectivity());
         const std::span rows(connectivity.const_data_ptr<int64_t>(), static_cast<std::size_t>(connectivity.numel()));
@@ -49,7 +56,6 @@ namespace morphopt
             }
             throw std::invalid_argument("Unsupported solid element: " + type);
         }();
-        block.add_material(p_law, p_name);
         for (std::size_t i = 0; i < p_block.get_energy_count(); ++i)
         {
             const auto name = p_block.get_energy_name(i);

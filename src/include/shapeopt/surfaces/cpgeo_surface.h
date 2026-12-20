@@ -3,6 +3,7 @@
 #include "shapeopt/mesh_io.h"
 #include "shapeopt/surfaces/base_surface.h"
 #include "shapeopt/surfaces/cpgeo_constraints.h"
+#include "utils/npz.h"
 
 #include <array>
 #include <filesystem>
@@ -73,6 +74,12 @@ namespace morphopt
         ///
         /// @return Sorted bottom and head node indices, empty for an uncapped surface.
         [[nodiscard]] Caps cap_nodes() const override;
+
+        /// Restore the exact archived surface before any optimization-specific remeshing.
+        ///
+        /// @param[in] p_arrays Numeric fields in a CPGEO checkpoint.
+        /// @return A surface with the archived controls, reference knots and symmetry map.
+        [[nodiscard]] static cpgeo::api::CPGEO load_checkpoint(const Arrays &p_arrays);
 
         /// Build, restore or refresh the surface and its volume boundary samples.
         ///

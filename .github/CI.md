@@ -10,7 +10,9 @@
 
 Pull requests to `main` or `develop`, merge queues, pushes to `main`, version tags and manual runs trigger validation. Protect the release branch with the aggregate **CI** check.
 
-Each job checks package metadata, CLI and UI entry points, desktop resources and loading the bending task. It runs a CPU optimization and resumes from a checkpoint with the installed wheel. CTest covers the native unit tests, all five example definitions, Python objectives, sensitivities and archive recovery. The full UI suite and full-resolution optimizations remain available locally.
+Each platform builds and tests two executables, `morphopt` and `morphopt-ui`. The installed-wheel test checks their native dependencies, opens the bending task with a Python objective, runs a small CPU optimization and opens its result directory at iteration 1. Both desktop checks use `--check` and the Qt offscreen platform. CI installs PyVista only after testing the Python launchers and native desktop. Integration tests use it to read the VTK snapshots independently. CTest also covers the native unit tests, all five example definitions, Python objectives, sensitivities and archive recovery. Full-resolution optimizations remain available locally.
+
+The desktop statically links the reduced Qt and VTK builds from [BuildDesktopSDK.cmake](../cmake/BuildDesktopSDK.cmake). On a cache miss, CI builds them in a temporary folder and removes the intermediate objects before installing PyTorch. It caches only `build/desktop-sdk/install`, keyed by runner OS, CPU architecture and the two desktop SDK CMake files. The first build and wheel packaging both use `MORPHOPT_UI_SDK` with `MORPHOPT_STATIC_UI=ON`. On Linux the runner installs the XCB, XKB, font and OpenGL development packages required by the native display backend.
 
 Local builds and CI install the SDK wheels pinned in [pyproject.toml](../pyproject.toml). [CMake](../cmake/Dependencies.cmake) links the CLI against the shared libraries in those packages and links Qhull statically. The Linux repair step leaves TorchFEA, CPGEO and LibTorch external. The installed-wheel check verifies the imports and runs the packaged CLI. Publish the matching SDK wheels on all three platforms before releasing MorphOpt.
 
@@ -22,7 +24,9 @@ To release MorphOpt, update `project.version` in `pyproject.toml` and push the m
 
 ## 中文说明
 
-工作流从同一份源码包分别构建 Linux x64、Windows x64 和 macOS arm64 的 wheel。每个平台安装自己的 wheel，验证桌面窗口加载任务、命令行、CPU 优化和续算，并运行内核单元测试、五个算例的定义检查及小规模联调测试。完整 UI 测试和原始网格算例可在本地运行。
+工作流从同一份源码包分别构建 Linux x64、Windows x64 和 macOS arm64 的 wheel。每个平台安装自己的 wheel，检查 `morphopt` 和 `morphopt-ui` 的动态依赖。桌面程序通过 `--check` 离屏加载含 Python 目标函数的弯曲任务，再打开一次小规模 CPU 优化的结果目录并核对第 1 步。Python 启动器和原生桌面测试通过后，CI 单独安装 PyVista，供集成测试独立读取并校验 VTK 快照。CTest 还覆盖内核单元测试、五个算例的定义、Python 目标函数、灵敏度和续算。原始网格的完整优化可在本地运行。
+
+桌面程序静态链接精简的 Qt 和 VTK。首次运行时，[BuildDesktopSDK.cmake](../cmake/BuildDesktopSDK.cmake) 在临时目录编译这两个库，随后清理中间产物，再安装 PyTorch。CI 按操作系统、处理器架构和两份桌面 SDK 构建脚本的内容缓存 `build/desktop-sdk/install`。源码编译和 wheel 打包统一使用 `MORPHOPT_UI_SDK` 指向该目录并启用 `MORPHOPT_STATIC_UI=ON`。Linux 额外安装 XCB、XKB、字体和 OpenGL 开发包。
 
 本地和 CI 使用 [pyproject.toml](../pyproject.toml) 锁定的 SDK wheel。[CMake](../cmake/Dependencies.cmake) 动态链接两个包中的共享库，并静态链接 Qhull。Linux 打包时将 TorchFEA、CPGEO 和 LibTorch 保留为外部依赖。安装测试检查动态库依赖并运行打包后的程序。发布 MorphOpt 前应先发布三个平台对应版本的 SDK wheel。
 

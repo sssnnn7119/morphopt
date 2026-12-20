@@ -33,14 +33,14 @@
 | [`utils/tensor`](../src/include/utils/tensor.h)、[`utils/npz`](../src/include/utils/npz.h) | 在 LibTorch 和 TorchFEA 之间共享张量，读写 NumPy 数组存档 |
 | [`utils/platform`](../src/include/utils/platform.h)、[`utils/logging`](../src/include/utils/logging.h) | 处理路径编码、本地时间、可执行文件定位与文件原子替换，管理 MorphOpt 和 TorchFEA 的日志 |
 | [`utils/json`](../src/include/utils/json.h)、[`utils/validation`](../src/include/utils/validation.h) | 提供保留字段顺序的 JSON 类型和通用条件检查 |
-| [`python/morphopt/ui/`](../python/morphopt/ui/) | 用 PySide6 编辑任务、预览几何、启动优化和管理续算 |
-| [`python/morphopt/postprocess/`](../python/morphopt/postprocess/) | 读取结果目录、显示物理场、导出几何和历史动画 |
+| [`src/ui/`](../src/ui/) | 独立的 Qt Widgets 桌面程序。模型、编辑器、三维视口和结果页分别放在 `model/`、`widgets/`、`visualization/` 和 `postprocess/` |
+| [`python/morphopt/cli.py`](../python/morphopt/cli.py) | 定位两个程序和运行时依赖，提供 `check`、`run`、`resume` 和 `open_ui` |
 
 [构建时](../README.zh-CN.md#从源码构建)，[CMake](../cmake/Dependencies.cmake) 用 `find_package` 查找 TorchFEA 与 CPGEO。两个 SDK 可由 [pyproject.toml](../pyproject.toml) 指定的 Python 包提供，也可以通过 `CMAKE_PREFIX_PATH` 指定独立 SDK 安装前缀。两种方式均通过 `TorchFEA::cpp` 和 `CPGEO::cpp` 使用纯头文件接口，运行时由各自的动态库执行 C API 调用。
 
 MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../src/include/utils/tensor.h) 在库之间移交 ATen 张量句柄，保留存储和自动微分图。使用独立 LibTorch SDK 时，请确保版本和 C++ ABI 与 TorchFEA 一致。灵敏度回调借用的定义、工况和装配视图只能在回调期间使用。
 
-控制网由 `cpgeo::api::CPGEO` 持有，形状子问题直接使用 `cpgeo::api::SurfaceSnapshot` 和 `cpgeo::api::BasisValue`。曲面检查点遵循 `CPGEO.save()` 的 NPZ 格式，`symmetry_generators` 和 `transforms` 都使用 3×4 仿射矩阵，前三列表示线性变换，最后一列表示平移。可直接用同一版 CPGEO 的 `CPGEO.load()` 读取。固定端盖的中心和半径由任务定义恢复。形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。NPZ 读写使用 MorphOpt 自带的 libzip 和 zlib。内核直接写出压缩的网格、位移与密度数据，无需链接 VTK。预览和图片导出由 Python 界面按需完成。命令行检查无需 GPU。
+控制网由 `cpgeo::api::CPGEO` 持有，形状子问题直接使用 `cpgeo::api::SurfaceSnapshot` 和 `cpgeo::api::BasisValue`。曲面检查点遵循 `CPGEO.save()` 的 NPZ 格式，`symmetry_generators` 和 `transforms` 都使用 3×4 仿射矩阵，前三列表示线性变换，最后一列表示平移。可直接用同一版 CPGEO 的 `CPGEO.load()` 读取。固定端盖的中心和半径由任务定义恢复。形状子问题使用 ATen 和自动微分，工况并行由 TorchFEA 调度。NPZ 读写使用 MorphOpt 自带的 libzip 和 zlib。内核直接写出压缩的网格、位移与密度数据，无需链接 VTK。预览和图片导出由 C++ 桌面程序按需完成。命令行检查无需 GPU。
 
 几何集合可注册多个部件，每个部件可定义多个实例。固定部件包括 CAD 历史、结构化六面体盒和 INP 网格。CAD 边界采用三角面网格，单元的二次插值由 TorchFEA 在初始化时展开。日志按实例记录展开后的节点数。界面选区仍引用原始部件上的命名节点集和面集。
 
@@ -48,13 +48,19 @@ MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../src/include/u
 
 ### 桌面界面
 
-通过 pip 安装 MorphOpt 时，pip 会自动安装 `torchfea` 和 `cpgeo`。桌面界面和后处理直接从当前解释器的环境中导入这两个包，各包自行加载相应的原生动态库。
+桌面程序 `morphopt-ui` 使用 Qt Widgets 和 VTK。内核程序 `morphopt` 链接 TorchFEA 和 CPGEO，保持无界面运行。两者通过 `QProcess`、任务文件、标准输出和结果目录通信。Python 中的 `morphopt.open_ui()` 打开编辑器，`morphopt.open_ui(result_dir)` 直接进入优化过程页，`morphopt.open_ui(task=path)` 载入任务。三种调用都返回子进程对象。
 
-用 `morphopt-ui example/03_bending_actuator_python.morph` 打开定义。编辑器的模型树、JSON 预览和运行输入共用同一份定义。点击运行时，界面为当前编辑状态创建临时任务文件，调用 `morphopt run`，从进程输出的 `Result:` 行取得本次结果路径。主设备和求解器设备只用于当次启动。导出 Python 脚本时，界面把调用 `morphopt.run` 的脚本、同名任务和 `morphopt_assets/` 放在同一目录。
+用 `morphopt-ui example/03_bending_actuator_python.morph` 打开定义。编辑器的模型树、JSON 预览和运行输入共用一份定义。点击运行时，界面将当前编辑状态写入临时任务，解析相对路径，再调用 `morphopt run`。界面从进程输出的 `Result:` 行取得本次结果路径。主设备和求解器设备随启动命令传入。导出 Python 启动脚本时，界面将脚本、同名任务和引用的 `morphopt_assets/` 放在同一目录。
 
-编辑器可以在材料和工况还未定义时预览部件。它将部件和相关几何更新配置交给 `morphopt mesh PART.json OUTPUT.tfea`，再通过 TorchFEA 读取模型中的节点、单元和命名集合。网格生成和正式优化使用同一套部件解析与初始化逻辑。
+定义页按参数预览 CPGEO 和 BSP 曲面。CAD 和 INP 部件通过 `morphopt preview PART.json OUTPUT.json` 取得预览网格及命名集合。优化过程页读取已保存的网格与物理场。桌面程序直接绘制图表和三维场景、导出图片和动画，导出 STEP 和 INP 时通过子进程调用内核。
 
-用 `morphopt-ui --result 结果目录` 浏览已完成的任务。界面读取历史记录和已保存的视图，打开归档任务的可编辑副本。续算时选择第 N 步表示保留到该步，传给内核的起始步是 N + 1。勾选保留原结果会传入 `--keep-original`。独立的有限元分析只修改选定步的模型副本。
+“任务文件”页展示完整参数和解析后的资产路径。“资产”页可查看每个文件的来源、引用位置、导出路径和预览。保存任务时，能相对表示的文件路径会相对于目标目录写入。另存为会同时调整历史记录中的路径，撤销和重做仍可找到原来的资产。
+
+在“设置 → 外观 → 可视化设置”里可以调整视口并预览效果。导出曲面或材料密度时，桌面程序通过 `morphopt sample` 读取选中步骤的控制网或材料场，按指定尺寸重新采样。
+
+用 `morphopt-ui --result 结果目录` 查看任务。选择第 N 步继续时，默认从 N + 1 开始，可以调整设备和起始步。勾选保留原结果会传入 `--keep-original`。独立有限元分析调用 `morphopt analyze REQUEST.json OUTPUT_PREFIX`，将选中工况的云图、表格及重新求解的模型和结果保存在临时目录，用户可以单独导出。
+
+独立分析按迭代步保留。在同一任务中切换步骤后再返回，可以继续查看之前的重算结果。切换任务或关闭窗口会清理临时分析，需长期保留的结果应先导出。
 
 ### 原始 UI 任务
 
