@@ -116,9 +116,17 @@ jobs:
             libxcb-shape0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-util-dev libxcb-xfixes0-dev \
             libxcb-xinerama0-dev libxcb-xinput-dev libxcb-xkb-dev
           printf 'CC=gcc-14\nCXX=g++-14\n' >> "$GITHUB_ENV"
-      - name: Configure macOS deployment target
+      - name: Configure macOS deployment target and CPU test runtime
         if: runner.os == 'macOS'
-        run: echo 'MACOSX_DEPLOYMENT_TARGET=15.0' >> "$GITHUB_ENV"
+        run: |
+          # Gmsh embeds OpenMP and LibTorch loads libomp separately. Match TorchFEA's
+          # single-thread CPU tests, including CTest cases with their own thread counts.
+          {
+            echo 'MACOSX_DEPLOYMENT_TARGET=15.0'
+            echo 'OMP_NUM_THREADS=1'
+            echo 'OMP_THREAD_LIMIT=1'
+            echo 'VECLIB_MAXIMUM_THREADS=1'
+          } >> "$GITHUB_ENV"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"

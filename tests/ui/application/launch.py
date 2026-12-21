@@ -3,10 +3,34 @@
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+
+def _trace_crash(args: tuple[str | Path, ...], root: Path, env: dict[str, str]) -> None:
+    """Replay a macOS kernel crash before removing the temporary task."""
+    # macOS strips DYLD_* when launching the system debugger.
+    search = shlex.quote("DYLD_LIBRARY_PATH=" + env.get("DYLD_LIBRARY_PATH", ""))
+    try:
+        subprocess.run(
+            [
+                "lldb", "--batch",
+                "-o", "settings set target.disable-aslr false",
+                "-o", f"settings set target.env-vars {search}",
+                "-o", "run",
+                "-k", "thread backtrace -c 32 all",
+                "--", *args,
+            ],
+            cwd=root,
+            env=env,
+            timeout=90,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"LLDB replay failed: {error}", file=sys.stderr)
 
 
 def main(
@@ -30,9 +54,9 @@ def main(
             QT_QPA_PLATFORM="offscreen",
             XDG_CONFIG_HOME=str(root / "config"),
             MORPHOPT_EXECUTABLE=str(kernel),
-            OMP_NUM_THREADS="3",
-            MKL_NUM_THREADS="3",
         )
+        env.setdefault("OMP_NUM_THREADS", "3")
+        env.setdefault("MKL_NUM_THREADS", "3")
 
         def invoke(*args: str | Path, status: int = 0) -> str:
             process = subprocess.run(
@@ -46,6 +70,8 @@ def main(
                 errors="replace",
             )
             if process.returncode != status:
+                if sys.platform == "darwin" and process.returncode < 0 and args[0] == kernel:
+                    _trace_crash(args, root, env)
                 raise AssertionError(
                     f"{args!r} returned {process.returncode}, expected {status}\n"
                     f"{process.stdout}\n{process.stderr}"
