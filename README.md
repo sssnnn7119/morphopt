@@ -22,7 +22,9 @@ MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlin
 
 ### Standalone desktop
 
-For editing tasks and inspecting results on a workstation without Python, Torch or CUDA, unpack the `desktop-<platform>` artifact from the [build workflow](.github/workflows/release.yml). Keep the extracted directory together. Launch `MorphOpt/bin/morphopt-ui` (`morphopt-ui.exe` on Windows) and choose a `.morph` file or a run directory. The desktop includes CPGEO, Gmsh, FFmpeg and their runtime libraries. The Python wheel carries the same portable desktop. To move it, copy the complete `morphopt/bin/` and `morphopt/licenses/` directories. You may omit the `morphopt` optimizer executable. Use a compatible OS and architecture with a working display and graphics driver.
+Download the wheel or the standalone desktop from **Assets** on the [Releases page](https://github.com/sssnnn7119/MorphOpt/releases). For development builds, open a successful [GitHub Actions run](https://github.com/sssnnn7119/MorphOpt/actions/workflows/release.yml) and download `distribution-<platform>` from **Artifacts**. Each ZIP contains the tested Python wheel and a standalone `MorphOpt-UI-*` archive for the same platform (`linux-x86_64`, `windows-x86_64` or `macos-arm64`).
+
+For task editing and result inspection, extract the inner desktop archive (`.zip` on Windows, `.tar.gz` on Linux and macOS) and keep its directory structure intact. The standalone desktop runs independently of Python, Torch and CUDA. Launch `MorphOpt/bin/morphopt-ui` (`morphopt-ui.exe` on Windows) and choose a `.morph` file or a run directory. The desktop includes CPGEO, Gmsh, FFmpeg and their runtime libraries. The Python wheel carries the same portable desktop. To move it, copy the complete `morphopt/bin/` and `morphopt/licenses/` directories. You may omit the `morphopt` optimizer executable. Use a compatible OS and architecture with a working display and graphics driver.
 
 You can edit and save tasks with external assets, preview CAD and INP parts, inspect saved displacements and stresses, and export geometry, tables and animations. Python objectives can be edited without executing them. Set `MORPHOPT_PYTHON` to an interpreter for full syntax checks. The standalone editor checks the callback name and supports template insertion without an interpreter.
 
@@ -373,7 +375,7 @@ The `ral` tests run one full-resolution CPU update for extension, twist, bending
 
 ## Documentation
 
-[Kernel and task definitions](docs/cpp-migration.md) · [Design sensitivities](docs/cpp-migration.md#端到端设计灵敏度) · [Result files](docs/cpp-migration.md#结果目录) · [Coding conventions](docs/coding-rules.md) (Chinese)
+[Documentation index](docs/README.md) · [Guide](docs/guide/README.md) · [Reference](docs/reference/README.md) · [Developer documentation](docs/design/README.md) (Chinese)
 
 Developed by Zenan Song
 

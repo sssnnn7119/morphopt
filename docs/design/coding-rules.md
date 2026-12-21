@@ -1,6 +1,6 @@
 # MorphOpt 编码规范
 
-[项目首页](../README.md) · [C++ 迁移计划](cpp-migration.md) · [格式配置](../.clang-format)
+[开发文档](README.md) · [项目首页](../../README.md) · [原生内核与任务定义](cpp-migration.md) · [格式配置](../../.clang-format)
 
 适用于 C++20 内核、命令行程序、内嵌 Python 变量及测试。命名和排版参考 TorchFEA。
 
@@ -8,7 +8,7 @@
 
 所有模块默认沿用原 Python 工程（Git 提交 `c987070`）的目录、类层次、对象归属和调用顺序。迁移前先定位 Python 对应实现。只有 C++ 对象生命周期、外部库接口或已验证的性能需求等具体原因要求调整时，才偏离原架构，并在[迁移文档](cpp-migration.md)中记录对应关系和原因。
 
-[`.morph` 文件](../example/03_bending_actuator.morph)和 [C++ 算例](../example/03_bending_actuator.cpp)共用同一套组件接口，Python 扩展限于自定义变量。未实现的操作应明确报错。
+[`.morph` 文件](../../example/03_bending_actuator.morph)和 [C++ 算例](../../example/03_bending_actuator.cpp)共用同一套组件接口，Python 扩展限于自定义变量。未实现的操作应明确报错。
 
 - 任务 JSON 的字段读取和类型检查集中在 `TaskParser`。业务组件接收具体的 C++ 参数，模型引用和参数范围由两种入口共用的构造与校验逻辑检查。
 - 只允许 CPGEO 和 BSP 参与形状更新。BRep 和 NURBS 面保留静态几何用途，详见[可更新曲面](cpp-migration.md#可更新曲面)。
@@ -145,4 +145,4 @@ Python 手写函数使用一行摘要和 `Args:`、`Returns:`，无显式参数�
 
 - 对照基线和算例检查组件职责、工况顺序、坐标及单位。新增配置要补充合法与非法输入测试。
 - 使用 `clang-format --dry-run --Werror` 检查变更的 C++ 文件，Python 测试和示例使用 `ruff format --target-version py312`。
-- 按[项目首页](../README.md)构建并运行 CTest。可微算子另做方向差分，记录实际使用的模型和误差。
+- 按[项目首页](../../README.md)构建并运行 CTest。可微算子另做方向差分，记录实际使用的模型和误差。

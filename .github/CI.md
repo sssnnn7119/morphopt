@@ -1,4 +1,4 @@
-# Continuous integration and PyPI releases
+# Continuous integration and releases
 
 [release.yml](workflows/release.yml) builds a source distribution, then builds a native wheel from that archive on each platform. All jobs use Python 3.12 and CPU PyTorch 2.9.1.
 
@@ -16,9 +16,13 @@ The desktop statically links the reduced Qt and VTK builds from [BuildDesktopSDK
 
 Local builds and CI install the SDK wheels pinned in [pyproject.toml](../pyproject.toml). [CMake](../cmake/Dependencies.cmake) links the CLI against the shared libraries in those packages and links Qhull statically. The solver uses external TorchFEA, CPGEO and LibTorch packages. The desktop carries its own CPGEO and Gmsh libraries. The installed-wheel check verifies the imports and runs the packaged CLI. Publish the matching SDK wheels on all three platforms before releasing MorphOpt.
 
-The [standalone build](../scripts/ci/desktop.py) runs before PyTorch is installed. It builds with `MORPHOPT_BUILD_KERNEL=OFF`, runs the desktop tests, then checks the installed program in an isolated directory with its native CPGEO and Gmsh libraries. The [portability check](../scripts/ci/portable.py) relocates the installed desktop from both distributions, omits the solver, clears search paths and tests task loading, CAD meshing, surface sampling and STEP solid export from a native `.cpgeo` model. Each platform uploads a separate `desktop-<platform>` archive. PyPI only receives artifacts named `distribution-*`.
+The [standalone build](../scripts/ci/desktop.py) runs before PyTorch is installed. It builds with `MORPHOPT_BUILD_KERNEL=OFF`, runs the desktop tests, then checks the installed program in an isolated directory with its native CPGEO and Gmsh libraries. The [portability check](../scripts/ci/portable.py) relocates the installed desktop from both distributions, omits the solver, clears search paths and tests task loading, CAD meshing, surface sampling and STEP solid export from a native `.cpgeo` model. After the platform tests pass, the `distribution-<platform>` artifact contains both the tested wheel and the standalone desktop archive. The publishing job selects wheels from the platform bundles and the source archive from `distribution-source`.
 
-## Publishing
+## GitHub Release assets
+
+Push a tag matching `v<project.version>`. After the three platform tests pass, the workflow attaches the three wheels and three standalone UI archives to the matching GitHub Release. If the release is already public, the files appear under **Assets**. Otherwise, open the prepared draft in **Releases**, review the notes and choose **Publish release**. Reruns add missing files and preserve existing attachments and release notes.
+
+## PyPI publishing
 
 Configure the [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/adding-a-publisher/) for `sssnnn7119/MorphOpt` with workflow `release.yml` and GitHub environment `pypi`. Only the publishing job receives an OIDC token.
 
@@ -26,7 +30,7 @@ To release MorphOpt, update `project.version` in `pyproject.toml` and push the m
 
 ## 中文说明
 
-在安装 PyTorch 之前，[独立版构建脚本](../scripts/ci/desktop.py) 通过 `MORPHOPT_BUILD_KERNEL=OFF` 跳过优化内核，运行桌面测试，再从独立目录验证安装后的程序和随附的 CPGEO、Gmsh 运行库。[便携性测试](../scripts/ci/portable.py) 会分别把独立版和 wheel 中的桌面程序复制到新目录，去掉内核和外部搜索路径，再验证任务加载、CAD 网格生成、曲面采样和 `.cpgeo` 模型的 STEP 实体导出。每个平台单独上传 `desktop-<平台>` 压缩包。PyPI 仅接收名称以 `distribution-` 开头的构建产物。
+在安装 PyTorch 之前，[独立版构建脚本](../scripts/ci/desktop.py) 通过 `MORPHOPT_BUILD_KERNEL=OFF` 跳过优化内核，运行桌面测试，再从独立目录验证安装后的程序和随附的 CPGEO、Gmsh 运行库。[便携性测试](../scripts/ci/portable.py) 会分别把独立版和 wheel 中的桌面程序复制到新目录，去掉内核和外部搜索路径，再验证任务加载、CAD 网格生成、曲面采样和 `.cpgeo` 模型的 STEP 实体导出。各平台测试通过后，工作流将该平台的 wheel 和独立桌面压缩包合并上传为 `distribution-<平台>`。PyPI 发布任务从平台包中提取 wheel，从 `distribution-source` 中提取源码包。
 
 工作流从同一份源码包分别构建 Linux x64、Windows x64 和 macOS arm64 的 wheel。每个平台安装自己的 wheel，检查 `morphopt` 和 `morphopt-ui` 的动态依赖。桌面程序通过 `--check` 离屏加载含 Python 目标函数的弯曲任务，再打开一次小规模 CPU 优化的结果目录并核对第 1 步。Python 启动器和原生桌面测试通过后，CI 单独安装 PyVista，供集成测试独立读取并校验 VTK 快照。CTest 还覆盖内核单元测试、五个算例的定义、Python 目标函数、灵敏度和续算。原始网格的完整优化可在本地运行。
 
@@ -34,6 +38,9 @@ To release MorphOpt, update `project.version` in `pyproject.toml` and push the m
 
 本地和 CI 使用 [pyproject.toml](../pyproject.toml) 锁定的 SDK wheel。[CMake](../cmake/Dependencies.cmake) 动态链接两个包中的共享库，并静态链接 Qhull。内核使用外部 TorchFEA、CPGEO 和 LibTorch，桌面版另行携带 CPGEO 和 Gmsh。安装测试检查动态库依赖并运行打包后的程序。发布 MorphOpt 前应先发布三个平台对应版本的 SDK wheel。
 
-面向 `main` 或 `develop` 的拉取请求、合并队列、推送至 `main`、版本标签和手动运行均触发检查。只有推送到 MorphOpt 仓库且与 `pyproject.toml` 中 `project.version` 完全匹配的 `v<版本号>` 标签才会触发发布。三个平台均通过后，同一批 wheel 和源码包才会发布。
+面向 `main` 或 `develop` 的拉取请求、合并队列、推送至 `main`、版本标签和手动运行均触发检查。推送与 `pyproject.toml` 中 `project.version` 匹配的 `v<版本号>` 标签后，三个平台的测试通过时，工作流会并行执行两项任务。
+
+- **GitHub Release** 直接附上三个 wheel 和三个独立桌面压缩包。已有同标签的 Release 时，工作流补齐缺少的附件并保留原有说明。首次创建时，工作流准备好草稿和附件，维护者在 **Releases** 页面确认说明后点击 **Publish release**。
+- **PyPI** 接收同一批 wheel 和源码包。GitHub Release 草稿的公开时间由维护者决定。
 
 PyPI 可信发布者使用仓库 `sssnnn7119/MorphOpt`、工作流 `release.yml` 和环境 `pypi`。GitHub 中需配置同名环境。

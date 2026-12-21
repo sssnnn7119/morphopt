@@ -22,7 +22,9 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 
 ### 独立桌面版
 
-编辑任务和查看已有结果时，无需安装 Python、Torch 或 CUDA。从[构建工作流](.github/workflows/release.yml)下载对应平台的 `desktop-<平台>` 压缩包，解压后保留完整目录。运行 `MorphOpt/bin/morphopt-ui`（Windows 上为 `morphopt-ui.exe`），打开 `.morph` 文件或单次优化的结果目录。桌面版随附 CPGEO、Gmsh、FFmpeg 及其运行库。Python 安装包中也包含相同的便携桌面版。迁移时完整复制 `morphopt/bin/` 和 `morphopt/licenses/`，可以省略 `morphopt` 优化程序。目标机器需要兼容的操作系统、处理器架构、图形环境和驱动。
+在 [Releases 页面](https://github.com/sssnnn7119/MorphOpt/releases) 的 **Assets** 中可分别下载对应平台的 wheel 和独立桌面压缩包。开发版可打开一次成功的 [GitHub Actions 构建](https://github.com/sssnnn7119/MorphOpt/actions/workflows/release.yml)，在 **Artifacts** 中下载对应平台的 `distribution-<平台>`。平台可选 `linux-x86_64`、`windows-x86_64` 或 `macos-arm64`。每个 ZIP 包内含该平台通过测试的 Python wheel 和独立桌面压缩包 `MorphOpt-UI-*`。
+
+编辑任务和查看结果可直接使用独立桌面版。解压 ZIP 中的桌面压缩包（Windows 为 `.zip`，Linux 和 macOS 为 `.tar.gz`），保留完整目录。运行 `MorphOpt/bin/morphopt-ui`（Windows 上为 `morphopt-ui.exe`），打开 `.morph` 文件或单次优化的结果目录。桌面版随附 CPGEO、Gmsh、FFmpeg 及其运行库。Python 安装包中也包含相同的便携桌面版。迁移时完整复制 `morphopt/bin/` 和 `morphopt/licenses/`，可以省略 `morphopt` 优化程序。目标机器需要兼容的操作系统、处理器架构、图形环境和驱动。
 
 可以编辑和保存带外部资产的任务，预览 CAD 和 INP 部件，查看已保存的位移和应力，导出几何、数据表和动画。编辑 Python 目标函数时不会执行脚本。没有解释器时可检查回调名称和插入模板。将 `MORPHOPT_PYTHON` 设为解释器路径后可进行完整语法检查。
 
@@ -373,7 +375,7 @@ ctest --test-dir build -L morphopt -j 4 --output-on-failure
 
 ## 文档
 
-[内核与任务定义](docs/cpp-migration.md) · [设计灵敏度](docs/cpp-migration.md#端到端设计灵敏度) · [结果目录](docs/cpp-migration.md#结果目录) · [编码规范](docs/coding-rules.md)
+[文档首页](docs/README.md) · [使用指南](docs/guide/README.md) · [接口参考](docs/reference/README.md) · [开发文档](docs/design/README.md)
 
 Developed by Zenan Song
 

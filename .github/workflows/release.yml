@@ -172,11 +172,6 @@ jobs:
                           *native], check=True)
       - name: Build and test the standalone desktop before installing Torch
         run: python -I scripts/ci/desktop.py ${{ matrix.name }}
-      - uses: actions/upload-artifact@v6
-        with:
-          name: desktop-${{ matrix.name }}
-          path: build/standalone-dist/*
-          if-no-files-found: error
       - name: Install CPU PyTorch
         run: |
           if [[ "$RUNNER_OS" == macOS ]]; then
@@ -224,10 +219,16 @@ jobs:
           python -m pip check
       - name: Run native tests and CPU optimization with and without Python
         run: python -I scripts/ci/ctest.py --parallel 2 -LE '^(desktop|ral)$' -E '^bending_cpp_resume$'
-      - uses: actions/upload-artifact@v6
+      - name: Bundle the tested wheel and standalone desktop
+        run: |
+          mkdir bundle
+          mv dist/*.whl build/standalone-dist/MorphOpt-UI-* bundle/
+      - name: Upload wheel and desktop bundle
+        uses: actions/upload-artifact@v6
         with:
           name: distribution-${{ matrix.name }}
-          path: dist/*.whl
+          path: bundle/
+          compression-level: 0
           if-no-files-found: error
 
   ci:
@@ -247,6 +248,35 @@ jobs:
           if any(job["result"] != "success" for job in results.values()):
               raise SystemExit("Distribution build and all three platform tests must pass")
 
+  release-assets:
+    name: Attach wheels and desktops to GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: distribution-*
+          path: packages
+      - name: Attach tested packages to the matching release or prepare a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          shopt -s failglob
+          assets=(packages/distribution-*/*.whl packages/distribution-*/MorphOpt-UI-*)
+          if existing=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'); then
+            for file in "${assets[@]}"; do
+              if ! grep -Fxq "${file##*/}" <<< "$existing"; then
+                gh release upload "$GITHUB_REF_NAME" "$file"
+              fi
+            done
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes "${assets[@]}"
+          fi
+
   publish-pypi:
     name: Publish to PyPI
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -261,6 +291,9 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           pattern: distribution-*
-          merge-multiple: true
-          path: dist
+          path: packages
+      - name: Select the source archive and tested wheels for PyPI
+        run: |
+          mkdir dist
+          mv packages/distribution-source/*.tar.gz packages/distribution-*/*.whl dist/
       - uses: pypa/gh-action-pypi-publish@release/v1

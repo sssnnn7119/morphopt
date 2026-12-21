@@ -1,23 +1,23 @@
 # MorphOpt 原生内核与任务定义
 
-[项目首页](../README.md) · [编码规范](coding-rules.md)
+[开发文档](README.md) · [项目首页](../../README.md) · [编码规范](coding-rules.md)
 
 ## 当前框架
 
-[原生任务](../example/03_bending_actuator.morph)与[自定义变量任务](../example/03_bending_actuator_python.morph)共用一个可执行文件。任务沿用 UI 的 JSON 节点组织和双工况参数。业务职责沿用原 Python 工程的模块划分，基线为 Git 提交 `c987070`。
+[原生任务](../../example/03_bending_actuator.morph)与[自定义变量任务](../../example/03_bending_actuator_python.morph)共用一个可执行文件。任务沿用 UI 的 JSON 节点组织和双工况参数。业务职责沿用原 Python 工程的模块划分，基线为 Git 提交 `c987070`。
 
 | 组件 | 当前职责 |
 |---|---|
-| [`src/cli/command.cpp`](../src/cli/command.cpp) | 文件任务和 C++ 算例共用 `check`、`run`、`resume` 命令的参数解析和配置检查 |
-| [`optcore/task_parser`](../src/include/optcore/task_parser.h) | [`TaskParser` 的实现](../src/kernel/optcore/task_parser.cpp)集中处理任务 JSON、资产路径、组件构造和目标表达式，并把任务定义交给 `History` |
-| [`optcore/controller`](../src/kernel/optcore/controller.cpp) | `Controller::optimize` 新建任务或手动续算，调用 `step` 和 `save` 管理外层迭代 |
+| [`src/cli/command.cpp`](../../src/cli/command.cpp) | 文件任务和 C++ 算例共用 `check`、`run`、`resume` 命令的参数解析和配置检查 |
+| [`optcore/task_parser`](../../src/include/optcore/task_parser.h) | [`TaskParser` 的实现](../../src/kernel/optcore/task_parser.cpp)集中处理任务 JSON、资产路径、组件构造和目标表达式，并把任务定义交给 `History` |
+| [`optcore/controller`](../../src/kernel/optcore/controller.cpp) | `Controller::optimize` 新建任务或手动续算，调用 `step` 和 `save` 管理外层迭代 |
 | `optcore/modelparams/params` | `Params` 组合几何、有限元和材料三个集合，负责 `reinitialize`、`create_feamodel` 和 `save` |
 | `optcore/modelparams/baseparam` | `BaseModelComponent` 保存组件名，`DesignMapping` 定义设计变量的读写接口，`BaseParams` 负责注册、按名称查询和按声明顺序遍历组件 |
 | `optcore/modelparams/geometry`、`parts/base_part` | `Part::build_part` 返回部件定义，`GeometryParams::generate` 注册部件及其实例并返回装配定义 |
 | `optcore/modelparams/feaparams`、`fea/` | 各组件持有 TorchFEA 的原生定义。`FEAParams::add_step` 注册工况，`add_to_assembly` 返回包含载荷和边界条件的装配定义 |
 | `optcore/modelparams/materialsparams`、`materials/` | 按部件或单元块分配均质材料和 SIMP 材料，绑定本构模型和设计参数 |
 | `shapeopt/boundary_part`、`surfaces/` | 管理 CPGEO 圆柱与球面、周期 BSP 圆柱和固定 STL 边界，生成体网格并建立边界采样到有限元节点的映射 |
-| [`shapeopt/surfaces/shape_samples`](../src/include/shapeopt/surfaces/shape_samples.h) | 为一次形状子优化保存曲面采样、积分权重和约束投影数据 |
+| [`shapeopt/surfaces/shape_samples`](../../src/include/shapeopt/surfaces/shape_samples.h) | 为一次形状子优化保存曲面采样、积分权重和约束投影数据 |
 | `optcore/solver` | `Solver` 核对工况分组，按启动时选定的工作设备调用 TorchFEA 求解，检查收敛后返回含各工况结果的模型 |
 | `optcore/objfunc` | `ObjectiveFunction` 校验工况和载荷依赖，调用目标函数，执行灵敏度分析并保存有限元结果 |
 | `optcore/updaters`、`strategies` | `Updaters` 先用 `update` 求出全部增量，再用 `update_variables` 统一写回。`BaseUpdater::solve_subproblem` 通过嵌套的 `Optimizer::LBFGS` 求解固定权重的子问题 |
@@ -29,16 +29,16 @@
 | `simp/` | 插值密度场，将材料比例和空域惩罚传给 TorchFEA，求解材料子问题 |
 | `optcore/history`、`postprocess/snapshots` | `History` 创建结果目录、归档任务与可执行文件，管理目录锁和已提交步号。后处理模块导出设计快照 |
 | `optcore/python_variable`、`src/python/objective.py` | 有自定义变量时启动独立进程，交换求解归档、设计参数及各装配字段的梯度 |
-| [`utils/bsp_basis`](../src/include/utils/bsp_basis.h) | 曲面和 SIMP 材料场共用的一维 B 样条基函数，计算夹持或周期节点上的函数值、一阶导数和二阶导数 |
-| [`utils/tensor`](../src/include/utils/tensor.h)、[`utils/npz`](../src/include/utils/npz.h) | 在 LibTorch 和 TorchFEA 之间共享张量，读写 NumPy 数组存档 |
-| [`utils/platform`](../src/include/utils/platform.h)、[`utils/logging`](../src/include/utils/logging.h) | 处理路径编码、本地时间、可执行文件定位与文件原子替换，管理 MorphOpt 和 TorchFEA 的日志 |
-| [`utils/json`](../src/include/utils/json.h)、[`utils/validation`](../src/include/utils/validation.h) | 提供保留字段顺序的 JSON 类型和通用条件检查 |
-| [`src/ui/`](../src/ui/) | 独立的 Qt Widgets 桌面程序。模型、编辑器、三维视口和结果页分别放在 `model/`、`widgets/`、`visualization/` 和 `postprocess/` |
-| [`python/morphopt/cli.py`](../python/morphopt/cli.py) | 定位两个程序和运行时依赖，提供 `check`、`run`、`resume` 和 `open_ui` |
+| [`utils/bsp_basis`](../../src/include/utils/bsp_basis.h) | 曲面和 SIMP 材料场共用的一维 B 样条基函数，计算夹持或周期节点上的函数值、一阶导数和二阶导数 |
+| [`utils/tensor`](../../src/include/utils/tensor.h)、[`utils/npz`](../../src/include/utils/npz.h) | 在 LibTorch 和 TorchFEA 之间共享张量，读写 NumPy 数组存档 |
+| [`utils/platform`](../../src/include/utils/platform.h)、[`utils/logging`](../../src/include/utils/logging.h) | 处理路径编码、本地时间、可执行文件定位与文件原子替换，管理 MorphOpt 和 TorchFEA 的日志 |
+| [`utils/json`](../../src/include/utils/json.h)、[`utils/validation`](../../src/include/utils/validation.h) | 提供保留字段顺序的 JSON 类型和通用条件检查 |
+| [`src/ui/`](../../src/ui/) | 独立的 Qt Widgets 桌面程序。模型、编辑器、三维视口和结果页分别放在 `model/`、`widgets/`、`visualization/` 和 `postprocess/` |
+| [`python/morphopt/cli.py`](../../python/morphopt/cli.py) | 定位两个程序和运行时依赖，提供 `check`、`run`、`resume` 和 `open_ui` |
 
-[构建时](../README.zh-CN.md#从源码构建)，[CMake](../cmake/Dependencies.cmake) 用 `find_package` 查找 TorchFEA 与 CPGEO。两个 SDK 可由 [pyproject.toml](../pyproject.toml) 指定的 Python 包提供，也可以通过 `CMAKE_PREFIX_PATH` 指定独立 SDK 安装前缀。两种方式均通过 `TorchFEA::cpp` 和 `CPGEO::cpp` 使用纯头文件接口，运行时由各自的动态库执行 C API 调用。
+[构建时](../../README.zh-CN.md#从源码构建)，[CMake](../../cmake/Dependencies.cmake) 用 `find_package` 查找 TorchFEA 与 CPGEO。两个 SDK 可由 [pyproject.toml](../../pyproject.toml) 指定的 Python 包提供，也可以通过 `CMAKE_PREFIX_PATH` 指定独立 SDK 安装前缀。两种方式均通过 `TorchFEA::cpp` 和 `CPGEO::cpp` 使用纯头文件接口，运行时由各自的动态库执行 C API 调用。
 
-MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../src/include/utils/tensor.h) 在库之间移交 ATen 张量句柄，保留存储和自动微分图。使用独立 LibTorch SDK 时，请确保版本和 C++ ABI 与 TorchFEA 一致。灵敏度回调借用的定义、工况和装配视图只能在回调期间使用。
+MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../../src/include/utils/tensor.h) 在库之间移交 ATen 张量句柄，保留存储和自动微分图。使用独立 LibTorch SDK 时，请确保版本和 C++ ABI 与 TorchFEA 一致。灵敏度回调借用的定义、工况和装配视图只能在回调期间使用。
 
 控制网由 `cpgeo::api::CPGEO` 持有，形状子问题直接使用 `cpgeo::api::SurfaceSnapshot` 和 `cpgeo::api::BasisValue`。优化器用 `save(path)` 保存已接受的控制网。续算、曲面采样和 STEP 导出都用 `CPGEO::load(path)` 读取原生 `.cpgeo` 模型，Python 也可通过 `CPGEO.load(path)` 直接读取。模型包含参考节点、固定点、对称生成器和对应关系。固定端盖的中心和半径由任务定义恢复。
 
@@ -76,11 +76,11 @@ MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../src/include/u
 
 | 任务 | 优化量 | 对应实现 |
 |---|---|---|
-| [01_extension_actuator](../example/01_extension_actuator.morph) · [`extension_cpp`](../example/01_extension_actuator.cpp) | 双工况轴向位移差 | 旋转和镜像对称的 CPGEO 控制点 |
-| [02_twist_actuator](../example/02_twist_actuator.morph) · [`twist_cpp`](../example/02_twist_actuator.cpp) | 双工况绕 Z 轴转角差 | 旋转对称的 CPGEO 控制点 |
-| [03_bending_actuator](../example/03_bending_actuator.morph) · [`bending_cpp`](../example/03_bending_actuator.cpp) | 双工况绕 Y 轴转角差 | 镜像对称的 CPGEO 控制点 |
-| [04_workspace3T](../example/04_workspace3T.morph) · [`workspace3T_cpp`](../example/04_workspace3T.cpp) | 三输入位姿工作空间取负 | 24 个工况、三路压力导数与 `ux, uz, ry` 边界积分 |
-| [05_gripper](../example/05_gripper.morph) · [`gripper_cpp`](../example/05_gripper.cpp) | 夹爪末端 Y 向位移 | CAD 布尔运算、参考点导向、弹簧、自接触、SIMP 材料场和体积分数约束 |
+| [01_extension_actuator](../../example/01_extension_actuator.morph) · [`extension_cpp`](../../example/01_extension_actuator.cpp) | 双工况轴向位移差 | 旋转和镜像对称的 CPGEO 控制点 |
+| [02_twist_actuator](../../example/02_twist_actuator.morph) · [`twist_cpp`](../../example/02_twist_actuator.cpp) | 双工况绕 Z 轴转角差 | 旋转对称的 CPGEO 控制点 |
+| [03_bending_actuator](../../example/03_bending_actuator.morph) · [`bending_cpp`](../../example/03_bending_actuator.cpp) | 双工况绕 Y 轴转角差 | 镜像对称的 CPGEO 控制点 |
+| [04_workspace3T](../../example/04_workspace3T.morph) · [`workspace3T_cpp`](../../example/04_workspace3T.cpp) | 三输入位姿工作空间取负 | 24 个工况、三路压力导数与 `ux, uz, ry` 边界积分 |
+| [05_gripper](../../example/05_gripper.morph) · [`gripper_cpp`](../../example/05_gripper.cpp) | 夹爪末端 Y 向位移 | CAD 布尔运算、参考点导向、弹簧、自接触、SIMP 材料场和体积分数约束 |
 
 `.morph` 中的求解器通过 `task_step_list` 定义工况链。任务文件不配置设备或工作线程数。每次 `run` 和 `resume` 都用 `--device` 指定形状和材料更新的主设备。`--solver-devices` 按顺序为每个 TorchFEA 工作线程指定设备，省略时在主设备上使用一个工作线程。启动时的分配写入 `log/morphopt.log`。
 
@@ -102,14 +102,14 @@ MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../src/include/u
 - 部署单元为 `.morph` 任务和一个 `morphopt` 可执行文件。程序直接链接原生库。自定义变量的辅助脚本作为文本随程序打包，只有任务包含 `python` 变量时才运行解释器。
 - `Controller::optimize` 在当前进程内连续运行，期间一直使用同一组对象。每步先保存模型和工况结果，最后提交历史记录。TorchFEA 在运行时按需加载 Gmsh 和 MKL，尊重 `TORCHFEA_GMSH_LIBRARY` 和 `PYPARDISO_MKL_RT` 指定的路径。
 - `optcore/updaters.cpp` 中的 `LBFGSHistory` 只保存单次子求解的曲率对。`optcore/quadratichistory` 为形状和材料的二次近似保留跨外层迭代的 SR1 历史，控制网布局变化时自动重置。
-- Python 的 `BasePart` 在 C++ 中命名为 [`Part`](../src/include/optcore/modelparams/parts/base_part.h)。每个 `Part::Instance` 保存名称、三维平移和以弧度表示的旋转向量。部件未声明实例时自动创建同名零位姿实例。实例名在整个装配中唯一。载荷引用实例名，材料和形状更新器引用部件名。
-- [`FEAComponent<Definition>`](../src/include/optcore/modelparams/fea/base_component.h) 直接持有公开的定义对象。例如 `Pressure` 持有由 `torchfea::api::LoadDefinition::pressure` 创建的载荷定义，校验和装配使用同一份实例名与表面名。所有组件登记后再检查引用，允许耦合先于参考点声明。参考点参与灵敏度计算时，仅在本次求导的装配中替换其位置定义。
-- [`FEAParams::add_step`](../src/kernel/optcore/modelparams/feaparams.cpp) 直接接收 `torchfea::api::WorkCondition`，保留传入的原生载荷参数，省略的载荷使用组件的默认参数。`m_work_conditions` 按名称保存工况，`m_steps` 保留注册顺序。C++ 使用 TorchFEA 的原生参数顺序，见[夹爪示例](../example/05_gripper.cpp)。接地弹簧在 `.morph`、TorchFEA、界面和目标函数的雅可比矩阵中统一使用 `[k, L0, Px, Py, Pz]`。
+- Python 的 `BasePart` 在 C++ 中命名为 [`Part`](../../src/include/optcore/modelparams/parts/base_part.h)。每个 `Part::Instance` 保存名称、三维平移和以弧度表示的旋转向量。部件未声明实例时自动创建同名零位姿实例。实例名在整个装配中唯一。载荷引用实例名，材料和形状更新器引用部件名。
+- [`FEAComponent<Definition>`](../../src/include/optcore/modelparams/fea/base_component.h) 直接持有公开的定义对象。例如 `Pressure` 持有由 `torchfea::api::LoadDefinition::pressure` 创建的载荷定义，校验和装配使用同一份实例名与表面名。所有组件登记后再检查引用，允许耦合先于参考点声明。参考点参与灵敏度计算时，仅在本次求导的装配中替换其位置定义。
+- [`FEAParams::add_step`](../../src/kernel/optcore/modelparams/feaparams.cpp) 直接接收 `torchfea::api::WorkCondition`，保留传入的原生载荷参数，省略的载荷使用组件的默认参数。`m_work_conditions` 按名称保存工况，`m_steps` 保留注册顺序。C++ 使用 TorchFEA 的原生参数顺序，见[夹爪示例](../../example/05_gripper.cpp)。接地弹簧在 `.morph`、TorchFEA、界面和目标函数的雅可比矩阵中统一使用 `[k, L0, Px, Py, Pz]`。
 - `Part::build_part()` 返回独立的 `torchfea::api::PartDefinition`。`GeometryParams::generate()` 统一注册部件和实例，返回 `torchfea::api::AssemblyDefinition`。`Params::create_feamodel` 依次接收 `feamodel.add_to_assembly` 和 `materials.set_materials` 返回的装配定义，再创建并初始化 `torchfea::api::FEAController`。部件与材料由控制器下属的参数集合共享持有，更新器通过弱引用访问同一对象。先计算所有增量，再统一写回各自的设计变量。
 
-## 用 C++ 定义目标函数
+## C++ 目标函数定义
 
-[完整 C++ 算例](../example/03_bending_actuator.cpp) 与 [`TaskParser::parse`](../src/kernel/optcore/task_parser.cpp) 共用组件的构造与注册接口。几何通过 `add_part` 登记部件，有限元通过 `add_component`、`add_step` 登记组件和工况，材料通过 `add_material` 关联部件。控制器统一检查部件绑定、材料分配和求解顺序。
+[完整 C++ 算例](../../example/03_bending_actuator.cpp) 与 [`TaskParser::parse`](../../src/kernel/optcore/task_parser.cpp) 共用组件的构造与注册接口。几何通过 `add_part` 登记部件，有限元通过 `add_component`、`add_step` 登记组件和工况，材料通过 `add_material` 关联部件。控制器统一检查部件绑定、材料分配和求解顺序。
 
 `bending_cpp` 的 `main()` 位于算例文件末尾。无参数启动时直接执行以下代码，主设备为 `cuda:0`，两张卡分别运行一个求解线程。
 
@@ -181,7 +181,7 @@ return parser.parse(std::move(objective));
 
 | 变量 | 字段 | 本例取值 |
 |---|---|---|
-| `python` | `steps`、`loads`、`function` 以及 `file` 或 `source` | [bending_objective.py](../example/bending_objective.py) 中的 `objective` 计算两个工况下 `RP_1` 的 `ry` 之差 |
+| `python` | `steps`、`loads`、`function` 以及 `file` 或 `source` | [bending_objective.py](../../example/bending_objective.py) 中的 `objective` 计算两个工况下 `RP_1` 的 `ry` 之差 |
 | `displacement` | `step`、`reference_point`、`component` | `negative_ry` 读取负压工况下同一参考点的 `ry` |
 
 原生弯曲任务的 `expression` 为 `-positive_ry + negative_ry`，按表达式顺序把带符号的两项记为 `objective_0` 和 `objective_1`。五个 Python 任务的 `expression` 均为 `objective`，函数直接返回要最小化的标量，历史记录将其记为 `objective_0`。分量顺序为 `ux, uy, uz, rx, ry, rz`。
@@ -227,11 +227,11 @@ def weighted_ry(states, design):
 
 **增加新的参数化方式**
 
-1. 支持设计变量的组件继承 [DesignMapping](../src/include/optcore/modelparams/baseparam.h)，实现两个纯虚函数。用 `obtain_design_sensitivity_vars()` 按原始张量形状返回当前独立变量。关闭灵敏度时返回未定义张量。固定组件无需继承该接口。
+1. 支持设计变量的组件继承 [DesignMapping](../../src/include/optcore/modelparams/baseparam.h)，实现两个纯虚函数。用 `obtain_design_sensitivity_vars()` 按原始张量形状返回当前独立变量。关闭灵敏度时返回未定义张量。固定组件无需继承该接口。
 2. 实现 `modify_assembly(design, model)`，按值接收临时模型，使用可微运算绑定设计变量并返回更新后的模型。映射后的参数必须重现求解时的模型。CPGEO 使用固定采样点的稀疏基函数计算控制点增量引起的节点增量。划分网格、连通关系和重建判据不参与微分。
-3. [Params](../src/kernel/optcore/modelparams/params.cpp) 按几何、有限元、材料的顺序收集和绑定组件。[ObjectiveFunction](../src/kernel/optcore/objfunc.cpp) 将设计变量拼成一个向量，按原形状还原变量和梯度。需要多个组件共享同一变量时，可在 `Params::modify_assembly` 中组合，或直接向 `design_gradient` 传入自定义 `ApplyDesign`。见[高度同时影响节点与剪切模量的测试](../tests/morphopt/test_objective.cpp)。
+3. [Params](../../src/kernel/optcore/modelparams/params.cpp) 按几何、有限元、材料的顺序收集和绑定组件。[ObjectiveFunction](../../src/kernel/optcore/objfunc.cpp) 将设计变量拼成一个向量，按原形状还原变量和梯度。需要多个组件共享同一变量时，可在 `Params::modify_assembly` 中组合，或直接向 `design_gradient` 传入自定义 `ApplyDesign`。见[高度同时影响节点与剪切模量的测试](../../tests/morphopt/test_objective.cpp)。
 4. 原生目标把完整设计向量与绑定回调交给 TorchFEA。混合目标在 C++ 保留设计到模型参数的计算图。常驻 Python 进程通过归档恢复模型及工况，把设计变量和模型参数分别作为独立输入，返回目标对设计的直接导数和对模型参数的伴随导数。C++ 通过一次向量雅可比积将各条路径累加到原始设计变量。进程间无需传递计算图或显式构建稠密雅可比。
-5. 跨进程映射覆盖部件节点、参考点初始坐标、本构参数、SIMP 权重及空域惩罚。新增可微字段需要同时更新 [C++ 字段收集](../src/kernel/optcore/python_variable.cpp) 和 [Python 字段绑定](../src/python/objective.py)。
+5. 跨进程映射覆盖部件节点、参考点初始坐标、本构参数、SIMP 权重及空域惩罚。新增可微字段需要同时更新 [C++ 字段收集](../../src/kernel/optcore/python_variable.cpp) 和 [Python 字段绑定](../../src/python/objective.py)。
 
 每次调用在私有临时目录交换请求、设计坐标、变量值和梯度。C++ 和常驻 Python 进程使用两条匿名管道分别通知请求和结果就绪。子进程抛出异常时，主程序记录错误并退出。独立进程不提供安全沙箱。
 

@@ -13,7 +13,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "morphopt"
-version = "5.0.0.dev0"
+version = "5.0.0"
 description = "Differentiable shape and topology optimization with the MorphOpt desktop app and native CLI"
 readme = "README.md"
 requires-python = ">=3.12"
