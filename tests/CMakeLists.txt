@@ -1,9 +1,3 @@
-# Inherit library locations from the test environment.
-set(test_runtime)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND test_runtime "MKL_THREADING_LAYER=GNU")
-endif()
-
 add_subdirectory(unit)
 add_subdirectory(morphopt)
 

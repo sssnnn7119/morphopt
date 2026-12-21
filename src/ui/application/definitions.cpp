@@ -15,6 +15,14 @@ namespace morphopt::ui
 {
     namespace
     {
+        // Resolve directory aliases before counting ".." segments (e.g. /var on macOS).
+        QDir assetDirectory(const QString &path)
+        {
+            const QDir directory(path);
+            const auto resolved = directory.canonicalPath();
+            return resolved.isEmpty() ? directory : QDir(resolved);
+        }
+
         QJsonValue visitFiles(QJsonValue value, const auto &convert, bool extract, const QString &key = {},
                               QJsonObject owner = {}, QString part = {})
         {
@@ -123,12 +131,14 @@ namespace morphopt::ui
 
     QJsonObject relocate(QJsonObject document, const QString &base, const QString &destination)
     {
+        const auto source = assetDirectory(base);
+        const auto target = assetDirectory(destination);
         return visitFiles(
                    document,
                    [&](const QString &file, const auto &...)
                    {
-                       const auto absolute = QDir::cleanPath(QDir(base).absoluteFilePath(file));
-                       return destination.isEmpty() ? absolute : QDir(destination).relativeFilePath(absolute);
+                       const auto absolute = QDir::cleanPath(source.absoluteFilePath(file));
+                       return destination.isEmpty() ? absolute : target.relativeFilePath(absolute);
                    },
                    false)
             .toObject();
@@ -279,6 +289,7 @@ namespace morphopt::ui
 
     TaskBundle collectAssets(const QJsonObject &document, const QString &base, const QString &destination)
     {
+        const auto directory = assetDirectory(base);
         TaskBundle bundle;
         QHash<QString, qsizetype> entries;
         const auto add = [&](QString name, QByteArray content, const QString &reference, const QJsonObject &node)
@@ -286,7 +297,7 @@ namespace morphopt::ui
             QString source;
             if (content.isNull())
             {
-                source = QDir::cleanPath(QDir(base).absoluteFilePath(name));
+                source = QDir::cleanPath(directory.absoluteFilePath(name));
                 QFile asset(source);
                 if (!asset.open(QIODevice::ReadOnly))
                 {

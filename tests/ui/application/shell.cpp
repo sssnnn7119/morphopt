@@ -36,6 +36,7 @@
 #include <QTimer>
 #include <QVTKOpenGLNativeWidget.h>
 
+#include <cstdio>
 #include <stdexcept>
 
 namespace
@@ -52,7 +53,7 @@ namespace
 /// Exercise the same dialogs and asynchronous solver lifecycle as an interactive session.
 /// @param argv Coarse bending definition, temporary output parent and optional --show.
 /// @return Zero after validation, optimization, resume, branch, directory switching and stop.
-int main(int argc, char **argv)
+int main(int argc, char **argv) try
 {
     using namespace morphopt::ui;
     QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
@@ -395,4 +396,9 @@ int main(int argc, char **argv)
           "A script without a checkpoint must retain the definition and disable Continue");
     check(!window.openResult(scratch.path()) && editor->document() == beforeScript,
           "An invalid folder replaced the task");
+}
+catch (const std::exception &error)
+{
+    std::fprintf(stderr, "%s\n", error.what());
+    return 1;
 }

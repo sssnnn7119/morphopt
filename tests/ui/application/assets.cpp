@@ -52,6 +52,17 @@ int main(int argc, char **argv)
                               .object();
     check(relocate(relocate(document, temp.path()), temp.path(), temp.path()) == document,
           "Resolving and restoring relative paths changed the task");
+#ifdef Q_OS_UNIX
+    const auto alias = root.filePath("alias");
+    check(root.mkpath("deep/target") && QFile::link(root.filePath("deep/target"), alias),
+          "Cannot create a directory alias");
+    const auto moved = relocate(document, temp.path(), alias);
+    const auto mesh = moved["root"]["children"].toArray().at(0)["mesh_file"].toString();
+    check(QDir::isRelativePath(mesh) && contents(QDir(alias).filePath(mesh)) == "a/mesh.inp",
+          "Save As through a directory alias lost the mesh");
+    check(relocate(moved, alias, temp.path()) == document && collectAssets(moved, alias).assets.size() == 6,
+          "Cannot reopen assets through a directory alias");
+#endif
     const auto path = root.filePath("导出/portable.morph");
     const auto saved = exportTask(path, document, temp.path());
     check(readTask(path).document == saved && !contents(path).contains(temp.path().toUtf8()), "Non-portable task file");

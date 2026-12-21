@@ -18,7 +18,6 @@ defaults:
 
 env:
   CMAKE_GENERATOR: Ninja
-  CMAKE_BUILD_PARALLEL_LEVEL: "2"
   PYTHONUTF8: "1"
   PYTHONDONTWRITEBYTECODE: "1"
   OMP_NUM_THREADS: "2"
@@ -77,6 +76,7 @@ jobs:
             os: macos-15
             arch: arm64
     env:
+      CMAKE_BUILD_PARALLEL_LEVEL: ${{ matrix.arch == 'arm64' && '3' || '4' }}
       MORPHOPT_BUILD_DIRECTORY: ${{ github.workspace }}/build/ci
       MORPHOPT_UI_SDK: ${{ github.workspace }}/build/desktop-sdk/install
       QT_QPA_PLATFORM: offscreen
@@ -136,7 +136,6 @@ jobs:
       - name: Build the static SDK before installing the larger Python wheels
         if: steps.desktop-sdk.outputs.cache-hit != 'true'
         env:
-          CMAKE_BUILD_PARALLEL_LEVEL: "3"
           # Qt 6.9 Cocoa requires a deployment target below 15. Keep the app and wheel at 15.
           MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '14.0' || '' }}
         shell: python
@@ -199,8 +198,19 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           python -m pip install auditwheel patchelf
-          auditwheel repair --plat manylinux_2_39_x86_64 --wheel-dir dist \
-            --exclude 'libtorch*.so*' --exclude 'libc10*.so*' --exclude 'libcpgeo.so*' --exclude 'libgmsh.so*' wheels/*.whl
+          # The desktop already resolves its private libraries via $ORIGIN/lib.
+          # Do not graft a second copy when scanning each of those libraries separately.
+          # Use the host graphics stack, as in InstallDesktopLibraries.cmake.
+          # A private GLdispatch would conflict with the copy loaded by the driver.
+          exclude=()
+          for driver in EGL GL GLX GLdispatch OpenGL drm; do
+            exclude+=(--exclude "lib$driver.so.*")
+          done
+          while read -r library; do
+            exclude+=(--exclude "${library##*/}")
+          done < <(unzip -Z1 wheels/*.whl 'morphopt/bin/lib/*.so*')
+          auditwheel repair --plat manylinux_2_39_x86_64 --wheel-dir dist --lib-sdir /bin/lib \
+            --exclude 'libtorch*.so*' --exclude 'libc10*.so*' "${exclude[@]}" wheels/*.whl
       - name: Stage the native Windows or macOS wheel
         if: runner.os != 'Linux'
         run: mkdir -p dist && cp wheels/*.whl dist/
