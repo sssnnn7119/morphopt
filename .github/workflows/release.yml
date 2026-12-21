@@ -147,7 +147,8 @@ jobs:
           with tempfile.TemporaryDirectory() as build:
               subprocess.run([
                   "cmake",
-                  f"-DSDK_BUILD={Path(build).as_posix()}",
+                  # Qt rejects symlinks in build paths, including /var on macOS.
+                  f"-DSDK_BUILD={Path(build).resolve().as_posix()}",
                   f"-DSDK_PREFIX={Path(os.environ['MORPHOPT_UI_SDK']).as_posix()}",
                   f"-DCMAKE_OSX_DEPLOYMENT_TARGET={os.getenv('MACOSX_DEPLOYMENT_TARGET', '')}",
                   "-P", "cmake/BuildDesktopSDK.cmake",
