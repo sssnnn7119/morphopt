@@ -13,14 +13,25 @@ import torchfea
 from morphopt.cli import _environment, _executable
 
 
-def check_linkage(engine: Path, desktop: Path) -> None:
-    """Check the shipped binaries independently of the launcher's library paths."""
+def linkage_report(binary: Path) -> str:
+    """Read native linkage information without the executable path in tool headers."""
     command = {
         "win32": ["dumpbin", "/DEPENDENTS"],
         "darwin": ["otool", "-L"],
         "linux": ["readelf", "-d"],
     }[sys.platform]
-    imports = subprocess.check_output([*command, engine], errors="replace").lower()
+    report = subprocess.check_output([*command, binary], errors="replace").lower()
+    # A wheel installation path can contain "python3" even for a standalone binary.
+    if sys.platform == "darwin":
+        return "\n".join(line for line in report.splitlines() if not line.endswith(":"))
+    if sys.platform == "win32":
+        return "\n".join(line for line in report.splitlines() if line.endswith(".dll"))
+    return report
+
+
+def check_linkage(engine: Path, desktop: Path) -> None:
+    """Check the shipped binaries independently of the launcher's library paths."""
+    imports = linkage_report(engine)
     assert "torchfea" in imports and "cpgeo" in imports, imports
     if sys.platform == "linux":
         assert "(rpath)" not in imports and "(runpath)" not in imports, imports
@@ -29,11 +40,11 @@ def check_linkage(engine: Path, desktop: Path) -> None:
         assert "cmd LC_RPATH" not in commands
 
     # The desktop links Qt and VTK statically. The CLI must remain GUI-free.
-    gui = subprocess.check_output([*command, desktop], errors="replace").lower()
-    for library in ("torch", "libc10.", "c10.dll", "libpython", "python3", "cuda"):
-        assert library not in gui, gui
+    gui = linkage_report(desktop)
+    for library in ("torch", "libc10.", "c10.dll", "libpython", "python3", "python.framework", "cuda"):
+        assert library not in gui, f"Unexpected desktop dependency {library}:\n{gui}"
     for library in ("qt6", "qtcore.framework", "qtwidgets.framework", "vtk"):
-        assert library not in gui, gui
+        assert library not in gui, f"Unexpected desktop dependency {library}:\n{gui}"
         assert library not in imports, imports
 
 
