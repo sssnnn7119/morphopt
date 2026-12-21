@@ -133,15 +133,65 @@ class RuntimeTests(unittest.TestCase):
                     torch.parent / "cpgeo.libs",
                     torch / "lib",
                     torch.parent / "torch.libs",
+                    gmsh.parent,
                 ]
                 if mkl_name:
                     self.assertEqual(env["PYPARDISO_MKL_RT"], str(mkl))
                 else:
                     self.assertNotIn("PYPARDISO_MKL_RT", env)
                 if platform == "win32":
-                    expected.extend([gmsh.parent, mkl.parent])
+                    expected.append(mkl.parent)
                 self.assertEqual(
                     env[search].split(os.pathsep), [*map(str, expected), "inherited"]
+                )
+
+    def test_gmsh_runtime_precedence(self) -> None:
+        """Resolve SDK and explicit Gmsh paths before launch, keeping the desktop portable."""
+        for platform, search, name in (
+            ("linux", "LD_LIBRARY_PATH", "libgmsh.so.4.15"),
+            ("win32", "PATH", "gmsh-4.15.dll"),
+            ("darwin", "DYLD_LIBRARY_PATH", "libgmsh.4.15.dylib"),
+        ):
+            with (
+                self.subTest(platform=platform),
+                TemporaryDirectory() as directory,
+                patch.object(sys, "platform", platform),
+                patch.dict(os.environ, {"PYPARDISO_MKL_RT": "mkl"}, clear=True),
+                patch.object(cli, "find_spec", return_value=None),
+                patch.object(cli.metadata, "files", side_effect=AssertionError),
+            ):
+                root = Path(directory).resolve()
+                sdk = root / "Gmsh SDK"
+                runtime = sdk / ("bin" if platform == "win32" else "lib") / name
+                explicit = root / "external" / name
+                folder = root / "bin"
+                bundled = (
+                    folder / name if platform == "win32" else folder / "lib" / name
+                )
+                for path in (runtime, explicit, bundled):
+                    path.parent.mkdir(parents=True)
+                    path.touch()
+                env = cli._environment(folder / "morphopt")
+                self.assertEqual(env["TORCHFEA_GMSH_LIBRARY"], str(bundled))
+                self.assertIn(str(bundled.parent), env[search].split(os.pathsep))
+
+                os.environ["GMSH_ROOT"] = str(sdk)
+                env = cli._environment(folder / "morphopt")
+                self.assertEqual(env["TORCHFEA_GMSH_LIBRARY"], str(runtime))
+                self.assertIn(str(runtime.parent), env[search].split(os.pathsep))
+
+                os.environ["TORCHFEA_GMSH_LIBRARY"] = str(explicit)
+                env = cli._environment(folder / "morphopt")
+                self.assertEqual(env["TORCHFEA_GMSH_LIBRARY"], str(explicit))
+                paths = env[search].split(os.pathsep)
+                self.assertIn(str(explicit.parent), paths)
+                self.assertNotIn(str(runtime.parent), paths)
+
+                paths = cli._environment(folder / "morphopt-ui")[search].split(
+                    os.pathsep
+                )
+                self.assertLess(
+                    paths.index(str(bundled.parent)), paths.index(str(explicit.parent))
                 )
 
     def test_runtime_overrides(self) -> None:

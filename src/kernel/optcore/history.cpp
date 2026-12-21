@@ -66,7 +66,7 @@ namespace morphopt
         {
             // Only match files produced by the kernel. Leave user files and diagnostic logs alone.
             static const std::regex artifacts[] = {
-                std::regex(R"(geometry/[^/]+/Surface-\d+_iter-(\d+)\.npz)"),
+                std::regex(R"(geometry/[^/]+/Surface-\d+_iter-(\d+)\.(?:cpgeo|npz))"),
                 std::regex(R"(materials/[^/]+/simp_material_iter_(\d+)\.npz)"),
                 std::regex(
                     R"((?:geometry|material)updater/[^/]+/(?:step_length_|objectives/[^/]+/surrogate_)(\d+)\.npz)"),

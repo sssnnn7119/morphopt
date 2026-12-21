@@ -7,6 +7,8 @@
 #include <ATen/ATen.h>
 #include <torch/csrc/autograd/autograd.h>
 
+#include <iterator>
+#include <random>
 #include <stdexcept>
 
 /// Check that a fixed triangular cavity takes no design rows between two different control nets.
@@ -25,7 +27,14 @@ int main()
     {
         throw std::runtime_error("Uninitialized surfaces supplied design variables");
     }
-    part.reinitialize(fs::temp_directory_path(), 0);
+    const auto folder = fs::temp_directory_path() / ("morphopt-boundary-" + std::to_string(std::random_device{}()));
+    part.reinitialize(folder, 1);
+    if (!fs::is_regular_file(folder / "Surface-0_iter-0.cpgeo") ||
+        !fs::is_regular_file(folder / "Surface-2_iter-0.npz") ||
+        std::ranges::distance(fs::directory_iterator(folder)) != 2)
+    {
+        throw std::runtime_error("A mixed boundary must save each control net in its native format");
+    }
 
     const auto mesh = part.build_part();
     const auto original = to_aten(mesh.get_nodes());
@@ -58,7 +67,8 @@ int main()
     {
         throw std::runtime_error("Unexpected translation gradient for a mixed boundary");
     }
-    part.reinitialize(fs::temp_directory_path(), 2);
+    part.reinitialize(folder, 2);
+    fs::remove_all(folder);
     for (const auto &surface : part.m_surfaceinterfaces)
     {
         if (!surface->m_volume_ids.empty())

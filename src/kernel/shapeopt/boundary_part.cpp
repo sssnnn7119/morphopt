@@ -132,8 +132,7 @@ namespace morphopt
             fs::path checkpoint;
             if (p_step > 1 && surface->m_nodes.empty())
             {
-                checkpoint =
-                    p_folder / ("Surface-" + std::to_string(i) + "_iter-" + std::to_string(p_step - 1) + ".npz");
+                checkpoint = p_folder / surface->checkpoint_name(i, p_step - 1);
             }
             surface->reinitialize(checkpoint);
         }
@@ -156,7 +155,7 @@ namespace morphopt
         {
             if (const auto *surface = dynamic_cast<const ControlPointSurface *>(this->m_surfaceinterfaces[i].get()))
             {
-                surface->save(p_folder / ("Surface-" + std::to_string(i) + "_iter-" + std::to_string(p_step) + ".npz"));
+                surface->save(p_folder / surface->checkpoint_name(i, p_step));
             }
         }
     }

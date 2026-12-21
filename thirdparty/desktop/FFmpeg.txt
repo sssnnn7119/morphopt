@@ -1,0 +1,18 @@
+FFmpeg
+Copyright (c) the FFmpeg developers.
+
+MorphOpt invokes FFmpeg as a separate program for animation export.
+Default builds redistribute the unmodified executable from the platform
+wheel at https://pypi.org/project/imageio-ffmpeg/0.6.0/#files
+
+Run "ffmpeg -version", "ffmpeg -buildconf" and "ffmpeg -L" on the supplied
+executable to inspect its version, build options and license notice.
+The GNU General Public License version 3 is reproduced in Qt.txt and at
+https://www.gnu.org/licenses/gpl-3.0.html
+
+FFmpeg source releases used by these wheels:
+https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz (Linux x86_64)
+https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz (Windows x86_64 and macOS arm64)
+
+x264 source:
+https://code.videolan.org/videolan/x264

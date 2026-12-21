@@ -1,1 +1,1 @@
-"""Geometry and path helpers used by the desktop editor."""
+"""Quadrature helpers for workspace objectives."""

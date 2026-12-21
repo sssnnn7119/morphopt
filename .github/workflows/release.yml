@@ -18,7 +18,6 @@ defaults:
 
 env:
   CMAKE_GENERATOR: Ninja
-  CMAKE_BUILD_PARALLEL_LEVEL: "2"
   PYTHONUTF8: "1"
   PYTHONDONTWRITEBYTECODE: "1"
   OMP_NUM_THREADS: "2"
@@ -61,7 +60,8 @@ jobs:
     name: Build and test (${{ matrix.name }})
     needs: build
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # A cold cache builds the reduced static Qt and VTK SDK from source.
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
@@ -69,18 +69,17 @@ jobs:
           - name: linux-x86_64
             os: ubuntu-24.04
             arch: x64
-            qt: xcb
           - name: windows-x86_64
             os: windows-2022
             arch: x64
-            qt: windows
           - name: macos-arm64
             os: macos-15
             arch: arm64
-            qt: cocoa
     env:
-      QT_API: pyside6
-      QT_QPA_PLATFORM: ${{ matrix.qt }}
+      CMAKE_BUILD_PARALLEL_LEVEL: ${{ matrix.arch == 'arm64' && '3' || '4' }}
+      MORPHOPT_BUILD_DIRECTORY: ${{ github.workspace }}/build/ci
+      MORPHOPT_UI_SDK: ${{ github.workspace }}/build/desktop-sdk/install
+      QT_QPA_PLATFORM: offscreen
       MPLBACKEND: Agg
     steps:
       - uses: actions/download-artifact@v7
@@ -104,29 +103,88 @@ jobs:
           & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -SkipAutomaticLocation
           $env:PATH -split ';' | Where-Object { $_ -and $_ -notin $original } | Add-Content $env:GITHUB_PATH
           "CC=cl.exe", "CXX=cl.exe", "INCLUDE=$env:INCLUDE", "LIB=$env:LIB", "LIBPATH=$env:LIBPATH" | Add-Content $env:GITHUB_ENV
-      - name: Configure Linux compiler and Gmsh runtime
+      - name: Configure GCC and the Qt, OpenGL and Gmsh prerequisites
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-14 libglu1-mesa
+          sudo apt-get install -y --no-install-recommends \
+            g++-14 pkg-config libglu1-mesa libgl-dev libegl-dev libopengl-dev libgl1-mesa-dri \
+            libfontconfig1-dev libfreetype-dev libx11-dev libx11-xcb-dev libxext-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxrender-dev libxi-dev libxrandr-dev \
+            libxcb1-dev libxcb-cursor-dev libxcb-glx0-dev libxcb-icccm4-dev libxcb-image0-dev \
+            libxcb-keysyms1-dev libxcb-randr0-dev libxcb-render0-dev libxcb-render-util0-dev \
+            libxcb-shape0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-util-dev libxcb-xfixes0-dev \
+            libxcb-xinerama0-dev libxcb-xinput-dev libxcb-xkb-dev
           printf 'CC=gcc-14\nCXX=g++-14\n' >> "$GITHUB_ENV"
-      - name: Configure macOS deployment target
+      - name: Configure macOS deployment target and CPU test runtime
         if: runner.os == 'macOS'
-        run: echo 'MACOSX_DEPLOYMENT_TARGET=15.0' >> "$GITHUB_ENV"
+        run: |
+          # Gmsh embeds OpenMP and LibTorch loads libomp separately. Match TorchFEA's
+          # single-thread CPU tests, including CTest cases with their own thread counts.
+          {
+            echo 'MACOSX_DEPLOYMENT_TARGET=15.0'
+            echo 'OMP_NUM_THREADS=1'
+            echo 'OMP_THREAD_LIMIT=1'
+            echo 'VECLIB_MAXIMUM_THREADS=1'
+          } >> "$GITHUB_ENV"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           architecture: ${{ matrix.arch }}
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Configure Qt and OpenGL display
-        uses: pyvista/setup-headless-display-action@v3
+      - name: Install native build tools
+        run: python -m pip install "setuptools>=70.1" wheel "cmake>=3.24,<4" ninja "numpy>=2,<3" build twine
+      - name: Restore the static Qt and VTK SDK
+        uses: actions/cache/restore@v5
+        id: desktop-sdk
         with:
-          qt: true
-          pyvista: false
-      - name: Install native build tools and CPU PyTorch
+          path: build/desktop-sdk/install
+          key: desktop-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('cmake/BuildDesktopSDK.cmake', 'cmake/DesktopSDK.cmake') }}
+      - name: Build the static SDK before installing the larger Python wheels
+        if: steps.desktop-sdk.outputs.cache-hit != 'true'
+        env:
+          # Qt 6.9 Cocoa requires a deployment target below 15. Keep the app and wheel at 15.
+          MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '14.0' || '' }}
+        shell: python
         run: |
-          python -m pip install "setuptools>=70.1" wheel "cmake>=3.24,<4" ninja "numpy>=2,<3" build twine
+          import os
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          # Discard intermediate Qt/VTK objects before the CLI and wheel builds.
+          with tempfile.TemporaryDirectory() as build:
+              subprocess.run([
+                  "cmake",
+                  # Qt rejects symlinks in build paths, including /var on macOS.
+                  f"-DSDK_BUILD={Path(build).resolve().as_posix()}",
+                  f"-DSDK_PREFIX={Path(os.environ['MORPHOPT_UI_SDK']).as_posix()}",
+                  f"-DCMAKE_OSX_DEPLOYMENT_TARGET={os.getenv('MACOSX_DEPLOYMENT_TARGET', '')}",
+                  "-P", "cmake/BuildDesktopSDK.cmake",
+              ], check=True)
+      - name: Save the static Qt and VTK SDK
+        if: steps.desktop-sdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: build/desktop-sdk/install
+          key: ${{ steps.desktop-sdk.outputs.cache-primary-key }}
+      - name: Prepare native libraries for the standalone desktop
+        shell: python
+        run: |
+          import subprocess
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          requirements = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["build-system"]["requires"]
+          native = [item for item in requirements if item.startswith(("cpgeo", "gmsh", "imageio-ffmpeg"))]
+          subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:", "--no-deps",
+                          *native], check=True)
+      - name: Build and test the standalone desktop before installing Torch
+        run: python -I scripts/ci/desktop.py ${{ matrix.name }}
+      - name: Install CPU PyTorch
+        run: |
           if [[ "$RUNNER_OS" == macOS ]]; then
             python -m pip install torch==2.9.1
           else
@@ -136,21 +194,31 @@ jobs:
         run: |
           cmake -S build/deps/qhull -B build/qhull -DCMAKE_BUILD_TYPE=Release
           cmake --build build/qhull --target qhullstatic_r
-      - name: Install the SDK wheels and build the CLI, examples and tests
-        run: |
-          python scripts/ci/configure.py ${{ matrix.arch }}
-          cmake --build build/ci
+      - name: Install the SDK wheels and configure the CLI and static desktop
+        run: python scripts/ci/configure.py ${{ matrix.arch }}
+      - name: Build the CLI, desktop, examples and tests
+        run: cmake --build build/ci
       - name: Package the tested build
         env:
-          MORPHOPT_BUILD_DIRECTORY: ${{ github.workspace }}/build/ci
-          CMAKE_ARGS: -DBUILD_TESTING=ON
+          CMAKE_ARGS: -DBUILD_TESTING=ON -DMORPHOPT_BUILD_UI=ON -DMORPHOPT_STATIC_UI=ON
         run: python -m build --wheel --no-isolation --outdir wheels
       - name: Check Linux ABI and repair the wheel
         if: runner.os == 'Linux'
         run: |
           python -m pip install auditwheel patchelf
-          auditwheel repair --plat manylinux_2_39_x86_64 --wheel-dir dist \
-            --exclude 'libtorch*.so*' --exclude 'libc10*.so*' --exclude 'libcpgeo.so*' wheels/*.whl
+          # The desktop already resolves its private libraries via $ORIGIN/lib.
+          # Do not graft a second copy when scanning each of those libraries separately.
+          # Use the host graphics stack, as in InstallDesktopLibraries.cmake.
+          # A private GLdispatch would conflict with the copy loaded by the driver.
+          exclude=()
+          for driver in EGL GL GLX GLdispatch OpenGL drm; do
+            exclude+=(--exclude "lib$driver.so.*")
+          done
+          while read -r library; do
+            exclude+=(--exclude "${library##*/}")
+          done < <(unzip -Z1 wheels/*.whl 'morphopt/bin/lib/*.so*')
+          auditwheel repair --plat manylinux_2_39_x86_64 --wheel-dir dist --lib-sdir /bin/lib \
+            --exclude 'libtorch*.so*' --exclude 'libc10*.so*' "${exclude[@]}" wheels/*.whl
       - name: Stage the native Windows or macOS wheel
         if: runner.os != 'Linux'
         run: mkdir -p dist && cp wheels/*.whl dist/
@@ -159,26 +227,29 @@ jobs:
           python -m twine check --strict dist/*.whl
           python -m pip install --only-binary=:all: dist/*.whl
           python -m pip check
-      - name: Test the installed CLI, UI resources and desktop task loader
-        timeout-minutes: 4
+      - name: Load a task and an optimization result in the installed native desktop
+        timeout-minutes: 6
         run: python -I scripts/ci/check_install.py
       - name: Optimize and resume using the installed Python API
         run: python -I tests/python/test_cli.py
-      - name: Run native tests and CPU optimization with and without Python
-        shell: python
+      - name: Run the native desktop tests
+        run: python -I scripts/ci/ctest.py -L '^desktop$'
+      - name: Install PyVista for independent snapshot checks
         run: |
-          import subprocess
-          from morphopt.cli import _environment
-
-          subprocess.run([
-              "ctest", "--test-dir", "build/ci", "--parallel", "2",
-              "--output-on-failure", "--no-tests=error",
-              "-LE", "^(ui|ral)$", "-E", "^bending_cpp_resume$",
-          ], env=_environment(), check=True)
-      - uses: actions/upload-artifact@v6
+          python -m pip install --only-binary=:all: "pyvista>=0.47.1"
+          python -m pip check
+      - name: Run native tests and CPU optimization with and without Python
+        run: python -I scripts/ci/ctest.py --parallel 2 -LE '^(desktop|ral)$' -E '^bending_cpp_resume$'
+      - name: Bundle the tested wheel and standalone desktop
+        run: |
+          mkdir bundle
+          mv dist/*.whl build/standalone-dist/MorphOpt-UI-* bundle/
+      - name: Upload wheel and desktop bundle
+        uses: actions/upload-artifact@v6
         with:
           name: distribution-${{ matrix.name }}
-          path: dist/*.whl
+          path: bundle/
+          compression-level: 0
           if-no-files-found: error
 
   ci:
@@ -198,6 +269,35 @@ jobs:
           if any(job["result"] != "success" for job in results.values()):
               raise SystemExit("Distribution build and all three platform tests must pass")
 
+  release-assets:
+    name: Attach wheels and desktops to GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: distribution-*
+          path: packages
+      - name: Attach tested packages to the matching release or prepare a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          shopt -s failglob
+          assets=(packages/distribution-*/*.whl packages/distribution-*/MorphOpt-UI-*)
+          if existing=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'); then
+            for file in "${assets[@]}"; do
+              if ! grep -Fxq "${file##*/}" <<< "$existing"; then
+                gh release upload "$GITHUB_REF_NAME" "$file"
+              fi
+            done
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes "${assets[@]}"
+          fi
+
   publish-pypi:
     name: Publish to PyPI
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -212,6 +312,9 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           pattern: distribution-*
-          merge-multiple: true
-          path: dist
+          path: packages
+      - name: Select the source archive and tested wheels for PyPI
+        run: |
+          mkdir dist
+          mv packages/distribution-source/*.tar.gz packages/distribution-*/*.whl dist/
       - uses: pypa/gh-action-pypi-publish@release/v1

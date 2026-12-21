@@ -1,6 +1,6 @@
-"""Allow ``python -m morphopt.ui`` to launch the definition workbench."""
+"""Run the native desktop with python -m morphopt.ui."""
 
-from .app import main
+from . import run_app
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run_app()

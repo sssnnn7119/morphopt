@@ -1,7 +1,14 @@
+add_subdirectory(thirdparty EXCLUDE_FROM_ALL)
+include("${CMAKE_CURRENT_LIST_DIR}/find_gmsh.cmake")
+
+if(NOT MORPHOPT_BUILD_KERNEL)
+    find_package(cpgeo CONFIG REQUIRED)
+    return()
+endif()
+
 find_package(Threads REQUIRED)
 find_path(MORPHOPT_QHULL_INCLUDE libqhull_r/qhull_ra.h REQUIRED)
 find_library(MORPHOPT_QHULL NAMES qhullstatic_r qhull_r REQUIRED)
-add_subdirectory(thirdparty EXCLUDE_FROM_ALL)
 
 if(LIBTORCH_ROOT)
     list(PREPEND CMAKE_PREFIX_PATH "${LIBTORCH_ROOT}")

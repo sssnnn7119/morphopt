@@ -76,7 +76,7 @@ namespace morphopt
 
         /// Build, restore or refresh the surface and its volume boundary samples.
         ///
-        /// @param[in] p_checkpoint Optional NPZ archive for the first initialization.
+        /// @param[in] p_checkpoint Optional .cpgeo model for the first initialization.
         void reinitialize(const std::filesystem::path &p_checkpoint = {}) override;
 
         /// Copy a source surface into the follower frame after reconstruction.
@@ -146,10 +146,11 @@ namespace morphopt
 
         /// Archive the accepted controls, knots and symmetry data.
         ///
-        /// @param[in] p_path Destination NPZ archive.
-        void save(const std::filesystem::path &p_path) const override;
+        /// @param[in] p_path Destination .cpgeo model.
+        void save(const std::filesystem::path &p_path) const override { this->m_model->save(p_path); }
 
     private:
         using ControlPointSurface::ControlPointSurface;
+        [[nodiscard]] const char *checkpoint_extension() const override { return ".cpgeo"; }
     };
 }

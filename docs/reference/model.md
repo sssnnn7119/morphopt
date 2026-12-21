@@ -1,0 +1,83 @@
+# 任务结构与模型参数
+
+[接口参考](README.md) · [模型与工况](../guide/model.md) · [TaskParser](../../src/kernel/optcore/task_parser.cpp) · [桌面字段定义](../../src/ui/model/definitions.json)
+
+## 任务文档
+
+`.morph` 使用 JSON。顶层 `label` 为运行标签，`result_folder` 为结果父目录，`root.kind` 为 `problem`。`root.children` 按 `kind` 区分七个唯一分区。节点的 `name` 供其他组件引用，`params` 保存参数，`children` 保存下级定义。
+
+| 分区 | 数据位置 | 内容 |
+| --- | --- | --- |
+| `geometry` | `children` | `part` 节点及其子节点 |
+| `loads` | `children` | 命名的 `fea_component` 节点 |
+| `steps` | `params.step_values` | [工况名、载荷名和有序数值数组](loads.md) |
+| `materials` | `children` | `material` 节点 |
+| `solver` | `params.task_step_list` | [工况求解序列](loads.md#工况分组) |
+| `objective` | `params` | [变量表达式或目标项列表](objective.md) |
+| `updater` | `params.geometry`、`params.materials` | [更新器数组](updaters.md)，空组写作 `[]` |
+
+外部输入文件的相对路径以任务文件所在目录为基准。相对结果目录以启动目录为基准。完整文档见 [03_bending_actuator.morph](../../example/03_bending_actuator.morph)。
+
+## 部件与实例
+
+`part.params.type` 选择部件实现。子节点 `instance` 的 `name` 在整个装配内唯一，`translation` 是三维平移，`rotation` 是旋转向量，模长为转角弧度。省略实例时使用与部件同名的零位姿实例。
+
+| 类型 | 主要字段 | 几何来源 |
+| --- | --- | --- |
+| [BoundaryPart](../../src/include/shapeopt/boundary_part.h) | `fea_seed_size`、`mesh_order`、`exterior_surface` | 有序 `surface` 子节点，首面定义外边界，后续面定义内腔 |
+| [OffsetBoundaryPart](../../src/include/codesign/offset_boundary_part.h) | 同上，另含 `shell_thickness`、`num_layers` | 增加偏置层厚度与分层数 |
+| [CADPart](../../src/include/optcore/modelparams/parts/cad_part.h) | `mesh_size`、`mesh_order`、`exterior_surface` | 有序 `cad_operation` 子节点，外表面名默认 `extern` |
+| [BoxPart](../../src/include/optcore/modelparams/parts/box_part.h) | `length`、`height`、`depth`、`mesh_size`、`mesh_order` | 长方体尺寸和网格 |
+| [INPPart](../../src/include/optcore/modelparams/parts/inp_part.h) | `mesh_file`、`inp_part_name`、`exterior_surface` | Abaqus INP 网格及可选部件名 |
+
+`mesh_order` 为网格阶次。单元类型按生成或导入的实际网格选择，例如一阶四面体 `C3D4`、二阶四面体 `C3D10`。偏置部件的一阶网格还含楔形单元 `C3D6`。
+
+## 边界曲面
+
+曲面按声明顺序从 `surface_0` 编号。`surface_i_All` 表示整张曲面，固定端盖的圆柱提供 `surface_i_Bottom` 和 `surface_i_Head` 节点集。曲面索引同时用于距离矩阵、对称规则和结果文件。
+
+| `params.type` | 字段 | 含义 |
+| --- | --- | --- |
+| [cpgeo_cylinder](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `r0`、`length`、`seed_size`、`init_location`、`fix_end_caps`、`perturbation_L` | 初始半径、轴向长度、采样间距、底面中心、端盖固定开关与扰动波长 |
+| [cpgeo_sphere](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `r0`、`seed_size`、`init_location` | 半径、采样间距、球心 |
+| [bsp_cylinder](../../src/include/shapeopt/surfaces/bsp_surface.h) | `r0`、`length`、`seed_size`、`init_location`、`degree`、`perturbation_L` | 周向周期、轴向夹持的 B 样条圆柱，默认次数为 3 |
+| [mesh_surface](../../src/include/shapeopt/surfaces/mesh_surface.h) | `path_stl` | 固定的 STL 三角面 |
+
+CPGEO 与 BSP 的 `is_updatable` 默认 `true`，固定 STL 取 `false`。圆柱的 `perturbation_L` 默认 −1。BSP 的周向旋转阶数和轴向周期数参与控制网计数，具体规则见[对称与关联](updaters.md#对称与关联)。
+
+## CAD 特征
+
+`operation_id` 标识特征，`operation_type` 指定操作。后续操作通过 ID 引用前序几何。[夹爪任务](../../example/05_gripper.morph)给出完整特征序列。
+
+| 操作 | 参数 |
+| --- | --- |
+| `Box`、`Wedge` | `x, y, z, dx, dy, dz`，楔体另含 `ltx` |
+| `Cylinder`、`Cone` | 起点 `x, y, z` 与轴向向量 `dx, dy, dz`，圆柱取 `radius`，圆锥取 `radius1, radius2` |
+| `Sphere`、`Torus` | 中心 `x, y, z`，球体取 `radius`，圆环体取 `major_radius, minor_radius` |
+| `StepImport` | 文件 `file` 或内嵌数据 `data` |
+| `Translate`、`Rotate` | `input_id` 和平移向量，或轴上一点 `x, y, z`、轴向 `ax, ay, az` 与 `angle` |
+| `Dilate`、`Mirror` | `input_id` 和缩放中心及 `sx, sy, sz`，或平面系数 `a, b, c, d` |
+| `Fuse`、`Cut`、`Intersect`、`Fragment` | `object_id` 与 `tool_id` |
+
+## 材料
+
+材料以 `part_name` 绑定部件，以 `elementname` 指定单元范围，`density` 为正质量密度。`material_model` 选择[本构参数组](../../src/include/optcore/modelparams/materials/models.h)。
+
+| 本构模型 | 参数 |
+| --- | --- |
+| `LinearElastic` | `E`、`nu` |
+| `NeoHookean`、`NeoHookeanLnJ` | `mu`、`kappa`，SIMP 使用 `mumax`、`kappamax` |
+| `MooneyRivlin` | `c10`、`c01`、`kappa` |
+| `Yeoh` | `c1`、`c2`、`c3`、`kappa` |
+| `Gent`、`ArrudaBoyce` | `mu`、`kappa`，分别另含 `Jm` 或 `N` |
+| `Ogden` | `mu`、`alpha` 为标量或配对数组，另含 `kappa` |
+
+[HomogeneousMaterial](../../src/include/optcore/modelparams/materials/homogeneous_material.h) 使用均匀参数，`elementname` 默认为空，覆盖整个部件。`sensitivity` 控制本构参数的灵敏度计算，默认 `false`。
+
+[SIMP_BSPFieldMaterials](../../src/include/simp/simpmaterial.h) 在 `bounding_box = [xmin, xmax, ymin, ymax, zmin, zmax]` 内构建控制场。`simp_field_resolution` 和 `degree` 分别指定控制网尺度与次数。`initial_ratio` 是初始场值。给定插值场值 $x$，令 $r = 1/(1+e^{-x})$，材料比例为
+
+$$
+r_{min} + (1-r_{min}) r / (1+p(1-r)).
+$$
+
+其中 $r_{min}$ 为 `simp_ratio_min`，$p$ 为 `materialpenalty`。`voidpenalfactor` 控制空域罚项，默认 0。

@@ -1,0 +1,840 @@
+{
+    "problem": {
+        "problem": {
+            "label": ["Model", "模型"],
+            "fields": [],
+            "class": "Controller"
+        }
+    },
+    "geometry": {
+        "geometry": {
+            "label": ["Geometry", "几何"],
+            "fields": [],
+            "class": "GeometryParams"
+        }
+    },
+    "instance": {
+        "instance": {
+            "label": ["Instance", "实例"],
+            "fields": [
+                {"key": "translation", "type": "vec3", "default": [0.0, 0.0, 0.0], "label": ["Translation", "平移 [tx, ty, tz]"], "components": [["Translation X · tx", "平移 X · tx"], ["Translation Y · ty", "平移 Y · ty"], ["Translation Z · tz", "平移 Z · tz"]], "help": ["Translation [tx, ty, tz] of this Instance.", "Instance 的平移向量 [tx, ty, tz]。"]},
+                {"key": "rotation", "type": "vec3", "default": [0.0, 0.0, 0.0], "label": ["Rotation exponential coordinates", "旋转指数坐标 [rx, ry, rz]"], "components": [["Rotation X · rx (rad)", "转动 X · rx（弧度）"], ["Rotation Y · ry (rad)", "转动 Y · ry（弧度）"], ["Rotation Z · rz (rad)", "转动 Z · rz（弧度）"]], "help": ["Rotation exponential coordinates [rx, ry, rz].", "Instance 的旋转指数坐标 [rx, ry, rz]。"]}
+            ]
+        }
+    },
+    "loads": {
+        "loads": {
+            "label": ["Loads and boundary conditions", "载荷与边界条件"],
+            "fields": []
+        }
+    },
+    "steps": {
+        "steps": {
+            "label": ["Load cases", "载荷工况"],
+            "fields": []
+        }
+    },
+    "materials": {
+        "materials": {
+            "label": ["Materials", "材料"],
+            "fields": [],
+            "class": "MaterialsParams"
+        }
+    },
+    "objective": {
+        "objective": {
+            "label": ["Objective function", "目标函数"],
+            "fields": [],
+            "class": "ObjectiveFunction"
+        }
+    },
+    "solver": {
+        "solver": {
+            "label": ["Solver", "求解器"],
+            "fields": [
+                {"key": "task_step_list", "type": "vecN", "default": [], "label": ["task_step_list", "工况任务分组"], "help": ["Ordered groups of load cases; cases run sequentially in each group. If empty, each case forms its own group.", "按顺序排列的工况任务组；组内工况依列表顺序串行求解；为空时每个工况单独成组。"]}
+            ],
+            "class": "Solver"
+        }
+    },
+    "updater": {
+        "updater": {
+            "label": ["Optimization definition", "优化问题定义"],
+            "fields": [],
+            "class": "Updaters"
+        }
+    },
+    "part": {
+        "BoundaryPart": {
+            "label": ["Boundary-surface Part", "边界曲面部件"],
+            "fields": [
+                {"key": "fea_seed_size", "type": "float", "default": 1.4, "label": ["FEA seed size", "FEA 网格种子尺寸"], "minimum": 0.001, "help": ["Gmsh volume-mesh seed size.", "全局 Gmsh 网格种子尺寸。"]},
+                {"key": "mesh_order", "type": "combo", "default": 1, "label": ["Mesh order", "网格阶次"], "editable": false, "choices": [1, 2], "help": ["Element order of the generated mesh.", "网格阶次。"]},
+                {"key": "exterior_surface", "type": "str", "default": "surface_0_All", "label": ["Display surface set", "显示表面集合"], "help": ["Name of the surface set drawn by default when visualizing the Part mesh and deformation results.", "部件网格和变形结果可视化时默认绘制的表面集合名称。"]}
+            ],
+            "class": "BoundaryPart"
+        },
+        "INPPart": {
+            "label": ["INP mesh Part", "INP 网格部件"],
+            "fields": [
+                {"key": "mesh_file", "type": "file", "default": "", "label": ["INP file", "INP 网格文件"], "help": ["Abaqus .inp mesh file holding the Part.", "包含网格的 Abaqus .inp 文件。"]},
+                {"key": "inp_part_name", "type": "combo", "default": "", "label": ["Part in file", "INP 中的 Part"], "editable": false, "help": ["Select a Part from the INP file; a file with only one Part can be selected automatically.", "从 INP 文件中选择 Part；仅有一个 Part 时可自动选择。"]},
+                {"key": "exterior_surface", "type": "combo", "default": "", "label": ["Display surface set", "显示表面集合"], "editable": false, "help": ["Select the surface set to draw when visualizing the selected Part; the default uses the imported model's display surface.", "从所选 Part 中选择可视化时绘制的表面集合；默认使用导入模型的显示表面。"]}
+            ],
+            "class": "INPPart"
+        },
+        "BoxPart": {
+            "label": ["Structured box part", "结构化长方体部件"],
+            "fields": [
+                {"key": "length", "type": "float", "default": 40.0, "label": ["Length", "长度"], "minimum": 0.001, "help": ["Box extent along X (length).", "Box 的 X 方向尺寸 length。"]},
+                {"key": "height", "type": "float", "default": 16.0, "label": ["Height", "高度"], "minimum": 0.001, "help": ["Box extent along Y (height).", "Box 的 Y 方向尺寸 height。"]},
+                {"key": "depth", "type": "float", "default": 8.0, "label": ["Depth", "厚度"], "minimum": 0.001, "help": ["Box extent along Z (depth).", "Box 的 Z 方向尺寸 depth。"]},
+                {"key": "mesh_size", "type": "float", "default": 1.4, "label": ["Mesh size", "网格尺寸"], "minimum": 0.001},
+                {"key": "mesh_order", "type": "combo", "default": 2, "label": ["Mesh order", "网格阶次"], "editable": false, "choices": [1, 2], "help": ["Element order.", "网格阶次。"]},
+                {"key": "exterior_surface", "type": "str", "default": "extern", "label": ["Display surface set", "显示表面集合"], "help": ["Name of the surface set drawn by default when visualizing the Part mesh and deformation results.", "部件网格和变形结果可视化时默认绘制的表面集合名称。"]}
+            ],
+            "class": "BoxPart"
+        },
+        "CADPart": {
+            "label": ["CAD Part", "CAD 部件"],
+            "fields": [
+                {"key": "mesh_size", "type": "float", "default": 1.4, "label": ["Mesh size", "网格尺寸"], "minimum": 0.001},
+                {"key": "mesh_order", "type": "combo", "default": 1, "label": ["Mesh order", "网格阶次"], "editable": false, "choices": [1, 2], "help": ["Element order.", "网格阶次。"]},
+                {"key": "exterior_surface", "type": "str", "default": "extern", "label": ["Display surface set", "显示表面集合"], "help": ["Name of the surface set drawn by default when visualizing the Part mesh and deformation results.", "部件网格和变形结果可视化时默认绘制的表面集合名称。"]}
+            ],
+            "class": "CADPart"
+        },
+        "OffsetBoundaryPart": {
+            "label": ["Cavity offset Part", "内腔偏置部件"],
+            "fields": [
+                {"key": "fea_seed_size", "type": "float", "default": 1.4, "label": ["FEA seed size", "FEA 网格种子尺寸"], "minimum": 0.001, "help": ["Gmsh volume-mesh seed size.", "全局 Gmsh 网格种子尺寸。"]},
+                {"key": "mesh_order", "type": "combo", "default": 1, "label": ["Mesh order", "网格阶次"], "editable": false, "choices": [1, 2], "help": ["Element order of the generated mesh.", "网格阶次。"]},
+                {"key": "exterior_surface", "type": "str", "default": "surface_0_All", "label": ["Display surface set", "显示表面集合"], "help": ["Name of the surface set drawn by default when visualizing the Part mesh and deformation results.", "部件网格和变形结果可视化时默认绘制的表面集合名称。"]},
+                {"key": "shell_thickness", "type": "float", "default": 0.5, "label": ["Offset thickness", "偏置层厚度"], "minimum": 0.001},
+                {"key": "num_layers", "type": "int", "default": 1, "label": ["Offset layers", "偏置层数"], "minimum": 1}
+            ],
+            "class": "OffsetBoundaryPart"
+        }
+    },
+    "cad_operation": {
+        "Box": {
+            "label": ["Box", "长方体"],
+            "fields": [
+                {"key": "x", "type": "float", "default": 0.0, "label": ["X", "X"]},
+                {"key": "y", "type": "float", "default": 0.0, "label": ["Y", "Y"]},
+                {"key": "z", "type": "float", "default": 0.0, "label": ["Z", "Z"]},
+                {"key": "dx", "type": "float", "default": 20.0, "label": ["Dx", "平移 X"]},
+                {"key": "dy", "type": "float", "default": 10.0, "label": ["Dy", "平移 Y"]},
+                {"key": "dz", "type": "float", "default": 5.0, "label": ["Dz", "平移 Z"]}
+            ],
+            "class": "Box"
+        },
+        "Wedge": {
+            "label": ["Wedge", "楔体"],
+            "fields": [
+                {"key": "x", "type": "float", "default": 0.0, "label": ["X", "X"]},
+                {"key": "y", "type": "float", "default": 0.0, "label": ["Y", "Y"]},
+                {"key": "z", "type": "float", "default": 0.0, "label": ["Z", "Z"]},
+                {"key": "dx", "type": "float", "default": 20.0, "label": ["Dx", "平移 X"]},
+                {"key": "dy", "type": "float", "default": 10.0, "label": ["Dy", "平移 Y"]},
+                {"key": "dz", "type": "float", "default": 5.0, "label": ["Dz", "平移 Z"]},
+                {"key": "ltx", "type": "float", "default": 0.0, "label": ["Ltx", "顶部偏移 X"]}
+            ],
+            "class": "Wedge"
+        },
+        "Cylinder": {
+            "label": ["Cylinder", "圆柱"],
+            "fields": [
+                {"key": "x", "type": "float", "default": 0.0, "label": ["X", "X"]},
+                {"key": "y", "type": "float", "default": 0.0, "label": ["Y", "Y"]},
+                {"key": "z", "type": "float", "default": 0.0, "label": ["Z", "Z"]},
+                {"key": "dx", "type": "float", "default": 0.0, "label": ["Dx", "平移 X"]},
+                {"key": "dy", "type": "float", "default": 0.0, "label": ["Dy", "平移 Y"]},
+                {"key": "dz", "type": "float", "default": 20.0, "label": ["Dz", "平移 Z"]},
+                {"key": "radius", "type": "float", "default": 5.0, "label": ["radius", "半径"], "help": ["Radius of the geometry or radius constraint.", "圆柱或半径约束的半径。"]}
+            ],
+            "class": "Cylinder"
+        },
+        "Sphere": {
+            "label": ["Sphere", "球体"],
+            "fields": [
+                {"key": "x", "type": "float", "default": 0.0, "label": ["X", "X"]},
+                {"key": "y", "type": "float", "default": 0.0, "label": ["Y", "Y"]},
+                {"key": "z", "type": "float", "default": 0.0, "label": ["Z", "Z"]},
+                {"key": "radius", "type": "float", "default": 5.0, "label": ["radius", "半径"], "help": ["Radius of the geometry or radius constraint.", "圆柱或半径约束的半径。"]}
+            ],
+            "class": "Sphere"
+        },
+        "Cone": {
+            "label": ["Cone", "圆锥"],
+            "fields": [
+                {"key": "x", "type": "float", "default": 0.0, "label": ["X", "X"]},
+                {"key": "y", "type": "float", "default": 0.0, "label": ["Y", "Y"]},
+                {"key": "z", "type": "float", "default": 0.0, "label": ["Z", "Z"]},
+                {"key": "dx", "type": "float", "default": 0.0, "label": ["Dx", "平移 X"]},
+                {"key": "dy", "type": "float", "default": 0.0, "label": ["Dy", "平移 Y"]},
+                {"key": "dz", "type": "float", "default": 20.0, "label": ["Dz", "平移 Z"]},
+                {"key": "radius1", "type": "float", "default": 5.0, "label": ["Radius1", "底部半径"]},
+                {"key": "radius2", "type": "float", "default": 1.0, "label": ["Radius2", "顶部半径"]}
+            ],
+            "class": "Cone"
+        },
+        "Torus": {
+            "label": ["Torus", "圆环体"],
+            "fields": [
+                {"key": "x", "type": "float", "default": 0.0, "label": ["X", "X"]},
+                {"key": "y", "type": "float", "default": 0.0, "label": ["Y", "Y"]},
+                {"key": "z", "type": "float", "default": 0.0, "label": ["Z", "Z"]},
+                {"key": "major_radius", "type": "float", "default": 8.0, "label": ["Major Radius", "主半径"]},
+                {"key": "minor_radius", "type": "float", "default": 2.0, "label": ["Minor Radius", "管半径"]}
+            ],
+            "class": "Torus"
+        },
+        "StepImport": {
+            "label": ["Import STEP", "导入 STEP"],
+            "fields": [
+                {"key": "file", "type": "file", "default": "", "label": ["STEP file", "STEP 文件"]}
+            ],
+            "class": "StepImport"
+        },
+        "Fuse": {
+            "label": ["Fuse", "融合"],
+            "fields": [
+                {"key": "object_id", "type": "combo", "default": "", "label": ["Object Id", "对象 ID"]},
+                {"key": "tool_id", "type": "combo", "default": "", "label": ["Tool Id", "工具 ID"]}
+            ],
+            "class": "Fuse"
+        },
+        "Cut": {
+            "label": ["Cut", "切除"],
+            "fields": [
+                {"key": "object_id", "type": "combo", "default": "", "label": ["Object Id", "对象 ID"]},
+                {"key": "tool_id", "type": "combo", "default": "", "label": ["Tool Id", "工具 ID"]}
+            ],
+            "class": "Cut"
+        },
+        "Intersect": {
+            "label": ["Intersect", "相交"],
+            "fields": [
+                {"key": "object_id", "type": "combo", "default": "", "label": ["Object Id", "对象 ID"]},
+                {"key": "tool_id", "type": "combo", "default": "", "label": ["Tool Id", "工具 ID"]}
+            ],
+            "class": "Intersect"
+        },
+        "Translate": {
+            "label": ["Translate", "平移"],
+            "fields": [
+                {"key": "input_id", "type": "combo", "default": "", "label": ["Input Id", "输入 ID"]},
+                {"key": "dx", "type": "float", "default": 5.0, "label": ["Dx", "平移 X"]},
+                {"key": "dy", "type": "float", "default": 0.0, "label": ["Dy", "平移 Y"]},
+                {"key": "dz", "type": "float", "default": 0.0, "label": ["Dz", "平移 Z"]}
+            ],
+            "class": "Translate"
+        },
+        "Rotate": {
+            "label": ["Rotate", "旋转"],
+            "fields": [
+                {"key": "input_id", "type": "combo", "default": "", "label": ["Input Id", "输入 ID"]},
+                {"key": "x", "type": "float", "default": 0.0, "label": ["X", "X"]},
+                {"key": "y", "type": "float", "default": 0.0, "label": ["Y", "Y"]},
+                {"key": "z", "type": "float", "default": 0.0, "label": ["Z", "Z"]},
+                {"key": "ax", "type": "float", "default": 0.0, "label": ["Ax", "轴向 X"]},
+                {"key": "ay", "type": "float", "default": 0.0, "label": ["Ay", "轴向 Y"]},
+                {"key": "az", "type": "float", "default": 1.0, "label": ["Az", "轴向 Z"]},
+                {"key": "angle", "type": "float", "default": 1.5707963267948966, "label": ["Angle", "角度（弧度）"]}
+            ],
+            "class": "Rotate"
+        },
+        "Dilate": {
+            "label": ["Scale", "缩放"],
+            "fields": [
+                {"key": "input_id", "type": "combo", "default": "", "label": ["Input Id", "输入 ID"]},
+                {"key": "x", "type": "float", "default": 0.0, "label": ["X", "X"]},
+                {"key": "y", "type": "float", "default": 0.0, "label": ["Y", "Y"]},
+                {"key": "z", "type": "float", "default": 0.0, "label": ["Z", "Z"]},
+                {"key": "sx", "type": "float", "default": 1.0, "label": ["Sx", "缩放 X"]},
+                {"key": "sy", "type": "float", "default": 1.0, "label": ["Sy", "缩放 Y"]},
+                {"key": "sz", "type": "float", "default": 1.0, "label": ["Sz", "缩放 Z"]}
+            ],
+            "class": "Dilate"
+        },
+        "Mirror": {
+            "label": ["Mirror", "镜像"],
+            "fields": [
+                {"key": "input_id", "type": "combo", "default": "", "label": ["Input Id", "输入 ID"]},
+                {"key": "a", "type": "float", "default": 1.0, "label": ["A", "平面法向 X"]},
+                {"key": "b", "type": "float", "default": 0.0, "label": ["B", "平面法向 Y"]},
+                {"key": "c", "type": "float", "default": 0.0, "label": ["C", "平面法向 Z"]},
+                {"key": "d", "type": "float", "default": 0.0, "label": ["D", "平面偏移"]}
+            ],
+            "class": "Mirror"
+        }
+    },
+    "surface": {
+        "bsp_cylinder": {
+            "label": ["B-spline cylinder", "B 样条圆柱面"],
+            "fields": [
+                {"key": "is_updatable", "type": "bool", "default": true, "label": ["Include in shape updates", "参与形状更新"]},
+                {"key": "r0", "type": "float", "default": 4.0, "label": ["Radius r0", "半径 r0"], "minimum": 0.0, "help": ["Initial outer/inner radius.", "初始构型的内/外半径。"]},
+                {"key": "length", "type": "float", "default": 74.0, "label": ["Length", "长度"], "minimum": 0.0, "help": ["Cylinder length along z.", "圆柱沿 Z 轴的长度。"]},
+                {"key": "seed_size", "type": "float", "default": 1.4, "label": ["Surface sampling spacing", "曲面采样间距"], "minimum": 0.0001, "help": ["Spacing for the initial control net and surface presampling (seed_size / init_size). The Part fea_seed_size separately controls the volume FE mesh.", "用于初始控制网格和曲面预采样的间距，对应 seed_size / init_size。体有限元网格由 Part 的 fea_seed_size 单独控制。"]},
+                {"key": "degree", "type": "int", "default": 3, "label": ["B-spline degree", "B 样条次数"], "minimum": 1, "help": ["Polynomial degree of the B-spline basis; degree=3 means cubic.", "B 样条多项式次数 degree，例如 3 表示三次 B 样条。"]},
+                {"key": "init_location", "type": "vec3", "default": [0.0, 0.0, 0.0], "label": ["init_location", "初始位置"], "components": [["X coordinate", "X 坐标"], ["Y coordinate", "Y 坐标"], ["Z coordinate", "Z 坐标"]], "help": ["Offset of the surface.", "表面的初始偏移位置。"]},
+                {"key": "perturbation_L", "type": "float", "default": -1.0, "label": ["perturbation_L", "初始扰动波长"], "help": ["Wavelength of initial imperfection (<=0 none).", "初始缺陷波长；小于等于 0 表示不添加缺陷。"]}
+            ],
+            "class": "BspSurface"
+        },
+        "cpgeo_cylinder": {
+            "label": ["CPGEO cylinder", "CPGEO 圆柱面"],
+            "fields": [
+                {"key": "is_updatable", "type": "bool", "default": true, "label": ["Include in shape updates", "参与形状更新"]},
+                {"key": "r0", "type": "float", "default": 4.0, "label": ["Radius r0", "半径 r0"], "minimum": 0.0, "help": ["Initial radius.", "初始构型的内/外半径。"]},
+                {"key": "length", "type": "float", "default": 74.0, "label": ["Length", "长度"], "minimum": 0.0, "help": ["Cylinder length along z.", "圆柱沿 Z 轴的长度。"]},
+                {"key": "seed_size", "type": "float", "default": 1.4, "label": ["Surface sampling spacing", "曲面采样间距"], "minimum": 0.0001, "help": ["Spacing for the initial control mesh and surface presampling (seed_size / init_size). The Part fea_seed_size separately controls the volume FE mesh.", "用于初始控制网格和曲面预采样的间距，对应 seed_size / init_size。体有限元网格由 Part 的 fea_seed_size 单独控制。"]},
+                {"key": "fix_end_caps", "type": "bool", "default": true, "label": ["Fix both end caps", "固定两个端面"], "help": ["Keep the end-cap control points fixed and create Bottom and Head node sets. Clear to allow both ends to change shape.", "固定两端的几何控制点，并生成 Bottom 和 Head 节点集。取消勾选后，两端均可参与形状更新。"]},
+                {"key": "init_location", "type": "vec3", "default": [0.0, 0.0, 0.0], "label": ["init_location", "初始位置"], "components": [["X coordinate", "X 坐标"], ["Y coordinate", "Y 坐标"], ["Z coordinate", "Z 坐标"]], "help": ["Offset of the surface.", "表面的初始偏移位置。"]},
+                {"key": "perturbation_L", "type": "float", "default": -1.0, "label": ["perturbation_L", "初始扰动波长"], "help": ["Wavelength of initial imperfection (<=0 none).", "初始缺陷波长；小于等于 0 表示不添加缺陷。"]}
+            ],
+            "class": "CPGEOSurface"
+        },
+        "cpgeo_sphere": {
+            "label": ["CPGEO sphere", "CPGEO 球面"],
+            "fields": [
+                {"key": "is_updatable", "type": "bool", "default": true, "label": ["Include in shape updates", "参与形状更新"]},
+                {"key": "r0", "type": "float", "default": 7.0, "label": ["Radius r0", "半径 r0"], "minimum": 0.0, "help": ["Initial radius.", "初始构型的内/外半径。"]},
+                {"key": "seed_size", "type": "float", "default": 1.4, "label": ["Surface sampling spacing", "曲面采样间距"], "minimum": 0.0001, "help": ["Spacing for the initial control mesh and surface presampling (seed_size / init_size). The Part fea_seed_size separately controls the volume FE mesh.", "用于初始控制网格和曲面预采样的间距，对应 seed_size / init_size。体有限元网格由 Part 的 fea_seed_size 单独控制。"]},
+                {"key": "init_location", "type": "vec3", "default": [0.0, 0.0, 0.0], "label": ["init_location", "初始位置"], "components": [["X coordinate", "X 坐标"], ["Y coordinate", "Y 坐标"], ["Z coordinate", "Z 坐标"]], "help": ["Sphere center coordinates (init_location).", "球心坐标 init_location。"]}
+            ],
+            "class": "CPGEOSurface"
+        },
+        "mesh_surface": {
+            "label": ["Mesh surface", "网格曲面"],
+            "fields": [
+                {"key": "path_stl", "type": "file", "default": "", "label": ["STL file", "STL 文件"], "help": ["Path to an STL surface.", "STL 曲面文件路径。"]}
+            ],
+            "class": "MeshSurface"
+        }
+    },
+    "fea_component": {
+        "Pressure": {
+            "label": ["Surface pressure", "表面压力"],
+            "fields": [
+                {"key": "instance_name", "type": "combo", "default": "", "label": ["Instance", "实例"], "help": ["Name of the corresponding TorchFEA Instance.", "对应的 TorchFEA Instance 名称。"]},
+                {"key": "surface_name", "type": "combo", "default": "", "label": ["Surface", "表面"], "help": ["Surface set on the instance (auto: surface_0_All, surface_1_All, ...).", "实例上的表面集名称。"]}
+            ],
+            "class": "Pressure",
+            "prefix": "pressure_",
+            "values": [
+                {"key": "pressure", "type": "float", "default": 0.0, "label": ["Pressure p", "压力 p"]}
+            ],
+            "amplitudes": [["Pressure p", "压力 p"]]
+        },
+        "ConcentratedForce": {
+            "label": ["Concentrated force at RP", "参考点集中力"],
+            "fields": [
+                {"key": "rp_name", "type": "combo", "default": "", "label": ["Reference point", "参考点"], "help": ["Name of the ReferencePoint component that creates this point.", "由参考点创建的参考点名称。"]}
+            ],
+            "class": "ConcentratedForce",
+            "prefix": "force_",
+            "values": [
+                {"key": "force_x", "type": "float", "default": 0.0, "label": ["Force X · Fx", "X 方向力 · Fx"]},
+                {"key": "force_y", "type": "float", "default": 0.0, "label": ["Force Y · Fy", "Y 方向力 · Fy"]},
+                {"key": "force_z", "type": "float", "default": 0.0, "label": ["Force Z · Fz", "Z 方向力 · Fz"]}
+            ],
+            "amplitudes": [["Force X · Fx", "X 方向力 · Fx"], ["Force Y · Fy", "Y 方向力 · Fy"], ["Force Z · Fz", "Z 方向力 · Fz"]]
+        },
+        "ConcentratedMoment": {
+            "label": ["Concentrated moment at RP", "参考点集中力矩"],
+            "fields": [
+                {"key": "rp_name", "type": "combo", "default": "", "label": ["Reference point", "参考点"], "help": ["Name of the ReferencePoint component that creates this point.", "由参考点创建的参考点名称。"]}
+            ],
+            "class": "ConcentratedMoment",
+            "prefix": "moment_",
+            "values": [
+                {"key": "moment_x", "type": "float", "default": 0.0, "label": ["Moment about X · Mx", "绕 X 轴力矩 · Mx"]},
+                {"key": "moment_y", "type": "float", "default": 0.0, "label": ["Moment about Y · My", "绕 Y 轴力矩 · My"]},
+                {"key": "moment_z", "type": "float", "default": 0.0, "label": ["Moment about Z · Mz", "绕 Z 轴力矩 · Mz"]}
+            ],
+            "amplitudes": [["Moment about X · Mx", "绕 X 轴力矩 · Mx"], ["Moment about Y · My", "绕 Y 轴力矩 · My"], ["Moment about Z · Mz", "绕 Z 轴力矩 · Mz"]]
+        },
+        "Bodyforce": {
+            "label": ["Body force", "体力"],
+            "fields": [
+                {"key": "element_name", "type": "combo", "default": "", "label": ["Element", "单元类型"], "help": ["Element type name.", "单元类型名称。"]},
+                {"key": "instance_name", "type": "combo", "default": "", "label": ["Instance", "实例"], "help": ["Name of the corresponding TorchFEA Instance.", "对应的 TorchFEA Instance 名称。"]}
+            ],
+            "class": "BodyForce",
+            "prefix": "body_",
+            "values": [
+                {"key": "body_x", "type": "float", "default": 0.0, "label": ["Body force density X · fx", "X 方向体力密度 · fx"]},
+                {"key": "body_y", "type": "float", "default": 0.0, "label": ["Body force density Y · fy", "Y 方向体力密度 · fy"]},
+                {"key": "body_z", "type": "float", "default": 0.0, "label": ["Body force density Z · fz", "Z 方向体力密度 · fz"]}
+            ],
+            "amplitudes": [["Body force density X · fx", "X 方向体力密度 · fx"], ["Body force density Y · fy", "Y 方向体力密度 · fy"], ["Body force density Z · fz", "Z 方向体力密度 · fz"]]
+        },
+        "SpringToGround": {
+            "label": ["Spring to ground", "接地弹簧"],
+            "fields": [
+                {"key": "rp_name", "type": "combo", "default": "", "label": ["Reference point", "参考点"], "help": ["Name created by a reference-point component.", "由参考点创建的参考点名称。"]}
+            ],
+            "class": "SpringToGround",
+            "prefix": "spring_",
+            "values": [
+                {"key": "stiffness", "type": "float", "default": 0.0, "label": ["Spring stiffness k", "弹簧刚度 k"]},
+                {"key": "rest_length", "type": "float", "default": 0.0, "label": ["Spring rest length L₀", "弹簧原长 L₀"]},
+                {"key": "anchor_x", "type": "float", "default": 0.0, "label": ["Anchor X coordinate", "固定端 X 坐标"]},
+                {"key": "anchor_y", "type": "float", "default": 0.0, "label": ["Anchor Y coordinate", "固定端 Y 坐标"]},
+                {"key": "anchor_z", "type": "float", "default": 0.0, "label": ["Anchor Z coordinate", "固定端 Z 坐标"]}
+            ],
+            "amplitudes": [["Spring stiffness k", "弹簧刚度 k"], ["Spring rest length L₀", "弹簧原长 L₀"], ["Anchor X coordinate", "固定端 X 坐标"], ["Anchor Y coordinate", "固定端 Y 坐标"], ["Anchor Z coordinate", "固定端 Z 坐标"]]
+        },
+        "SpringBetweenRPs": {
+            "label": ["Spring between RPs", "参考点间弹簧"],
+            "fields": [
+                {"key": "rp_name1", "type": "combo", "default": "", "label": ["RP 1", "参考点 1"], "help": ["Name of the first reference point.", "第一个参考点名称。"]},
+                {"key": "rp_name2", "type": "combo", "default": "", "label": ["RP 2", "参考点 2"], "help": ["Name of the second reference point.", "第二个参考点名称。"]}
+            ],
+            "class": "SpringBetweenRPs",
+            "prefix": "spring_",
+            "values": [
+                {"key": "stiffness", "type": "float", "default": 0.0, "label": ["Spring stiffness k", "弹簧刚度 k"]},
+                {"key": "rest_length", "type": "float", "default": 0.0, "label": ["Spring rest length L₀", "弹簧原长 L₀"]}
+            ],
+            "amplitudes": [["Spring stiffness k", "弹簧刚度 k"], ["Spring rest length L₀", "弹簧原长 L₀"]]
+        },
+        "SphericalJoint": {
+            "label": ["Spherical joint", "球铰"],
+            "fields": [
+                {"key": "rp_name1", "type": "combo", "default": "", "label": ["RP 1", "参考点 1"], "help": ["Name of the first reference point.", "第一个参考点名称。"]},
+                {"key": "rp_name2", "type": "combo", "default": "", "label": ["RP 2", "参考点 2"], "help": ["Name of the second reference point.", "第二个参考点名称。"]}
+            ],
+            "class": "SphericalJoint",
+            "prefix": "joint_",
+            "values": [
+                {"key": "penalty_stiffness", "type": "float", "default": 1.0, "label": ["Penalty stiffness k", "罚刚度 k"]},
+                {"key": "connection_x", "type": "float", "default": 0.0, "label": ["Initial connection point X", "初始连接点 X 坐标"]},
+                {"key": "connection_y", "type": "float", "default": 0.0, "label": ["Initial connection point Y", "初始连接点 Y 坐标"]},
+                {"key": "connection_z", "type": "float", "default": 0.0, "label": ["Initial connection point Z", "初始连接点 Z 坐标"]}
+            ],
+            "amplitudes": [["Penalty stiffness k", "罚刚度 k"], ["Initial connection point X", "初始连接点 X 坐标"], ["Initial connection point Y", "初始连接点 Y 坐标"], ["Initial connection point Z", "初始连接点 Z 坐标"]]
+        },
+        "SingleDoFJoint": {
+            "label": ["Single-DoF joint", "单自由度关节"],
+            "fields": [
+                {"key": "rp_name1", "type": "combo", "default": "", "label": ["RP 1", "参考点 1"], "help": ["Name of the first reference point.", "第一个参考点名称。"]},
+                {"key": "rp_name2", "type": "combo", "default": "", "label": ["RP 2", "参考点 2"], "help": ["Name of the second reference point.", "第二个参考点名称。"]}
+            ],
+            "class": "SingleDoFJoint",
+            "prefix": "joint_",
+            "values": [
+                {"key": "penalty_stiffness", "type": "float", "default": 1.0, "label": ["Penalty stiffness k", "罚刚度 k"]},
+                {"key": "connection_x", "type": "float", "default": 0.0, "label": ["Initial connection point X", "初始连接点 X 坐标"]},
+                {"key": "connection_y", "type": "float", "default": 0.0, "label": ["Initial connection point Y", "初始连接点 Y 坐标"]},
+                {"key": "connection_z", "type": "float", "default": 0.0, "label": ["Initial connection point Z", "初始连接点 Z 坐标"]},
+                {"key": "free_tx", "type": "float", "default": 0.0, "label": ["Free direction · translation X", "自由方向 · X 平移分量"]},
+                {"key": "free_ty", "type": "float", "default": 0.0, "label": ["Free direction · translation Y", "自由方向 · Y 平移分量"]},
+                {"key": "free_tz", "type": "float", "default": 0.0, "label": ["Free direction · translation Z", "自由方向 · Z 平移分量"]},
+                {"key": "free_rx", "type": "float", "default": 0.0, "label": ["Free direction · rotation X", "自由方向 · X 转动分量"]},
+                {"key": "free_ry", "type": "float", "default": 0.0, "label": ["Free direction · rotation Y", "自由方向 · Y 转动分量"]},
+                {"key": "free_rz", "type": "float", "default": 1.0, "label": ["Free direction · rotation Z", "自由方向 · Z 转动分量"]}
+            ],
+            "amplitudes": [["Penalty stiffness k", "罚刚度 k"], ["Initial connection point X", "初始连接点 X 坐标"], ["Initial connection point Y", "初始连接点 Y 坐标"], ["Initial connection point Z", "初始连接点 Z 坐标"], ["Free direction · translation X", "自由方向 · X 平移分量"], ["Free direction · translation Y", "自由方向 · Y 平移分量"], ["Free direction · translation Z", "自由方向 · Z 平移分量"], ["Free direction · rotation X", "自由方向 · X 转动分量"], ["Free direction · rotation Y", "自由方向 · Y 转动分量"], ["Free direction · rotation Z", "自由方向 · Z 转动分量"]]
+        },
+        "PenaltyDoF": {
+            "label": ["Penalty DOF constraint", "自由度罚约束"],
+            "fields": [
+                {"key": "obj_name", "type": "combo", "default": "", "label": ["Object", "对象"], "editable": false, "help": ["Select an object from the current model, filtered by the object category above.", "选择当前模型中的对象；可选项由上方对象类型筛选。"]},
+                {"key": "s", "type": "int", "default": 0, "label": ["Local DoF index s", "局部自由度序号 s"], "help": ["Select displacement or rotation for a reference point. For an instance, use a zero-based local DoF index: node n has X, Y, Z components at 3n, 3n+1, 3n+2.", "参考点可按位移或转角选择。实例使用从 0 开始的局部自由度序号：节点 n 的 X、Y、Z 分量分别为 3n、3n+1、3n+2。"]},
+                {"key": "obj_type", "type": "combo", "default": "auto", "label": ["obj_type", "对象类型"], "editable": false, "choices": ["auto", "rp", "instance"], "help": ["Only reference points and instances can be constrained. Automatic mode selects among these two categories.", "约束对象限于参考点和实例；自动模式在这两类对象中选择。"]}
+            ],
+            "class": "PenaltyDoF",
+            "prefix": "lock_",
+            "values": [
+                {"key": "penalty_stiffness", "type": "float", "default": 0.0, "label": ["Penalty stiffness k", "罚刚度 k"]},
+                {"key": "target", "type": "float", "default": 0.0, "label": ["Target displacement or rotation", "目标位移或转角"]}
+            ],
+            "amplitudes": [["Penalty stiffness k", "罚刚度 k"], ["Target displacement or rotation", "目标位移或转角"]]
+        },
+        "BoundaryCondition": {
+            "label": ["Displacement boundary condition", "位移边界条件"],
+            "fields": [
+                {"key": "instance_name", "type": "combo", "default": "", "label": ["Instance", "实例"], "help": ["Name of the corresponding TorchFEA Instance.", "对应的 TorchFEA Instance 名称。"]},
+                {"key": "set_nodes_name", "type": "combo", "default": "", "label": ["Node set", "节点集"], "help": ["Name of a node set on the instance.", "实例上的节点集名称。"]},
+                {"key": "index_dof", "type": "dofs", "default": [0, 1, 2], "label": ["Fixed DOFs (index_dof)", "固定自由度 index_dof"], "help": ["Check DOFs to fix (X, Y, Z, Rx, Ry, Rz).", "勾选要固定的自由度 (X,Y,Z,Rx,Ry,Rz)."]}
+            ],
+            "class": "BoundaryCondition",
+            "prefix": "bc_"
+        },
+        "BoundaryConditionRP": {
+            "label": ["Boundary condition at RP", "参考点边界条件"],
+            "fields": [
+                {"key": "rp_name", "type": "combo", "default": "", "label": ["Reference point", "参考点"], "help": ["Name created by a reference-point component.", "由参考点创建的参考点名称。"]},
+                {"key": "index_dof", "type": "dofs", "default": [0, 1, 2], "label": ["Fixed DOFs (index_dof)", "固定自由度 index_dof"], "help": ["Check DOFs to fix (X, Y, Z, Rx, Ry, Rz).", "勾选要固定的自由度 (X,Y,Z,Rx,Ry,Rz)."]}
+            ],
+            "class": "ReferencePointBoundaryCondition",
+            "prefix": "bc_rp_"
+        },
+        "Couple": {
+            "label": ["RP-surface coupling", "参考点-表面耦合"],
+            "fields": [
+                {"key": "rp_name", "type": "combo", "default": "", "label": ["Reference point", "参考点"], "help": ["Name created by a reference-point component.", "由参考点创建的参考点名称。"]},
+                {"key": "instance_name", "type": "combo", "default": "", "label": ["Instance", "实例"], "help": ["Name of the corresponding TorchFEA Instance.", "对应的 TorchFEA Instance 名称。"]},
+                {"key": "set_nodes_name", "type": "combo", "default": "", "label": ["Node set", "节点集"], "help": ["Name of a node set on the instance.", "实例上的节点集名称。"]}
+            ],
+            "class": "Couple",
+            "prefix": "couple_"
+        },
+        "ReferencePoint": {
+            "label": ["Reference point", "参考点"],
+            "fields": [
+                {"key": "sensitivity", "type": "bool", "default": false, "label": ["Sensitivity", "灵敏度"]},
+                {"key": "rp_location", "type": "vec3", "default": [0.0, 0.0, 0.0], "label": ["RP location", "参考点位置"], "components": [["X coordinate", "X 坐标"], ["Y coordinate", "Y 坐标"], ["Z coordinate", "Z 坐标"]], "help": ["Reference point position.", "参考点坐标。"]}
+            ],
+            "class": "ReferencePoint",
+            "prefix": "RP_"
+        },
+        "Contact": {
+            "label": ["Contact pair", "接触对"],
+            "fields": [
+                {"key": "instance_name1", "type": "combo", "default": "", "label": ["Instance 1", "实例 1"], "help": ["Name of the first instance.", "第一个实例名称。"]},
+                {"key": "surface_name1", "type": "combo", "default": "", "label": ["Surface 1", "表面 1"], "help": ["Select or type a surface set of another part.", "可下拉选择或手输另一部件的表面集。"]},
+                {"key": "instance_name2", "type": "combo", "default": "", "label": ["Instance 2", "实例 2"], "help": ["Name of the second instance.", "第二个实例名称。"]},
+                {"key": "surface_name2", "type": "combo", "default": "", "label": ["Surface 2", "表面 2"], "help": ["Select or type a surface set.", "可下拉选择或手输表面集。"]},
+                {"key": "penalty_threshold_h", "type": "float", "default": 3.0, "label": ["penalty_threshold_h", "罚函数阈值 h"], "help": ["Penalty threshold.", "罚函数阈值。"]},
+                {"key": "penalty_distance_f", "type": "float", "default": 1e-05, "label": ["penalty_distance_f", "罚函数距离尺度 f"], "help": ["Distance scale of the repulsive contact force.", "接触排斥力的距离尺度。"]},
+                {"key": "penalty_factor_f", "type": "float", "default": 40.0, "label": ["penalty_factor_f", "罚函数指数 f"], "help": ["Exponent of the contact penalty law.", "控制接触罚力增长的指数。"]}
+            ],
+            "class": "Contact",
+            "prefix": "contact_"
+        },
+        "ContactSelf": {
+            "label": ["Self contact", "自接触"],
+            "fields": [
+                {"key": "instance_name", "type": "combo", "default": "", "label": ["Instance", "实例"], "help": ["Name of the corresponding TorchFEA Instance.", "对应的 TorchFEA Instance 名称。"]},
+                {"key": "surface_name", "type": "combo", "default": "", "label": ["Surface", "表面"], "help": ["Select or type a surface set.", "可下拉选择或手输表面集。"]},
+                {"key": "penalty_threshold_h", "type": "float", "default": 1.5, "label": ["penalty_threshold_h", "罚函数阈值 h"], "help": ["Penalty threshold.", "罚函数阈值。"]}
+            ],
+            "class": "SelfContact",
+            "prefix": "contact_self_"
+        }
+    },
+    "material": {
+        "HomogeneousMaterial": {
+            "label": ["Homogeneous material", "均质材料"],
+            "fields": [
+                {"key": "sensitivity", "type": "bool", "default": false, "label": ["Sensitivity", "灵敏度"]},
+                {"key": "part_name", "type": "combo", "default": "", "label": ["Assigned Part", "所属部件"], "help": ["Part assigned to this material; select an existing Part.", "材料分配的部件，必须选择已定义的 Part。"]},
+                {"key": "material_model", "type": "combo", "default": "NeoHookeanLnJ", "label": ["Material model", "材料模型"], "choices": ["LinearElastic", "NeoHookean", "NeoHookeanLnJ", "MooneyRivlin", "Yeoh", "Gent", "ArrudaBoyce", "Ogden"], "help": ["Selects the MaterialModels parameter class and the TorchFEA constitutive model.", "对应 MaterialModels 中的本构参数类及 TorchFEA 材料模型。"]},
+                {"key": "E", "type": "float", "default": 1.0, "label": ["E", "杨氏模量 E"]},
+                {"key": "nu", "type": "float", "default": 0.45, "label": ["nu", "泊松比 ν"]},
+                {"key": "mu", "type": "float", "default": 0.482, "label": ["mu", "剪切模量 μ"], "help": ["Shear modulus.", "剪切模量。"]},
+                {"key": "kappa", "type": "float", "default": 4.8, "label": ["kappa", "体积模量 κ"], "help": ["Bulk modulus.", "体积模量。"]},
+                {"key": "c10", "type": "float", "default": 0.241, "label": ["c10", "Mooney-Rivlin c10"]},
+                {"key": "c01", "type": "float", "default": 0.241, "label": ["c01", "Mooney-Rivlin c01"]},
+                {"key": "c1", "type": "float", "default": 0.482, "label": ["c1", "Yeoh c1"]},
+                {"key": "c2", "type": "float", "default": 0.0, "label": ["c2", "Yeoh c2"]},
+                {"key": "c3", "type": "float", "default": 0.0, "label": ["c3", "Yeoh c3"]},
+                {"key": "Jm", "type": "float", "default": 100.0, "label": ["Jm", "Gent Jm"]},
+                {"key": "N", "type": "float", "default": 10.0, "label": ["N", "Arruda-Boyce N"]},
+                {"key": "alpha", "type": "vecN", "default": [2.0], "label": ["alpha", "Ogden alpha"]},
+                {"key": "density", "type": "float", "default": 1.08e-09, "label": ["density", "密度"], "help": ["Mass density.", "质量密度。"]},
+                {"key": "elementname", "type": "combo", "default": "", "label": ["Elems name (empty = all)", "Elems 名称"], "choices": [""], "help": ["Name under Part.elems; empty assigns all elems.", "材料要赋予的 Part.elems 名称；为空时选择全部 elems。"]}
+            ],
+            "class": "HomogeneousMaterial"
+        },
+        "SIMP_BSPFieldMaterials": {
+            "label": ["SIMP B-spline density-field material", "SIMP B样条密度场材料"],
+            "fields": [
+                {"key": "part_name", "type": "combo", "default": "", "label": ["Design Part", "设计部件"], "help": ["Part carrying the SIMP design field; select an existing Part.", "承载 SIMP 设计场的部件，必须选择已定义的 Part。"]},
+                {"key": "material_model", "type": "combo", "default": "NeoHookeanLnJ", "label": ["Material model", "材料模型"], "choices": ["LinearElastic", "NeoHookean", "NeoHookeanLnJ", "MooneyRivlin", "Yeoh", "Gent", "ArrudaBoyce", "Ogden"], "help": ["Selects the MaterialModels parameter class and the TorchFEA constitutive model.", "对应 MaterialModels 中的本构参数类及 TorchFEA 材料模型。"]},
+                {"key": "mumax", "type": "float", "default": 10.0, "label": ["mu max", "最大剪切模量"], "help": ["Maximum shear modulus.", "最大剪切模量。"]},
+                {"key": "kappamax", "type": "float", "default": 100.0, "label": ["kappa max", "最大体积模量"], "help": ["Maximum bulk modulus.", "最大体积模量。"]},
+                {"key": "E", "type": "float", "default": 1.0, "label": ["E", "杨氏模量 E"]},
+                {"key": "nu", "type": "float", "default": 0.45, "label": ["nu", "泊松比 ν"]},
+                {"key": "mu", "type": "float", "default": 0.482, "label": ["mu", "剪切模量 μ"], "help": ["Shear modulus.", "剪切模量。"]},
+                {"key": "kappa", "type": "float", "default": 4.8, "label": ["kappa", "体积模量 κ"], "help": ["Bulk modulus.", "体积模量。"]},
+                {"key": "c10", "type": "float", "default": 0.241, "label": ["c10", "Mooney-Rivlin c10"]},
+                {"key": "c01", "type": "float", "default": 0.241, "label": ["c01", "Mooney-Rivlin c01"]},
+                {"key": "c1", "type": "float", "default": 0.482, "label": ["c1", "Yeoh c1"]},
+                {"key": "c2", "type": "float", "default": 0.0, "label": ["c2", "Yeoh c2"]},
+                {"key": "c3", "type": "float", "default": 0.0, "label": ["c3", "Yeoh c3"]},
+                {"key": "Jm", "type": "float", "default": 100.0, "label": ["Jm", "Gent Jm"]},
+                {"key": "N", "type": "float", "default": 10.0, "label": ["N", "Arruda-Boyce N"]},
+                {"key": "alpha", "type": "vecN", "default": [2.0], "label": ["alpha", "Ogden alpha"]},
+                {"key": "simp_ratio_min", "type": "float", "default": 1e-07, "label": ["Minimum material stiffness ratio", "最小材料刚度比例"], "help": ["Lower stiffness ratio simp_ratio_min. The actual ratio is simp_ratio_min + (1 − simp_ratio_min) × RAMP(sigmoid(design field)).", "材料刚度比例下限 simp_ratio_min；实际比例为 simp_ratio_min + (1 − simp_ratio_min) × RAMP(sigmoid(设计场))。"]},
+                {"key": "bounding_box", "type": "vec6", "default": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "label": ["bounding_box", "设计域边界框"], "components": [["X minimum", "X 最小值"], ["X maximum", "X 最大值"], ["Y minimum", "Y 最小值"], ["Y maximum", "Y 最大值"], ["Z minimum", "Z 最小值"], ["Z maximum", "Z 最大值"]], "help": ["Field bounding box [xmin,xmax,ymin,ymax,zmin,zmax].", "设计域边界框 [xmin, xmax, ymin, ymax, zmin, zmax]。"]},
+                {"key": "simp_field_resolution", "type": "float", "default": 0.5, "label": ["field resolution", "密度场分辨率"], "help": ["Density-field resolution.", "密度场分辨率。"]},
+                {"key": "degree", "type": "int", "default": 2, "label": ["B-spline degree", "B 样条次数"], "help": ["Polynomial degree of the B-spline basis for the density design field.", "密度设计场 B 样条基函数的多项式次数 degree。"]},
+                {"key": "density", "type": "float", "default": 1.08e-09, "label": ["density", "密度"], "help": ["Mass density.", "质量密度。"]},
+                {"key": "initial_ratio", "type": "float", "default": 0.5, "label": ["Initial design field value", "初始设计场值"], "help": ["initial_ratio initializes design-field control values directly. Sigmoid and RAMP interpolation then determine the initial material ratio.", "initial_ratio 直接作为设计场控制点初值；其值经 sigmoid 和 RAMP 插值后得到初始材料比例。"]},
+                {"key": "voidpenalfactor", "type": "float", "default": 0.01, "label": ["void penal", "空域惩罚因子"], "help": ["Void penalty factor.", "空域惩罚因子。"]},
+                {"key": "materialpenalty", "type": "int", "default": 8, "label": ["RAMP interpolation penalty", "RAMP 插值惩罚参数"], "help": ["Integer materialpenalty = p in ρ / (1 + p(1 − ρ)), where ρ = sigmoid(design field).", "对应整数 materialpenalty = p；插值公式为 ρ / (1 + p(1 − ρ))，其中 ρ = sigmoid(设计场)。"]},
+                {"key": "elementname", "type": "combo", "default": "", "label": ["Elems name (empty = all)", "Elems 名称"], "choices": [""], "help": ["Name under Part.elems; empty assigns all elems.", "材料要赋予的 Part.elems 名称；为空时选择全部 elems。"]}
+            ],
+            "class": "SIMP_BSPFieldMaterials"
+        }
+    },
+    "objective_term": {
+        "ShapeDerivative": {
+            "label": ["Structural sensitivity", "结构灵敏度"],
+            "fields": [],
+            "class": "ShapeDerivative"
+        },
+        "QuadraticShapeDerivative": {
+            "label": ["Historical quadratic shape objective", "历史二阶形状代理"],
+            "fields": [
+                {"key": "memory_size", "type": "int", "default": 10, "label": ["Curvature history pairs", "曲率历史对数"], "minimum": 1, "help": ["Positive integer: maximum retained outer design/gradient difference pairs. SR1 retains both signs of curvature. Uses a linear Taylor model without valid history.", "保留的有效外层设计增量与梯度增量对数，必须为正整数。SR1 保留正、负曲率；没有有效历史时采用一阶 Taylor 代理。"]}
+            ],
+            "class": "QuadraticShapeDerivative"
+        },
+        "Sensitivity": {
+            "label": ["Material sensitivity", "材料灵敏度"],
+            "fields": [],
+            "class": "Sensitivity"
+        },
+        "QuadraticSensitivity": {
+            "label": ["Historical quadratic material objective", "历史二阶材料代理"],
+            "fields": [
+                {"key": "memory_size", "type": "int", "default": 10, "label": ["Curvature history pairs", "曲率历史对数"], "minimum": 1, "help": ["Positive integer: maximum retained outer design/gradient difference pairs. SR1 retains both signs of curvature. Uses a linear Taylor model without valid history.", "保留的有效外层设计增量与梯度增量对数，必须为正整数。SR1 保留正、负曲率；没有有效历史时采用一阶 Taylor 代理。"]}
+            ],
+            "class": "QuadraticSensitivity"
+        },
+        "DensityFieldMinimize": {
+            "label": ["Density field regularization", "密度场正则化"],
+            "fields": [
+                {"key": "scale", "type": "float", "default": 1e-07, "label": ["scale", "缩放系数"], "help": ["Scale factor of the objective term.", "目标项的缩放系数。"]}
+            ],
+            "class": "DensityFieldMinimize"
+        }
+    },
+    "penalty_term": {
+        "Fairness": {
+            "label": ["Surface-curvature regularization", "表面曲率正则化"],
+            "fields": [
+                {"key": "max_curvature", "type": "float", "default": 1.0, "label": ["Squared curvature limit", "曲率平方上限"], "minimum": 0, "help": ["Fairness max_curvature limits κ₁²+κ₂² for all updatable surfaces in inverse length squared. BSP limits are 0.2 for squared tangent cosine and 1.0 for metric variation. CPGEO also penalizes local stretch ratios K = σmax/σmin above 2.", "Fairness 的 max_curvature 限制全部可更新曲面的主曲率平方和 κ₁²+κ₂²，单位为长度的负二次方。BSP 切向夹角余弦平方上限为 0.2，度量变化上限为 1.0。CPGEO 还对超过 2 的局部主伸长比 K = σmax/σmin 施加惩罚。"]}
+            ],
+            "class": "Fairness"
+        },
+        "Distance": {
+            "label": ["Minimum inter-surface distance constraint", "表面间最小距离约束"],
+            "fields": [
+                {"key": "min_distance", "type": "mat", "default": [[2.5, 2.5], [2.5, 2.5]], "label": ["min_distance [[i][j]]", "表面间最小距离矩阵"], "help": ["Matrix of pairwise minimum surface distances.", "表面两两之间的最小距离矩阵。"]}
+            ],
+            "class": "Distance"
+        },
+        "Cylinder": {
+            "label": ["Maximum cylindrical envelope constraint", "最大圆柱包络约束"],
+            "fields": [
+                {"key": "radius", "type": "float", "default": 10.0, "label": ["radius", "半径"], "help": ["Radius of the geometry or radius constraint.", "圆柱或半径约束的半径。"]},
+                {"key": "height", "type": "float", "default": 80.0, "label": ["Envelope upper Z bound", "包络上边界 Z"], "help": ["Cylinder.height: global Z coordinate of the envelope top; penalizes z > height.", "对应 Cylinder.height：包络顶面的全局 Z 坐标，惩罚 z > height 的位置。"]},
+                {"key": "bottom", "type": "float", "default": 0.0, "label": ["Envelope lower Z bound", "包络下边界 Z"], "help": ["Cylinder.bottom: global Z coordinate of the envelope bottom; penalizes z < bottom.", "对应 Cylinder.bottom：包络底面的全局 Z 坐标，惩罚 z < bottom 的位置。"]}
+            ],
+            "class": "Cylinder"
+        },
+        "MinRadius": {
+            "label": ["Minimum-radius constraint", "最小半径约束"],
+            "fields": [
+                {"key": "radius", "type": "float", "default": 2.0, "label": ["radius", "半径"], "help": ["Radius of the geometry or radius constraint.", "圆柱或半径约束的半径。"]}
+            ],
+            "class": "MinRadius"
+        },
+        "VolumeMaximization": {
+            "label": ["Cavity-volume maximization", "腔体体积最大化"],
+            "fields": [
+                {"key": "surf_idx", "type": "int", "default": 1, "label": ["surf_idx", "表面索引"], "minimum": 1, "help": ["Indices of the surfaces included in the objective or constraint.", "参与目标或约束的表面索引。"]},
+                {"key": "weight", "type": "float", "default": 0.01, "label": ["weight", "权重"], "help": ["Objective-term weight.", "目标项权重。"]}
+            ],
+            "class": "VolumeMaximization"
+        },
+        "InwardCurvatureRadius": {
+            "label": ["Inward curvature radius constraint", "内曲率半径约束"],
+            "fields": [
+                {"key": "margin", "type": "float", "default": 0.4, "label": ["margin", "边界余量"], "help": ["Boundary margin for the curvature constraint.", "曲率约束边界余量。"]},
+                {"key": "margin_ratio", "type": "float", "default": 0.45, "label": ["margin_ratio", "边界余量比例"], "help": ["Boundary-margin ratio for the curvature constraint.", "曲率约束边界余量比例。"]},
+                {"key": "p", "type": "int", "default": 8, "label": ["p", "惩罚指数 p"], "minimum": 1, "help": ["Penalty exponent.", "惩罚指数。"]},
+                {"key": "penalty_scale", "type": "float", "default": 1000.0, "label": ["penalty_scale", "惩罚缩放系数"], "help": ["Scale factor of the penalty term.", "惩罚项缩放系数。"]}
+            ],
+            "class": "InwardCurvatureRadius",
+            "hidden": true
+        },
+        "OffsetSurfaceMinThickness": {
+            "label": ["Minimum thickness constraint for offset surfaces", "偏置后表面最小厚度约束"],
+            "fields": [
+                {"key": "min_distance", "type": "float", "default": 2.0, "label": ["min_distance", "表面间最小距离矩阵"], "help": ["Matrix of pairwise minimum surface distances.", "表面两两之间的最小距离矩阵。"]}
+            ],
+            "class": "OffsetSurfaceMinThickness",
+            "hidden": true
+        },
+        "VolFrac": {
+            "label": ["Volume-fraction band constraint", "体积分数约束"],
+            "fields": [
+                {"key": "volfrac_min", "type": "float", "default": 0.0, "label": ["volfrac_min", "最小体积分数"], "help": ["Minimum allowed volume fraction.", "允许的最小体积分数。"]},
+                {"key": "volfrac_max", "type": "float", "default": 0.6, "label": ["volfrac_max", "最大体积分数"], "help": ["Maximum allowed volume fraction.", "允许的最大体积分数。"]},
+                {"key": "penalty", "type": "float", "default": 10000.0, "label": ["penalty", "惩罚系数"], "help": ["Penalty coefficient for volume-fraction deviations.", "体积分数偏差的惩罚系数。"]},
+                {"key": "elementname", "type": "combo", "default": "", "label": ["Elems name", "Elems 名称"], "help": ["Explicitly select the target Part.elems name.", "必须明确选择目标 Part.elems 名称。"]}
+            ],
+            "class": "VolFrac"
+        },
+        "MinValue": {
+            "label": ["Minimum density constraint", "最小密度约束"],
+            "fields": [
+                {"key": "xmin", "type": "float", "default": -15.0, "label": ["Design variable lower bound", "设计变量下界"], "help": ["Lower-bound penalty on design-field control variables, before sigmoid and RAMP interpolation to the material ratio.", "对设计场控制变量施加下界惩罚；变量经 sigmoid 和 RAMP 插值后才得到材料比例。"]},
+                {"key": "threshold", "type": "float", "default": 0.0, "label": ["Bound inset", "边界内移量"], "help": ["MinValue penalizes variables below xmin + threshold; MaxValue penalizes variables above xmax − threshold.", "MinValue 在变量 < xmin + threshold 时惩罚；MaxValue 在变量 > xmax − threshold 时惩罚。"]},
+                {"key": "p", "type": "int", "default": 2, "label": ["p", "惩罚指数 p"], "minimum": 1, "help": ["Penalty exponent.", "惩罚指数。"]}
+            ],
+            "class": "MinValue"
+        },
+        "MaxValue": {
+            "label": ["Maximum density constraint", "最大密度约束"],
+            "fields": [
+                {"key": "xmax", "type": "float", "default": 15.0, "label": ["Design variable upper bound", "设计变量上界"], "help": ["Upper-bound penalty on design-field control variables, before sigmoid and RAMP interpolation to the material ratio.", "对设计场控制变量施加上界惩罚；变量经 sigmoid 和 RAMP 插值后才得到材料比例。"]},
+                {"key": "threshold", "type": "float", "default": 0.0, "label": ["Bound inset", "边界内移量"], "help": ["MinValue penalizes variables below xmin + threshold; MaxValue penalizes variables above xmax − threshold.", "MinValue 在变量 < xmin + threshold 时惩罚；MaxValue 在变量 > xmax − threshold 时惩罚。"]},
+                {"key": "p", "type": "int", "default": 2, "label": ["p", "惩罚指数 p"], "minimum": 1, "help": ["Penalty exponent.", "惩罚指数。"]}
+            ],
+            "class": "MaxValue"
+        }
+    },
+    "surface_constraint": {
+        "BspMirror": {
+            "label": ["BSP mirror symmetry", "BSP 镜面对称"],
+            "fields": [
+                {"key": "plane", "type": "combo", "default": "xz", "label": ["Symmetry plane", "对称面"], "choices": ["xz", "xy"], "help": ["Supports xz (y=0) and xy (z=offset).", "支持 xz（y=0）和 xy（z=offset）。"]},
+                {"key": "offset", "type": "float", "default": 0.0, "label": ["Symmetry-plane offset", "平面对称位置"], "help": ["Used only for the xy plane; the xz plane requires zero offset.", "仅 xy 对称面使用；xz 对称面的偏移必须为 0。"]}
+            ],
+            "class": "BspMirrorConstraint"
+        },
+        "BspRotation": {
+            "label": ["BSP periodic rotation about Z", "BSP Z 轴周期旋转对称"],
+            "fields": [
+                {"key": "order", "type": "int", "default": 2, "label": ["Symmetry order", "对称阶数"], "minimum": 2, "help": ["Number of periods about the global Z axis. The first circumferential sector is copied through successive negative angles. UI-generated scripts automatically align the circumferential control-point count with this order.", "绕全局 Z 轴重复排列的周期数。第一段圆周控制点沿负角度依次旋转生成其余各段；UI 生成脚本时自动按周期数调整圆周控制点数量，保证整除。"]}
+            ],
+            "class": "BspRotationalSymmetryConstraint"
+        },
+        "BspZMirror": {
+            "label": ["BSP axial mirror symmetry", "BSP Z 向镜面对称"],
+            "fields": [],
+            "class": "BspZMirrorConstraint"
+        },
+        "BspZAntisymmetry": {
+            "label": ["BSP axial antisymmetry", "BSP Z 向反对称"],
+            "fields": [],
+            "class": "BspZAntisymmetryConstraint"
+        },
+        "BspZPeriodic": {
+            "label": ["BSP axial translation periods", "BSP Z 向平移周期"],
+            "fields": [
+                {"key": "periods", "type": "int", "default": 2, "label": ["Axial periods", "轴向周期数"], "minimum": 2, "help": ["Number of translation periods in the interior, at least 2. The five control-point rows at each end keep their existing update rules. The UI aligns the axial control count and reserves the B-spline wrapping rows automatically.", "中间区域沿 Z 方向重复的周期数，至少为 2。两端各 5 行控制点保留原有更新规则；UI 自动调整轴向控制点数量并预留 B 样条周期接续行。"]}
+            ],
+            "class": "BspZPeriodicityConstraint"
+        },
+        "CPGEOMirror": {
+            "label": ["CPGEO mirror symmetry", "CPGEO 镜面对称"],
+            "fields": [
+                {"key": "plane", "type": "combo", "default": "xz", "label": ["Symmetry plane", "对称面"], "choices": ["xy", "xz", "yz"], "help": ["The mirror plane lies at offset along its normal axis.", "镜像平面沿法向坐标为 offset。"]},
+                {"key": "offset", "type": "float", "default": 0.0, "label": ["Symmetry-plane offset", "平面对称位置"]}
+            ],
+            "class": "CPGEOMirrorConstraint"
+        },
+        "CPGEORotation": {
+            "label": ["CPGEO rotational symmetry", "CPGEO 旋转对称"],
+            "fields": [
+                {"key": "axis", "type": "combo", "default": "z", "label": ["Rotation axis", "旋转轴"], "choices": ["x", "y", "z"], "help": ["Direction of the symmetry axis.", "对称轴方向。"]},
+                {"key": "order", "type": "int", "default": 2, "label": ["Symmetry order", "对称阶数"], "minimum": 2},
+                {"key": "center", "type": "vec3", "default": [0.0, 0.0, 0.0], "label": ["Rotation center", "旋转中心"], "components": [["X coordinate", "X 坐标"], ["Y coordinate", "Y 坐标"], ["Z coordinate", "Z 坐标"]]}
+            ],
+            "class": "CPGEORotationalSymmetryConstraint"
+        },
+        "BspRelation": {
+            "label": ["BSP surface relation", "BSP 曲面关系"],
+            "fields": [
+                {"key": "pose", "type": "vec6", "default": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "label": ["Pose [tx, ty, tz, rx, ry, rz]", "位姿 [tx, ty, tz, rx, ry, rz]"], "components": [["Translation X · tx", "平移 X · tx"], ["Translation Y · ty", "平移 Y · ty"], ["Translation Z · tz", "平移 Z · tz"], ["Rotation X · rx (rad)", "转动 X · rx（弧度）"], ["Rotation Y · ry (rad)", "转动 Y · ry（弧度）"], ["Rotation Z · rz (rad)", "转动 Z · rz（弧度）"]]}
+            ],
+            "class": "BspSurfaceRelationConstraint"
+        },
+        "CPGEORelation": {
+            "label": ["CPGEO surface relation", "CPGEO 曲面关系"],
+            "fields": [
+                {"key": "pose", "type": "vec6", "default": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "label": ["Pose [tx, ty, tz, rx, ry, rz]", "位姿 [tx, ty, tz, rx, ry, rz]"], "components": [["Translation X · tx", "平移 X · tx"], ["Translation Y · ty", "平移 Y · ty"], ["Translation Z · tz", "平移 Z · tz"], ["Rotation X · rx (rad)", "转动 X · rx（弧度）"], ["Rotation Y · ry (rad)", "转动 Y · ry（弧度）"], ["Rotation Z · rz (rad)", "转动 Z · rz（弧度）"]]}
+            ],
+            "class": "CPGEOSurfaceRelationConstraint"
+        }
+    },
+    "strategy": {
+        "FixedUpdate": {
+            "label": ["Fixed update [FixedUpdate]", "固定更新 [FixedUpdate]"],
+            "fields": [
+                {"key": "value", "type": "float", "default": 1.0, "label": ["Penalty coefficient", "罚项系数"], "minimum": 0, "help": ["Nonnegative coefficient applied to every registered penalty. Custom constant names are supported.", "统一施加于所有已注册罚项的非负系数。可填写自定义常量名。"]}
+            ]
+        },
+        "SensitivityShapeUpdate": {
+            "label": ["Pointwise sensitivity update [SensitivityShapeUpdate]", "逐点灵敏度更新 [SensitivityShapeUpdate]"],
+            "fields": []
+        },
+        "AdaptiveShapeUpdate": {
+            "label": ["Adaptive shape update [AdaptiveShapeUpdate]", "自适应形状更新 [AdaptiveShapeUpdate]"],
+            "fields": [
+                {"key": "max_solves", "type": "int", "default": 3, "label": ["Maximum solves per outer update", "每轮最多子求解次数"], "minimum": 1, "help": ["Includes the initial solve and any follow-up solves. Set to 1 for a single solve.", "含首次求解和补充求解。设为 1 时只求解一次。"]},
+                {"key": "initial_tolerance", "type": "float", "default": 0.05, "label": ["Initial geometry relaxation", "初始几何放宽比例"], "help": ["Widens the early geometric penalty transitions. At the default 0.05, an admissible starting shape permits sampled wall thickness down to 85% of nominal. Must be below 1/3.", "增大初始放宽比例可拓宽几何罚项的过渡区。默认 0.05 时，起点合格的候选允许采样壁厚降至名义值的 85%。比例须小于 1/3。"]},
+                {"key": "final_tolerance", "type": "float", "default": 0.0, "label": ["Final geometry relaxation", "最终几何放宽比例"], "help": ["At zero relaxation the peak guard reaches z = 1. A peak already above the guard may not increase.", "放宽比例为零时，安全上限回到 z = 1。已经超限的罚项以当前峰值作为本轮上限。"]},
+                {"key": "tightening_increment", "type": "float", "default": 0.0002, "label": ["Relaxation decrement", "单次放宽比例减量"], "help": ["Narrows the transition on the next outer update when the geometry is within the candidate allowance or the mild feedback band.", "当前几何处于候选允许带或反馈轻度违反范围时，下一轮按此幅度收窄过渡区。"]},
+                {"key": "violation_tolerance", "type": "float", "default": 0.1, "label": ["Local excess scale", "局部超限参考值"], "help": ["Tolerance above z = 1 for continuing the gradual narrowing of the barrier. z is measured from activation in transition widths.", "控制过渡带继续收窄时允许的超限幅度。以惩罚宽度为单位，z 从激活点起算。"]},
+                {"key": "weight_change_limit", "type": "float", "default": 10.0, "label": ["Local penalty gain limit", "局部罚值增强倍数上限"], "help": ["Limits how much a local surcharge can grow on each retry. The first retry uses 1 as its reference.", "局部超限时，按本次子求解的预测收益标定下次求解的局部附加罚值。每次增强的倍数受此参数限制，首次增强以 1 为基准。"]}
+            ]
+        }
+    },
+    "ordered": {
+        "part": {
+            "keys": ["BoundaryPart", "INPPart", "BoxPart", "CADPart", "OffsetBoundaryPart"]
+        },
+        "cad_operation": {
+            "keys": ["Box", "Wedge", "Cylinder", "Sphere", "Cone", "Torus", "StepImport", "Fuse", "Cut", "Intersect", "Translate", "Rotate", "Dilate", "Mirror"]
+        },
+        "surface": {
+            "keys": ["bsp_cylinder", "cpgeo_cylinder", "cpgeo_sphere", "mesh_surface"]
+        },
+        "fea_component": {
+            "keys": ["Pressure", "ConcentratedForce", "ConcentratedMoment", "Bodyforce", "SpringToGround", "SpringBetweenRPs", "SphericalJoint", "SingleDoFJoint", "PenaltyDoF", "BoundaryCondition", "BoundaryConditionRP", "Couple", "ReferencePoint", "Contact", "ContactSelf"]
+        },
+        "material": {
+            "keys": ["HomogeneousMaterial", "SIMP_BSPFieldMaterials"]
+        },
+        "objective_term": {
+            "keys": ["ShapeDerivative", "QuadraticShapeDerivative", "Sensitivity", "QuadraticSensitivity", "DensityFieldMinimize"]
+        },
+        "penalty_term": {
+            "keys": ["Fairness", "Distance", "Cylinder", "MinRadius", "VolumeMaximization", "InwardCurvatureRadius", "OffsetSurfaceMinThickness", "VolFrac", "MinValue", "MaxValue"]
+        },
+        "surface_constraint": {
+            "keys": ["BspMirror", "BspRotation", "BspZMirror", "BspZAntisymmetry", "BspZPeriodic", "CPGEOMirror", "CPGEORotation", "BspRelation", "CPGEORelation"]
+        },
+        "strategy": {
+            "keys": ["FixedUpdate", "SensitivityShapeUpdate", "AdaptiveShapeUpdate"]
+        }
+    },
+    "material_parameters": {
+        "LinearElastic": ["E", "nu"],
+        "NeoHookean": ["mu", "kappa"],
+        "NeoHookeanLnJ": ["mu", "kappa"],
+        "MooneyRivlin": ["c10", "c01", "kappa"],
+        "Yeoh": ["c1", "c2", "c3", "kappa"],
+        "Gent": ["mu", "Jm", "kappa"],
+        "ArrudaBoyce": ["mu", "N", "kappa"],
+        "Ogden": ["mu", "alpha", "kappa"]
+    },
+    "snippets": {
+        "items": [
+            {"key": "instance_displacement", "label": ["Instance nodal displacement (RGC)", "实体节点位移（RGC）"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "instance_name", "label": ["Instance", "实例"], "source": "instances", "default": ""}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\nstep_start, step_end = step_assembly.get_rgc_slice({instance_name!r})\nnode_displacement = step_assembly.gc_to_rgc(step_state.gc)[step_start:step_end].reshape(-1, 3)\n", "result": "node_displacement.norm()"},
+            {"key": "reference_point_motion", "label": ["Reference-point displacement / rotation (RGC)", "参考点位移 / 转角（RGC）"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "reference_point_name", "label": ["Reference point", "参考点"], "source": "reference_points", "default": ""}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\nstep_start, step_end = step_assembly.get_rgc_slice({reference_point_name!r})\n# Ux, Uy, Uz, Rx, Ry, Rz\nreference_point_motion = step_assembly.gc_to_rgc(step_state.gc)[step_start:step_end]\n", "result": "reference_point_motion.norm()"},
+            {"key": "end_effector_translation", "label": ["End-effector translation component", "末端执行器平移分量"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "reference_point_name", "label": ["Reference point", "参考点"], "source": "reference_points", "default": ""}, {"key": "axis", "label": ["Translation axis", "平移方向"], "source": "translation_axis", "default": 2}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\nstep_start, step_end = step_assembly.get_rgc_slice({reference_point_name!r})\n# Ux, Uy, Uz, Rx, Ry, Rz\nreference_point_motion = step_assembly.gc_to_rgc(step_state.gc)[step_start:step_end]\nend_effector_translation = reference_point_motion[{axis}]\n", "result": "end_effector_translation"},
+            {"key": "end_effector_rotation", "label": ["End-effector rotation component", "末端执行器旋转分量"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "reference_point_name", "label": ["Reference point", "参考点"], "source": "reference_points", "default": ""}, {"key": "axis", "label": ["Rotation axis", "旋转方向"], "source": "rotation_axis", "default": 5}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\nstep_start, step_end = step_assembly.get_rgc_slice({reference_point_name!r})\n# Ux, Uy, Uz, Rx, Ry, Rz\nreference_point_motion = step_assembly.gc_to_rgc(step_state.gc)[step_start:step_end]\nend_effector_rotation = reference_point_motion[{axis}]\n", "result": "end_effector_rotation"},
+            {"key": "instance_force", "label": ["Instance nodal residual force / generalized residual (R)", "实体节点残余力 / 广义残量（R）"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "instance_name", "label": ["Instance", "实例"], "source": "instances", "default": ""}, {"key": "axis", "label": ["Axis", "方向"], "source": "axis", "default": 2}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\nstep_start, step_end = step_assembly.get_rgc_slice({instance_name!r})\nnode_force = step_assembly.assemble_rgc_force(step_state.gc)[step_start:step_end].reshape(-1, 3)\nforce_component = node_force[:, {axis}]\n", "result": "force_component.sum()"},
+            {"key": "reference_point_force", "label": ["Reference-point residual force / moment (R)", "参考点残余力 / 力矩（R）"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "reference_point_name", "label": ["Reference point", "参考点"], "source": "reference_points", "default": ""}, {"key": "component", "label": ["Component", "分量"], "source": "six_component", "default": 2}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\nstep_start, step_end = step_assembly.get_rgc_slice({reference_point_name!r})\nreference_point_force = step_assembly.assemble_rgc_force(step_state.gc)[step_start:step_end]\nforce_component = reference_point_force[{component}]\n", "result": "force_component"},
+            {"key": "gaussian_energy_density", "label": ["Instance Gaussian-point strain-energy density", "实体单元高斯点应变能密度"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "instance_name", "label": ["Instance", "实例"], "source": "instances", "default": ""}, {"key": "element_name", "label": ["Element type", "单元类型"], "source": "elements", "default": ""}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\ninstance = step_assembly.get_instance({instance_name!r})\nelement_name = {element_name!r}\nelement = instance.get_part().get_element(element_name)\nlocal = instance.get_local_displacement(step_assembly.gc_to_rgc(step_state.gc))\nenergy_density = element.get_strain_energy_density(local)\n", "result": "energy_density.mean()"},
+            {"key": "gaussian_deformation_gradient", "label": ["Instance Gaussian-point deformation gradient F", "实体单元高斯点变形梯度 F"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "instance_name", "label": ["Instance", "实例"], "source": "instances", "default": ""}, {"key": "element_name", "label": ["Element type", "单元类型"], "source": "elements", "default": ""}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\ninstance = step_assembly.get_instance({instance_name!r})\nelement_name = {element_name!r}\nelement = instance.get_part().get_element(element_name)\nlocal = instance.get_local_displacement(step_assembly.gc_to_rgc(step_state.gc))\ndeformation_gradient = element.get_deformation_gradient(local)\n", "result": "deformation_gradient.norm()"},
+            {"key": "jacobian_6d_matrix", "label": ["End-effector 6x6 Jacobian matrix", "末端 6×6 雅可比矩阵"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "reference_point_name", "label": ["Reference point", "参考点"], "source": "reference_points", "default": ""}, {"key": "force_load_name", "label": ["Concentrated-force load", "集中力载荷"], "source": "force_loads", "default": ""}, {"key": "moment_load_name", "label": ["Concentrated-moment load", "集中力矩载荷"], "source": "moment_loads", "default": ""}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\nstep_start, step_end = step_assembly.get_rgc_slice({reference_point_name!r})\nfrom torch import cat\n# Map independent GC rows to the RP and leave fixed components at zero.\nrows = step_assembly.get_free_rgc_indices()\nkeep = (rows >= step_start) & (rows < step_end)\ncolumns = cat((step_state.jacobian[{force_load_name!r}][keep],\n               step_state.jacobian[{moment_load_name!r}][keep]), dim=1)\njacobian_6x6 = columns.new_zeros((6, 6)).index_copy(0, rows[keep] - step_start, columns)\n", "result": "jacobian_6x6[0, 0]"},
+            {"key": "jacobian_translation_response", "label": ["Translation Jacobian response norm", "平移方向雅可比响应范数"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "reference_point_name", "label": ["Reference point", "参考点"], "source": "reference_points", "default": ""}, {"key": "force_load_name", "label": ["Concentrated-force load", "集中力载荷"], "source": "force_loads", "default": ""}, {"key": "moment_load_name", "label": ["Concentrated-moment load", "集中力矩载荷"], "source": "moment_loads", "default": ""}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\nstep_start, step_end = step_assembly.get_rgc_slice({reference_point_name!r})\nfrom torch import cat\n# Map independent GC rows to the RP and leave fixed components at zero.\nrows = step_assembly.get_free_rgc_indices()\nkeep = (rows >= step_start) & (rows < step_end)\ncolumns = cat((step_state.jacobian[{force_load_name!r}][keep],\n               step_state.jacobian[{moment_load_name!r}][keep]), dim=1)\njacobian_6x6 = columns.new_zeros((6, 6)).index_copy(0, rows[keep] - step_start, columns)\ntranslation_jacobian_norm = jacobian_6x6[:3, :3].norm()\n", "result": "translation_jacobian_norm"},
+            {"key": "jacobian_rotation_response", "label": ["Rotation Jacobian response norm", "旋转方向雅可比响应范数"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "reference_point_name", "label": ["Reference point", "参考点"], "source": "reference_points", "default": ""}, {"key": "force_load_name", "label": ["Concentrated-force load", "集中力载荷"], "source": "force_loads", "default": ""}, {"key": "moment_load_name", "label": ["Concentrated-moment load", "集中力矩载荷"], "source": "moment_loads", "default": ""}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\nstep_start, step_end = step_assembly.get_rgc_slice({reference_point_name!r})\nfrom torch import cat\n# Map independent GC rows to the RP and leave fixed components at zero.\nrows = step_assembly.get_free_rgc_indices()\nkeep = (rows >= step_start) & (rows < step_end)\ncolumns = cat((step_state.jacobian[{force_load_name!r}][keep],\n               step_state.jacobian[{moment_load_name!r}][keep]), dim=1)\njacobian_6x6 = columns.new_zeros((6, 6)).index_copy(0, rows[keep] - step_start, columns)\nrotation_jacobian_norm = jacobian_6x6[3:, 3:].norm()\n", "result": "rotation_jacobian_norm"},
+            {"key": "jacobian_6d_response", "label": ["Overall 6x6 Jacobian response norm", "6×6 雅可比整体响应范数"], "params": [{"key": "step_name", "label": ["Load case", "工况"], "source": "load_steps", "default": "load_case_1"}, {"key": "reference_point_name", "label": ["Reference point", "参考点"], "source": "reference_points", "default": ""}, {"key": "force_load_name", "label": ["Concentrated-force load", "集中力载荷"], "source": "force_loads", "default": ""}, {"key": "moment_load_name", "label": ["Concentrated-moment load", "集中力矩载荷"], "source": "moment_loads", "default": ""}], "body": "step_state = {states}[{step_name!r}]\nstep_assembly = step_state.apply()\nstep_start, step_end = step_assembly.get_rgc_slice({reference_point_name!r})\nfrom torch import cat\n# Map independent GC rows to the RP and leave fixed components at zero.\nrows = step_assembly.get_free_rgc_indices()\nkeep = (rows >= step_start) & (rows < step_end)\ncolumns = cat((step_state.jacobian[{force_load_name!r}][keep],\n               step_state.jacobian[{moment_load_name!r}][keep]), dim=1)\njacobian_6x6 = columns.new_zeros((6, 6)).index_copy(0, rows[keep] - step_start, columns)\njacobian_6d_norm = jacobian_6x6.norm()\n", "result": "jacobian_6d_norm"}
+        ]
+    }
+}

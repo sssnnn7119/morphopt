@@ -1,4 +1,4 @@
-"""Verify genuine bending solves, checkpoint recovery and the archive reader contract."""
+"""Verify bending solves, checkpoint recovery and the native result files."""
 
 import csv
 import json
@@ -12,7 +12,6 @@ import numpy as np
 import pyvista as pv
 import torchfea
 from cpgeo import CPGEO
-from morphopt.postprocess import export_design_components
 
 EXECUTABLE = "morphopt.exe" if os.name == "nt" else "morphopt"
 
@@ -75,8 +74,9 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
     )
     geometry = log / "geometry/actuator"
     updater = log / "geometryupdater/actuator"
-    initial = CPGEO.load(geometry / "Surface-0_iter-0.npz").snapshot()
+    initial = CPGEO.load(geometry / "Surface-0_iter-0.cpgeo").snapshot()
     fixed = initial.fixed_control_indices
+    assert fixed.size
     original = initial.control_points[fixed]
     for i, row in enumerate(rows, 1):
         assert int(row["iteration"]) == i
@@ -153,7 +153,8 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
         assert state["started"] and state["design_gradient_norm"] > 0
         with np.load(updater / f"step_length_{i}.npz") as limits:
             for j in range(2):
-                surface = CPGEO.load(geometry / f"Surface-{j}_iter-{i}.npz").snapshot()
+                path = geometry / f"Surface-{j}_iter-{i}.cpgeo"
+                surface = CPGEO.load(path).snapshot()
                 controls = surface.control_points
                 a, b, k = surface.correspondence.T
                 transforms = surface.transforms
@@ -231,13 +232,12 @@ def run(
                     in log
                 )
         verify(root, 1)
-        outputs = export_design_components(
-            str(root),
-            1,
-            str(folder / "export"),
-            [{"category": "Part", "name": "actuator", "mode": "all_surfaces"}],
-        )
-        assert len(outputs) == 2 and all(pv.read(file).n_cells for file in outputs)
+        # The first displayed iteration uses the two surfaces before the first update.
+        for index in range(2):
+            checkpoint = root / f"log/geometry/actuator/Surface-{index}_iter-0.cpgeo"
+            output = folder / f"surface_{index}.step"
+            subprocess.run([binary, "step", checkpoint, output], check=True)
+            assert b"MANIFOLD_SOLID_BREP" in output.read_bytes()
         return
     variable = variables["objective"]
     marker = folder / "fail_once"
@@ -283,15 +283,11 @@ def run(
     checkpoint = (root / "log/history_record.csv").read_bytes()
     # Resume from files rewritten by the public CPGEO API.
     for index in range(2):
-        surface_path = root / f"log/geometry/actuator/Surface-{index}_iter-3.npz"
-        model = CPGEO.load(surface_path)
-        saved = folder / surface_path.name
-        model.save(saved)
-        with np.load(surface_path) as native, np.load(saved) as exported:
-            assert set(native.files) == set(exported.files)
-            for name in native.files:
-                np.testing.assert_array_equal(native[name], exported[name], strict=True)
-        saved.replace(surface_path)
+        surface_path = root / f"log/geometry/actuator/Surface-{index}_iter-3.cpgeo"
+        original = surface_path.read_bytes()
+        with CPGEO.load(surface_path) as model:
+            model.save(surface_path)
+        assert surface_path.read_bytes() == original
     marker.touch()
     resume = [
         str(root / "scripts/morphopt" / EXECUTABLE),

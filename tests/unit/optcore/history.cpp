@@ -69,17 +69,23 @@ int main()
     std::ofstream(views / "iteration_000001.vtm") << "keep";
     std::ofstream(views / "iteration_000002.vtm") << "replace";
     std::ofstream(views / "note_2.vtm") << "user file";
+    const fs::path first = "log/geometry/actuator/Surface-0_iter-1.cpgeo";
+    const fs::path second = "log/geometry/actuator/Surface-0_iter-2.cpgeo";
+    fs::create_directories(root / first.parent_path());
+    std::ofstream(root / first) << "keep";
+    std::ofstream(root / second) << "replace";
     const auto branch = restored.open({}, "example", root, 2, true);
     if (branch == root || History::committed(root) != 2 || History::committed(branch) != 1 ||
+        !fs::exists(branch / first) || fs::exists(branch / second) || !fs::exists(root / second) ||
         !fs::exists(branch / "log/views/iteration_000001.vtm") ||
         fs::exists(branch / "log/views/iteration_000002.vtm") || fs::exists(branch / "log/views/note_2.vtm") ||
         fs::exists(branch / "log/params"))
     {
         return 1;
     }
-    if (restored.open({}, "example", root, 2) != root || History::committed(root) != 1 ||
-        !fs::exists(views / "iteration_000001.vtm") || fs::exists(views / "iteration_000002.vtm") ||
-        !fs::exists(views / "note_2.vtm"))
+    if (restored.open({}, "example", root, 2) != root || History::committed(root) != 1 || !fs::exists(root / first) ||
+        fs::exists(root / second) || !fs::exists(views / "iteration_000001.vtm") ||
+        fs::exists(views / "iteration_000002.vtm") || !fs::exists(views / "note_2.vtm"))
     {
         return 1;
     }

@@ -515,6 +515,14 @@ namespace morphopt
                                              count(settings, "mesh_order"), std::move(p_instances));
         }
         detail::require(type == "CADPart", "Unsupported part: " + type);
+        return std::make_shared<CADPart>(name, parse_cad(p_part), count(settings, "mesh_order"),
+                                         std::move(p_instances), exterior.empty() ? "extern" : exterior);
+    }
+
+    torchfea::api::CADHistory TaskParser::parse_cad(const Json &p_part)
+    {
+        const auto &settings = p_part.at("params");
+        const auto exterior = settings.value("exterior_surface", "");
         const auto surface = exterior.empty() ? "extern" : exterior;
         Json history = {{"version", 1},
                         {"mesh_size", positive(settings, "mesh_size")},
@@ -570,8 +578,7 @@ namespace morphopt
             }
             history["operations"].push_back(std::move(op));
         }
-        return std::make_shared<CADPart>(name, torchfea::api::CADHistory(history.dump()), count(settings, "mesh_order"),
-                                         std::move(p_instances), surface);
+        return torchfea::api::CADHistory(history.dump());
     }
 
     std::unique_ptr<BaseFEAComponent> TaskParser::parse_component(const Json &p_node)

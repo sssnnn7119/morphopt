@@ -1,7 +1,6 @@
 #include "shapeopt/surfaces/cpgeo_surface.h"
 
 #include "shapeopt/surfaces/base_constraints.h"
-#include "utils/npz.h"
 #include "utils/validation.h"
 
 #include <ATen/ATen.h>
@@ -209,10 +208,10 @@ namespace morphopt
         this->m_rebuilt = !this->m_model && p_checkpoint.empty();
         if (!this->m_model)
         {
-            cpgeo::api::SurfaceOptions options;
-            auto &group = options.m_constraints;
             if (p_checkpoint.empty())
             {
+                cpgeo::api::SurfaceOptions options;
+                auto &group = options.m_constraints;
                 detail::require(!this->m_initial.m_vertices.empty(),
                                 "Initial control mesh already consumed: " + this->m_name);
                 options.m_influence_count = std::min(options.m_influence_count, this->m_initial.m_vertices.size() - 1);
@@ -228,33 +227,7 @@ namespace morphopt
             }
             else
             {
-                const auto arrays = load_npz(p_checkpoint);
-                const cpgeo::api::MeshView controls{values<double>(arrays.at("control_points"), {3}),
-                                                    values<int32_t>(arrays.at("cp_faces"), {3})};
-                const auto reference = values<double>(arrays.at("reference_nodes"), {3});
-                detail::require(reference.size() == controls.m_vertices.size(), "Mismatched CPGEO reference nodes");
-                options.m_influence_count = arrays.at("knot_influence_num").item<int64_t>();
-                if (arrays.contains("fixed_control_indices"))
-                {
-                    const auto fixed = values<int32_t>(arrays.at("fixed_control_indices"), {});
-                    group.m_fixed_control_indices.assign(fixed.begin(), fixed.end());
-                }
-                cpgeo::api::SymmetryMapView map;
-                if (arrays.contains("symmetry_generators"))
-                {
-                    const auto &direction = arrays.at("primary_direction");
-                    detail::require(direction.numel() == 3, "Invalid CPGEO primary direction");
-                    const auto generators = values<double>(arrays.at("symmetry_generators"), {3, 4});
-                    group.m_generators.assign(generators.begin(), generators.end());
-                    group.m_spacing = arrays.at("symmetry_spacing").item<double>();
-                    std::copy_n(direction.data_ptr<double>(), 3, group.m_primary_direction.begin());
-                    group.m_min_triangle_angle_degrees = arrays.at("min_triangle_angle_degrees").item<double>();
-                    group.m_max_normal_angle_degrees = arrays.at("max_normal_angle_degrees").item<double>();
-                    map.m_relations = values<int32_t>(arrays.at("correspondence"), {3});
-                    map.m_transforms = values<double>(arrays.at("transforms"), {3, 4});
-                    map.m_fixed_count = group.m_fixed_control_indices.size();
-                }
-                this->m_model.emplace(controls, options, reference, map);
+                this->m_model.emplace(cpgeo::api::CPGEO::load(p_checkpoint));
             }
             this->m_initial = {};
             this->m_fixed = {};
@@ -596,36 +569,5 @@ namespace morphopt
             auto centers = disks.narrow(1, 0, 3);
             centers.copy_(p_relation.apply(centers));
         }
-    }
-
-    void CPGEOSurface::save(const std::filesystem::path &p_path) const
-    {
-        const auto state = this->m_model->snapshot();
-        const auto &mesh = state->m_control_mesh;
-        const auto &group = *state->m_options.m_constraints;
-        const auto &map = state->m_symmetry;
-        auto view = []<class T>(const T *data, at::IntArrayRef shape)
-        { return at::from_blob(const_cast<T *>(data), shape, c10::CppTypeToScalarType<T>::value); };
-        const auto count = int64_t(mesh.m_vertex_count);
-        Arrays fields{
-            {"control_points", view(mesh.m_vertices, {count, 3})},
-            {"cp_faces", view(mesh.m_triangles, {int64_t(mesh.m_triangle_count), 3})},
-            {"reference_nodes", view(state->m_reference_nodes, {count, 3})},
-            {"knot_influence_num", at::scalar_tensor(int64_t(state->m_options.m_influence_count), at::kLong)}};
-        if (group.m_fixed_count)
-        {
-            fields["fixed_control_indices"] = view(group.m_fixed_control_indices, {int64_t(group.m_fixed_count)});
-        }
-        if (group.m_generator_count)
-        {
-            fields["symmetry_generators"] = view(group.m_generators, {int64_t(group.m_generator_count), 3, 4});
-            fields["symmetry_spacing"] = at::scalar_tensor(group.m_spacing, at::kDouble);
-            fields["primary_direction"] = view(group.m_primary_direction, {3});
-            fields["min_triangle_angle_degrees"] = at::scalar_tensor(group.m_min_triangle_angle_degrees, at::kDouble);
-            fields["max_normal_angle_degrees"] = at::scalar_tensor(group.m_max_normal_angle_degrees, at::kDouble);
-            fields["correspondence"] = view(map.m_relations, {int64_t(map.m_relation_count), 3});
-            fields["transforms"] = view(map.m_transforms, {int64_t(map.m_transform_count), 3, 4});
-        }
-        save_npz(p_path, fields);
     }
 }

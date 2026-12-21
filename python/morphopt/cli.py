@@ -20,41 +20,54 @@ _MKL = {
 }
 
 
-def _executable() -> Path:
-    """Locate the native CLI without searching PATH for the Python entry point.
+def _executable(*, desktop: bool = False) -> Path:
+    """Locate a native program without searching PATH for the Python entry point.
+
+    Args:
+        desktop: Select the desktop application instead of the optimization engine.
 
     Returns:
         The explicit executable or the binary installed with this package.
     """
-    if override := os.environ.get("MORPHOPT_EXECUTABLE"):
+    variable = "MORPHOPT_UI_EXECUTABLE" if desktop else "MORPHOPT_EXECUTABLE"
+    if override := os.environ.get(variable):
         return Path(override).expanduser().absolute()
     package = Path(__file__).resolve().parent
-    name = "morphopt.exe" if sys.platform == "win32" else "morphopt"
+    name = "morphopt-ui" if desktop else "morphopt"
+    if sys.platform == "win32":
+        name += ".exe"
     binary = package / "bin" / name
     if binary.is_file():
         return binary
-    raise FileNotFoundError(
-        "Install morphopt or set MORPHOPT_EXECUTABLE to the native CLI"
-    )
+    raise FileNotFoundError(f"Install morphopt or set {variable} to the native {name}")
 
 
 def _runtime_library(
-    package: str, names: tuple[str, ...], directories: Sequence[Path]
+    package: str, names: tuple[str, ...], directories: Sequence[Path], private: Path
 ) -> Path | None:
-    """Locate a shared library installed by pip or the active environment.
+    """Locate an SDK, bundled or installed runtime library.
 
     Args:
         package: Python distribution recording the runtime.
         names: Supported library names in preference order.
         directories: Fallback locations for environments without wheel metadata.
+        private: Native libraries distributed with the executable.
 
     Returns:
         Absolute path to the selected runtime, or None to use TorchFEA's search.
     """
-    try:
-        files = metadata.files(package) or ()
-    except metadata.PackageNotFoundError:
+    if package == "gmsh" and (sdk := os.environ.get("GMSH_ROOT")):
+        root = Path(sdk).expanduser()
+        directories = [root / d for d in ("lib", "lib64", "bin", "Library/bin", "")]
         files = ()
+    elif package == "gmsh" and (private / names[0]).is_file():
+        # A full Conda lib directory can shadow the compiler's C++ runtime.
+        return private / names[0]
+    else:
+        try:
+            files = metadata.files(package) or ()
+        except metadata.PackageNotFoundError:
+            files = ()
     installed = {entry.name: entry for entry in files if entry.name in names}
     for name in names:
         if name in installed:
@@ -80,7 +93,12 @@ def _environment(binary: Path | None = None) -> dict[str, str]:
     """
     env = os.environ.copy()
     env.setdefault("MORPHOPT_PYTHON", sys.executable)
-    libraries = [(binary or _executable()).parent]
+    binary = binary or _executable()
+    desktop = binary.stem == "morphopt-ui"
+    libraries = [binary.parent]
+    private = binary.parent if sys.platform == "win32" else binary.parent / "lib"
+    if desktop and private.is_dir():
+        libraries.append(private)
     prefix = Path(sys.prefix)
     directories = [prefix / folder for folder in ("Library/bin", "lib", "bin", "")]
     for name in ("torchfea", "cpgeo", "torch"):
@@ -99,18 +117,18 @@ def _environment(binary: Path | None = None) -> dict[str, str]:
         if bundled.is_dir():
             libraries.append(bundled)
 
-    # TorchFEA loads Gmsh and MKL lazily. Their wheels can install outside site-packages.
+    # CPGEO needs Gmsh before main(). TorchFEA also opens it by file name for CAD.
     for key, package, names in (
         ("TORCHFEA_GMSH_LIBRARY", "gmsh", _GMSH.get(sys.platform)),
         ("PYPARDISO_MKL_RT", "mkl", _MKL.get(sys.platform)),
     ):
-        if not names or (
-            package == "gmsh" and not env.get(key) and env.get("GMSH_ROOT")
+        if (
+            names
+            and not env.get(key)
+            and (path := _runtime_library(package, names, directories, private))
         ):
-            continue
-        if key not in env and (path := _runtime_library(package, names, directories)):
             env[key] = str(path)
-        if sys.platform == "win32" and env.get(key):
+        if (package == "gmsh" or sys.platform == "win32") and env.get(key):
             runtime = Path(env[key]).expanduser()
             if runtime.is_absolute():
                 libraries.append(runtime.parent)
@@ -127,27 +145,63 @@ def _environment(binary: Path | None = None) -> dict[str, str]:
         sys.platform, "LD_LIBRARY_PATH"
     )
     paths = [str(path) for path in dict.fromkeys(libraries)]
+    if desktop:
+        # User scripts inherit the Python environment without the native loader overrides.
+        env["MORPHOPT_SCRIPT_LIBRARY_PATH"] = os.environ.get(search, "")
     if previous := env.get(search):
         paths.append(previous)
     env[search] = os.pathsep.join(paths)
     return env
 
 
-def main() -> NoReturn:
-    """Forward the original command line and signals to the C++ executable.
+def open_ui(
+    result_dir: str | Path | None = None, *, task: str | Path | None = None
+) -> subprocess.Popen[bytes]:
+    """Open a native MorphOpt window in a separate process.
+
+    Args:
+        result_dir: Optimization directory to view. Omit to open the task editor.
+        task: Optional .morph task to edit. Mutually exclusive with result_dir.
+
+    Returns:
+        Running desktop process. Call wait() on it to block until the window closes.
+    """
+    args: list[str] = []
+    if result_dir is not None:
+        if task is not None:
+            raise ValueError("Choose either result_dir or task")
+        folder = Path(result_dir).expanduser().resolve(strict=True)
+        if not folder.is_dir():
+            raise NotADirectoryError(folder)
+        args = ["--result", str(folder)]
+    elif task is not None:
+        source = Path(task).expanduser().resolve(strict=True)
+        if not source.is_file():
+            raise IsADirectoryError(source)
+        args = [str(source)]
+    binary = _executable(desktop=True)
+    return subprocess.Popen([binary, *args], env=_environment(binary))
+
+
+def main(*, desktop: bool = False) -> NoReturn:
+    """Forward commands to the optimizer or desktop executable.
+
+    Args:
+        desktop: Launch the desktop entry point directly.
 
     Returns:
         Never returns. The launcher forwards the native exit status.
     """
-    binary = _executable()
+    args = sys.argv[1:]
+    binary = _executable(desktop=desktop)
     env = _environment(binary)
     if sys.platform == "win32":
-        # Let subprocess quote Windows arguments and wait for the actual solver.
-        result = subprocess.run([binary, *sys.argv[1:]], env=env, check=False)
+        # Let subprocess quote Windows arguments and wait for the native program.
+        result = subprocess.run([binary, *args], env=env, check=False)
         # SystemExit expects a signed C long. Keep all 32 bits of Windows loader errors.
         code = result.returncode
         raise SystemExit(code if code < 2**31 else code - 2**32)
-    os.execve(binary, ["morphopt", *sys.argv[1:]], env)
+    os.execve(binary, [binary.name, *args], env)
 
 
 def check(task: str | Path) -> None:

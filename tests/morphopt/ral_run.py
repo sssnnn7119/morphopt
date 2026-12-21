@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pyvista as pv
 import torchfea
+from cpgeo import CPGEO
 
 
 def check_objective(settings: dict, row: dict, motion: dict) -> None:
@@ -103,23 +104,24 @@ def check_surfaces(
         assert net.n_points and surfaces[f"surface_{i}"].n_cells
         if node["params"]["is_updatable"]:
             count += net.n_points
-        with np.load(geometry / f"Surface-{i}_iter-{step}.npz") as data:
-            controls = data["control_points"]
-            source, image, transform = data["correspondence"].T
-            assert data["symmetry_generators"].shape[1:] == (3, 4)
-            matrices = data["transforms"][transform]
-            assert matrices.shape[1:] == (3, 4)
-            mapped = (
-                np.einsum("nij,nj->ni", matrices[:, :, :3], controls[source])
-                + matrices[:, :, 3]
-            )
-            np.testing.assert_allclose(controls[image], mapped, atol=1e-10)
-            if "fixed_control_indices" in data:
-                fixed = data["fixed_control_indices"]
-                with np.load(geometry / f"Surface-{i}_iter-{step - 1}.npz") as previous:
-                    np.testing.assert_allclose(
-                        controls[fixed], previous["control_points"][fixed], atol=1e-10
-                    )
+        surface = CPGEO.load(geometry / f"Surface-{i}_iter-{step}.cpgeo").snapshot()
+        controls = surface.control_points
+        source, image, transform = surface.correspondence.T
+        assert surface.generators.shape[1:] == (3, 4)
+        matrices = surface.transforms[transform]
+        assert matrices.shape[1:] == (3, 4)
+        mapped = (
+            np.einsum("nij,nj->ni", matrices[:, :, :3], controls[source])
+            + matrices[:, :, 3]
+        )
+        np.testing.assert_allclose(controls[image], mapped, atol=1e-10)
+        fixed = surface.fixed_control_indices
+        if fixed.size:
+            path = geometry / f"Surface-{i}_iter-{step - 1}.cpgeo"
+            with CPGEO.load(path) as previous:
+                np.testing.assert_allclose(
+                    controls[fixed], previous.control_points[fixed], atol=1e-10
+                )
     assert gradient.shape == (count, 3)
 
 

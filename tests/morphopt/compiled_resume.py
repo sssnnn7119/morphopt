@@ -54,4 +54,4 @@ if __name__ == "__main__":
         rows = list(csv.DictReader(history.read_text(encoding="utf-8").splitlines()))
         assert [row["iteration"] for row in rows] == ["1", "2"]
         assert all(math.isfinite(float(row["objective"])) for row in rows)
-        assert (root / "log/geometry/actuator/Surface-0_iter-2.npz").is_file()
+        assert (root / "log/geometry/actuator/Surface-0_iter-2.cpgeo").is_file()
