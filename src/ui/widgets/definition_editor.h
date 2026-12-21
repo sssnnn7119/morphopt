@@ -24,6 +24,7 @@ class QVBoxLayout;
 namespace morphopt::ui
 {
     class AssetBrowser;
+    class Viewport;
     /// Task tree and parameter sheets backed by a single editable .morph document.
     class DefinitionEditor final : public QWidget
     {
@@ -39,12 +40,11 @@ namespace morphopt::ui
         void setBaseDirectory(const QString &directory);
         void setLanguage(bool chinese);
         void setDevice(const QString &device);
-        void attachPreview(QWidget *view);
+        void attachPreview(Viewport *view);
         QString device() const { return m_device; }
         QString workers() const { return m_workers; }
         int iterations() const { return m_iterations; }
         QStringList orderedSteps() const { return m_order; }
-        void setPartFaceCount(const QString &name, int count);
         bool isModified() const { return m_document != m_saved || m_order != m_savedOrder; }
         void markSaved();
         bool canUndo() const { return m_cursor > 0; }
@@ -55,7 +55,7 @@ namespace morphopt::ui
         void redo();
         QStringList issues() const;
         QString titleFor(const QString &path) const;
-        void selectName(const QString &name);
+        void selectName(const QString &name, const QString &part = {});
         void selectPath(const QString &path);
         QList<QPair<QString, QString>> diagnostics() const;
 
@@ -87,11 +87,14 @@ namespace morphopt::ui
         void change(const QString &path, const QJsonValue &value, bool redraw = false);
         void refresh();
         void updateIssues();
+        void setInputValid(QLineEdit *line, bool valid);
         void refreshHistory();
         void restore(int row);
         void refreshTab();
         void editPage();
         void menu(QMenu &menu);
+        void partPreviewReady(const QString &name, int count);
+        QJsonObject assignSimpPart(QJsonObject params, const QString &name, const QString &material);
         void addNode(const QString &kind, const QString &type);
         void addCase();
         void renameItem(const QString &path, const QString &family, const QString &oldName, const QString &input = {});
@@ -105,6 +108,7 @@ namespace morphopt::ui
         void deleteCases(const QString &name, const QString &termPath = {});
         void objectFields(QFormLayout *form, const QString &path, const QString &family, const QString &type);
         void field(QFormLayout *form, const QString &path, const QString &caption, const QJsonObject &info = {});
+        QString termTitle(const QString &type, bool metric) const;
         void objective(const QString &path);
         void updaterOptions(QMenu *menu, const QString &path, bool material);
         void updaterTargets(QMenu *menu);
@@ -114,7 +118,7 @@ namespace morphopt::ui
         void partChildren(QVBoxLayout *layout, const QString &path, const QString &family);
         void addOptions(QMenu *menu, const QString &owner, const QString &family, bool treeMenu = false);
         void addUpdater(const QString &target, bool material);
-        void orderControls(QVBoxLayout *layout, const QString &path, int index, int count, bool allowDelete = true);
+        void orderControls(QVBoxLayout *layout, const QString &path, int index, int count);
         void trackCard(QWidget *card, const QString &path);
         void focusCard(const QString &path);
         bool eventFilter(QObject *watched, QEvent *event) override;
@@ -142,9 +146,17 @@ namespace morphopt::ui
         QString m_workers;
         int m_iterations = 0;
         QSplitter *m_split;
+        Viewport *m_preview = nullptr;
         QString m_path;
         QString m_coalescing;
+        // Uncommitted input belongs to the current form, never to the task document.
+        QHash<QLineEdit *, QPair<QString, QString>> m_invalidInputs;
         QHash<QString, int> m_faceCounts;
+        struct
+        {
+            QString part, kind, name;
+        } m_selectedSet;
+        QHash<QString, QString> m_pendingBounds; // Material -> part awaiting a CAD or INP preview.
         QStringList m_order;
         QStringList m_savedOrder;
         QList<Revision> m_history;

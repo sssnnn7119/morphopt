@@ -8,7 +8,6 @@
 #include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
-#include <QGridLayout>
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QLabel>
@@ -30,6 +29,7 @@
 #include <QTreeWidget>
 #include <QTime>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -58,6 +58,8 @@ namespace morphopt::ui
         auto *selection = new QWidget;
         auto *status = new QFormLayout(selection);
         m_stepLabel = new QLabel;
+        m_stepLabel->setWordWrap(true);
+        m_stepLabel->setTextFormat(Qt::PlainText);
         m_stepLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_stepLabel->setProperty("textRole", "muted");
         status->addRow(m_stepLabel);
@@ -73,8 +75,9 @@ namespace morphopt::ui
         layers->addWidget(m_cases, 1);
         auto *style = new QWidget;
         auto *form = new QFormLayout(style);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         m_opacity = new QDoubleSpinBox;
-        m_opacity->setStyleSheet("QDoubleSpinBox { padding-left: 0px; padding-right: 0px; }");
+        m_opacity->setObjectName("viewportOpacity");
         m_opacity->setKeyboardTracking(false);
         m_opacity->setRange(0, 1);
         m_opacity->setSingleStep(.05);
@@ -96,6 +99,8 @@ namespace morphopt::ui
         m_fieldLabel = new QLabel;
         m_field = new QComboBox;
         m_field->setObjectName("analysisField");
+        m_field->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        m_field->setMinimumContentsLength(12);
         m_field->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         fields->addRow(m_fieldLabel, m_field);
         m_average = new QLabel;
@@ -103,6 +108,7 @@ namespace morphopt::ui
         m_average->hide();
         fields->addRow(m_average);
         m_deformed = new QCheckBox;
+        m_deformed->setObjectName("analysisDeformed");
         m_deformed->setChecked(true);
         fields->addRow(m_deformed);
         col->addLayout(fields);
@@ -122,14 +128,18 @@ namespace morphopt::ui
         buttons->addWidget(m_solve);
         buttons->addWidget(m_stop);
         loads->addLayout(buttons);
-        m_loads = new QTableWidget(0, 4);
+        m_loads = new QTableWidget(0, 2);
         m_loads->setMinimumHeight(210);
         m_loads->setSelectionBehavior(QAbstractItemView::SelectRows);
-        m_loads->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        m_loads->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        m_loads->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        m_loads->verticalHeader()->hide();
         m_loads->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
         loads->addWidget(m_loads);
         m_outputLog = new QPlainTextEdit;
         m_outputLog->setReadOnly(true);
+        m_outputLog->setObjectName("analysisOutput");
+        m_outputLog->setLineWrapMode(QPlainTextEdit::NoWrap);
         m_outputLog->setMaximumBlockCount(1500);
         m_export = new AnalysisExport;
         connect(m_export, &AnalysisExport::busyChanged, this,
@@ -175,15 +185,27 @@ namespace morphopt::ui
 
         m_process = new QProcess(this);
         m_process->setProcessChannelMode(QProcess::MergedChannels);
-        connect(m_process, &QProcess::readyReadStandardOutput, this,
-                [this]
-                {
-                    const auto chunk = kernelText(m_process->readAllStandardOutput()).trimmed();
-                    if (!chunk.isEmpty())
-                    {
-                        m_outputLog->appendPlainText(chunk);
-                    }
-                });
+        // Decode complete lines so a split UTF-8 character never becomes two replacement characters.
+        const auto readOutput = [this](bool final)
+        {
+            QByteArray bytes;
+            while (m_process->canReadLine())
+            {
+                bytes += m_process->readLine();
+            }
+            if (final)
+            {
+                bytes += m_process->readAllStandardOutput();
+            }
+            if (!bytes.isEmpty())
+            {
+                auto cursor = m_outputLog->textCursor();
+                cursor.movePosition(QTextCursor::End);
+                cursor.insertText(kernelText(bytes));
+                m_outputLog->setTextCursor(cursor);
+            }
+        };
+        connect(m_process, &QProcess::readyReadStandardOutput, this, [readOutput] { readOutput(false); });
         connect(m_process, &QProcess::stateChanged, this,
                 [this]
                 {
@@ -214,8 +236,9 @@ namespace morphopt::ui
                     }
                 });
         connect(m_process, &QProcess::finished, this,
-                [this](int code, QProcess::ExitStatus status)
+                [this, readOutput](int code, QProcess::ExitStatus status)
                 {
+                    readOutput(true);
                     if (code || status != QProcess::NormalExit)
                     {
                         if (const auto runtime = missingTorchRuntime(m_outputLog->toPlainText(), code);
@@ -243,7 +266,7 @@ namespace morphopt::ui
                     }
                     if (m_solving)
                     {
-                        m_outputLog->appendPlainText("FEA completed.");
+                        m_outputLog->appendPlainText(m_chinese ? "有限元求解完成。" : "FEA completed.");
                         addLayer(m_layers[m_requested].name, m_directory.filePath(QString::number(m_serial)));
                         {
                             QSignalBlocker guard(m_cases);
@@ -339,6 +362,22 @@ namespace morphopt::ui
 
         const auto current = m_cases->indexOfTopLevelItem(m_cases->currentItem());
         const bool ready = idle && current >= 0 && !m_layers.at(current).output.isEmpty();
+        for (QWidget *control : QList<QWidget *>{m_light, m_opacity, m_contour, m_edges})
+        {
+            control->setEnabled(ready);
+        }
+        if (current < 0 || m_layers.at(current).output.isEmpty())
+        {
+            m_field->setEnabled(false);
+            m_deformed->setEnabled(false);
+            m_average->hide();
+            if (current < 0)
+            {
+                const QSignalBlocker block(m_field);
+                m_field->clear();
+                m_field->setToolTip({});
+            }
+        }
         m_export->setEnabled(ready);
         m_solve->setEnabled(ready && kernelAvailable());
     }
@@ -371,8 +410,8 @@ namespace morphopt::ui
         m_tabs->setTabText(2, chinese ? "求解日志" : "Solve log");
         m_solve->setText(chinese ? "运行有限元" : "Run FEA");
         m_stop->setText(chinese ? "停止" : "Stop");
-        m_loads->setHorizontalHeaderLabels(chinese ? QStringList{"载荷名称", "类型", "作用对象", "参数值"}
-                                                   : QStringList{"Load name", "Type", "Target", "Values"});
+        m_loads->setHorizontalHeaderLabels(chinese ? QStringList{"载荷信息", "参数值"}
+                                                   : QStringList{"Load details", "Values"});
         const QSignalBlocker labels(m_cases);
         for (int i = 0; i < m_layers.size(); ++i)
         {
@@ -388,7 +427,11 @@ namespace morphopt::ui
         }
         if (m_cases->currentItem() && !busy())
         {
-            display();
+            const auto current = m_cases->indexOfTopLevelItem(m_cases->currentItem());
+            if (current >= 0 && !m_layers[current].output.isEmpty())
+            {
+                display(true);
+            }
         }
     }
 
@@ -658,28 +701,49 @@ namespace morphopt::ui
             QJsonObject loads;
             for (int row = 0; row < m_loads->rowCount(); ++row)
             {
-                auto *item = m_loads->item(row, 0);
-                if (item->data(Qt::CheckStateRole).isValid() && item->checkState() == Qt::Unchecked)
+                const auto load = m_loads->item(row, 0)->data(Qt::UserRole).toJsonObject();
+                const auto name = load["name"].toString();
+                if (!load["enabled"].toBool(true))
                 {
                     continue;
                 }
                 QJsonArray values;
-                for (auto *edit : m_loads->cellWidget(row, 3)->findChildren<QLineEdit *>())
+                const auto inputs = m_loads->cellWidget(row, 1)->findChildren<QLineEdit *>();
+                for (auto *edit : inputs)
                 {
                     bool ok;
                     double value = edit->text().toDouble(&ok);
                     if (!ok || !std::isfinite(value))
                     {
                         QMessageBox::warning(this, m_chinese ? "载荷参数无效" : "Invalid load parameters",
-                                             item->text() +
-                                                 (m_chinese ? " 需要有限数值。" : " requires a finite value."));
+                                             name + (m_chinese ? " 需要有限数值。" : " requires a finite value."));
                         edit->setFocus();
                         edit->selectAll();
                         return;
                     }
                     values.append(value);
                 }
-                loads[item->text()] = values;
+                const auto type = load["type"].toString();
+                if ((type == "SingleDoFJoint" || type == "SphericalJoint") && !values.empty())
+                {
+                    const bool stiffness = values.at(0).toDouble() <= 0;
+                    const bool direction = type == "SingleDoFJoint" && values.size() > 4 &&
+                                           std::all_of(values.cbegin() + 4, values.cend(),
+                                                       [](QJsonValue value) { return value.toDouble() == 0; });
+                    if (stiffness || direction)
+                    {
+                        const auto reason =
+                            stiffness ? (m_chinese ? "关节刚度必须大于零。" : "Joint stiffness must be positive.")
+                                      : (m_chinese ? "关节方向向量不能为零。" : "Joint direction must be nonzero.");
+                        QMessageBox::warning(this, m_chinese ? "载荷参数无效" : "Invalid load parameters",
+                                             name + " · " + reason);
+                        auto *edit = inputs.at(stiffness ? 0 : 4);
+                        edit->setFocus();
+                        edit->selectAll();
+                        return;
+                    }
+                }
+                loads[name] = values;
             }
             json["loads"] = loads;
         }
@@ -716,7 +780,7 @@ namespace morphopt::ui
         }
     }
 
-    void AnalysisPage::display()
+    void AnalysisPage::display(bool keepLog)
     {
         const int index = m_cases->indexOfTopLevelItem(m_cases->currentItem());
         if (index < 0)
@@ -731,7 +795,10 @@ namespace morphopt::ui
             return;
         }
         const auto data = QJsonDocument::fromJson(info.readAll()).object();
-        m_outputLog->setPlainText(layer.log);
+        if (!keepLog)
+        {
+            m_outputLog->setPlainText(layer.log);
+        }
         m_stepLabel->setText(
             index < m_originals
                 ? QString(m_chinese ? "已导入第 %1 轮有限元模型" : "Imported the model for iteration %1").arg(m_step)
@@ -784,8 +851,9 @@ namespace morphopt::ui
                         : (m_chinese
                                ? "全局坐标系：高斯点按参考体积加权得到单元平均值，再对相邻单元作节点平均；应变剪切分量"
                                  "为张量剪切。无此场量的节点显示为灰色。导出仍保留原始高斯点数据。"
-                               : "Integration points are weighted by reference volume, then averaged over adjacent "
-                                 "elements at each node. Exports retain the original integration point values.");
+                               : "Global axes. Integration points are weighted by reference volume, then averaged "
+                                 "over adjacent elements at each node. Shear strains are tensor components. Nodes "
+                                 "without data are gray. Exports retain the original integration point values.");
                 m_field->setItemData(m_field->count() - 1, tip, Qt::ToolTipRole);
             }
             m_field->setCurrentIndex(std::max(0, m_field->findData(prior)));
@@ -803,24 +871,42 @@ namespace morphopt::ui
         {
             const int row = m_loads->rowCount();
             m_loads->insertRow(row);
-            int column = 0;
-            for (const auto &key : {"name", "type", "target"})
-            {
-                auto *item = new QTableWidgetItem(load[key].toString());
-                item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-                if (!column && !load["enabled"].toBool(true))
-                {
-                    item->setCheckState(Qt::Unchecked);
-                }
-                m_loads->setItem(row, column++, item);
-            }
-            auto *values = new QWidget;
-            auto *grid = new QGridLayout(values);
-            grid->setContentsMargins(0, 0, 0, 0);
-            values->setMinimumWidth(354);
             const auto type = load["type"].toString();
-            const auto labels = definition::spec("fea_component", loadTypes.value(type, type))["amplitudes"].toArray();
+            const auto loadName = load["name"].toString();
+            const auto target = load["target"].toString();
+            auto *item = new QTableWidgetItem(loadName + "\n" + type + "\n" + target);
+            item->setData(Qt::UserRole, load.toObject());
+            item->setTextAlignment(Qt::AlignLeft | Qt::AlignTop);
+            item->setToolTip(
+                QString(m_chinese ? "载荷名称：%1\n类型：%2\n作用对象：%3" : "Load name: %1\nType: %2\nTarget: %3")
+                    .arg(loadName, type, target));
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            if (!load["enabled"].toBool(true))
+            {
+                item->setCheckState(Qt::Unchecked);
+            }
+            m_loads->setItem(row, 0, item);
+            auto *values = new QWidget;
+            auto *column = new QVBoxLayout(values);
+            column->setContentsMargins(4, 3, 4, 3);
+            column->setSpacing(5);
+            column->setAlignment(Qt::AlignTop);
+            auto labels = definition::spec("fea_component", loadTypes.value(type, type))["amplitudes"].toArray();
             const auto numbers = load["values"].toArray();
+            if (type == "Contact" || type == "ContactSelf")
+            {
+                // TorchFEA stores these six values in work-condition order for both contact types.
+                labels = QJsonArray{QJsonArray{"Repulsion distance scale f", "罚函数距离尺度 f"},
+                                    QJsonArray{"Repulsion exponent f", "罚函数指数 f"},
+                                    QJsonArray{"Normal alignment transition start g", "法向对齐过渡起点 g"},
+                                    QJsonArray{"Normal alignment transition end g", "法向对齐过渡终点 g"},
+                                    QJsonArray{"Cutoff distance h", "罚函数阈值 h"},
+                                    QJsonArray{"Relative transition width h", "距离过渡相对宽度 h"}};
+            }
+            else if (type == "SpringRpPoint" && numbers.size() == 4 && labels.size() == 5)
+            {
+                labels.removeAt(1); // The rest length is inferred from the geometry.
+            }
             for (int i = 0; i < numbers.size(); ++i)
             {
                 QString name = QString(m_chinese ? "载荷参数 %1" : "Load parameter %1").arg(i);
@@ -829,7 +915,11 @@ namespace morphopt::ui
                     name = labels.at(i).toArray().at(m_chinese ? 1 : 0).toString();
                 }
                 auto *field = new QVBoxLayout;
-                field->addWidget(new QLabel(name));
+                field->setSpacing(1);
+                auto *label = new QLabel(name);
+                label->setWordWrap(true);
+                label->setToolTip(name);
+                field->addWidget(label);
                 auto number = QString::number(numbers.at(i).toDouble(), 'g', QLocale::FloatingPointShortest);
                 if (!number.contains('.') && !number.contains('e'))
                 {
@@ -837,6 +927,8 @@ namespace morphopt::ui
                 }
                 auto *edit = new QLineEdit(layer.edits.value(parameter, number));
                 edit->setReadOnly(readOnly);
+                edit->setAccessibleName(loadName + " · " + name);
+                edit->setToolTip(edit->accessibleName());
                 connect(edit, &QLineEdit::textEdited, this,
                         [this, index, parameter](const QString &value)
                         {
@@ -845,7 +937,7 @@ namespace morphopt::ui
                             {
                                 for (int row = 0; row < m_loads->rowCount(); ++row)
                                 {
-                                    for (auto *input : m_loads->cellWidget(row, 3)->findChildren<QLineEdit *>())
+                                    for (auto *input : m_loads->cellWidget(row, 1)->findChildren<QLineEdit *>())
                                     {
                                         edits.append(input->text());
                                     }
@@ -859,9 +951,10 @@ namespace morphopt::ui
                         });
                 ++parameter;
                 field->addWidget(edit);
-                grid->addLayout(field, i / 3, i % 3, 1, numbers.size() == 1 ? 3 : 1);
+                label->setBuddy(edit);
+                column->addLayout(field);
             }
-            m_loads->setCellWidget(row, 3, values);
+            m_loads->setCellWidget(row, 1, values);
         }
         m_loads->resizeRowsToContents();
         m_export->setResult(m_folder, m_step, layer.edits.isEmpty() ? layer.output : QString(), layer.name, data);

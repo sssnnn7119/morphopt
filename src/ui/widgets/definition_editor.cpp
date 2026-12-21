@@ -1,6 +1,8 @@
 #include "definition_editor.h"
 #include "utils/json.h"
 #include "application/definitions.h"
+#include "visualization/viewport.h"
+#include "visualization/scene.h"
 #include "../model/definition.h"
 
 #include <QApplication>
@@ -44,6 +46,36 @@ namespace morphopt::ui
 
     namespace
     {
+        // A volume fraction is evaluated on the same samples as its SIMP material.
+        QJsonObject bindVolumeBlocks(QJsonObject document)
+        {
+            const auto path = section(document, "updater") + "/params/materials";
+            const auto updates = get(document, path).toArray();
+            if (updates.isEmpty())
+            {
+                return document;
+            }
+            QHash<QString, QString> blocks;
+            for (const QJsonValue item : get(document, section(document, "materials") + "/children").toArray())
+            {
+                blocks.insert(item["name"].toString(), item["params"]["elementname"].toString());
+            }
+            for (int i = 0; i < updates.size(); ++i)
+            {
+                const auto block = blocks.value(updates.at(i)["material_name"].toString());
+                const auto terms = updates.at(i)["constraints"].toArray();
+                for (int j = 0; j < terms.size(); ++j)
+                {
+                    if (terms.at(j)["type"] == "VolFrac" && terms.at(j)["params"]["elementname"] != block)
+                    {
+                        document =
+                            put(document, path + QString("/%1/constraints/%2/params/elementname").arg(i).arg(j), block);
+                    }
+                }
+            }
+            return document;
+        }
+
         class TreeDelegate final : public QStyledItemDelegate
         {
         public:
@@ -258,6 +290,8 @@ namespace morphopt::ui
         bar->addStretch();
         m_undo = action({}, [this] { undo(); });
         m_redo = action({}, [this] { redo(); });
+        m_undo->setObjectName("undoEdit");
+        m_redo->setObjectName("redoEdit");
         m_undo->setFocusPolicy(Qt::NoFocus);
         m_redo->setFocusPolicy(Qt::NoFocus);
         bar->addWidget(m_undo);
@@ -268,7 +302,7 @@ namespace morphopt::ui
         m_timeline->setItemDelegate(new HistoryDelegate(m_timeline));
         m_timeline->setUniformItemSizes(true);
         m_timeline->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        connect(m_timeline, &QListWidget::itemDoubleClicked, this,
+        connect(m_timeline, &QListWidget::itemActivated, this,
                 [this](QListWidgetItem *item) { restore(item->data(Qt::UserRole).toInt()); });
         historyLayout->addWidget(m_timeline);
         left->addWidget(history);
@@ -289,17 +323,19 @@ namespace morphopt::ui
         split->setSizes({230, 560});
         setDocument(blankDocument(), QDir::currentPath());
         setLanguage(true);
+        qApp->installEventFilter(this);
     }
 
     void DefinitionEditor::setDocument(const QJsonObject &document, const QString &baseDirectory)
     {
-        m_document = m_saved = document;
+        m_document = m_saved = bindVolumeBlocks(document);
         m_base = baseDirectory;
         m_path.clear();
         m_tree->clear();
         m_cursor = 0;
         m_history = {{m_document, m_path, {}}};
         m_faceCounts.clear();
+        m_pendingBounds.clear();
         m_order.clear();
         if (!m_sourceOrder.isEmpty())
         {
@@ -343,7 +379,12 @@ namespace morphopt::ui
         {
             return;
         }
-        commit(put(m_document, path, part), t("Convert CAD part", "转换 CAD 部件"), path);
+        auto document = put(m_document, path, part);
+        if (typeName(part).endsWith("BoundaryPart"))
+        {
+            document = syncBoundarySets(document, path);
+        }
+        commit(document, t("Convert CAD part", "转换 CAD 部件"), path);
     }
 
     void DefinitionEditor::setBaseDirectory(const QString &directory)
@@ -363,8 +404,10 @@ namespace morphopt::ui
         emit issuesChanged();
     }
 
-    void DefinitionEditor::attachPreview(QWidget *view)
+    void DefinitionEditor::attachPreview(Viewport *view)
     {
+        m_preview = view;
+        connect(view, &Viewport::partPreviewReady, this, &DefinitionEditor::partPreviewReady);
         m_split->addWidget(view);
         m_split->setStretchFactor(2, 1);
         m_split->setSizes({230, 560, 460});
@@ -391,9 +434,9 @@ namespace morphopt::ui
         m_chinese = chinese;
         m_historyTitle->setText(t("Edit history", "操作历史"));
         m_timeline->setToolTip(
-            t("Double-click a history node to restore it. Editing an earlier state creates a branch and keeps existing "
+            t("Double-click a history node or press Enter to restore it. Editing an earlier state creates a branch and keeps existing "
               "branches.",
-              "双击历史节点恢复状态。回退后编辑会创建新分支，原分支保留；重做沿最近访问的分支前进。"));
+              "双击历史节点或按回车键恢复状态。回退后编辑会创建新分支，原分支保留；重做沿最近访问的分支前进。"));
         m_undo->setText(t("Undo", "撤销"));
         m_redo->setText(t("Redo", "重做"));
         m_tabs->setTabText(0, t("Edit", "编辑"));
@@ -517,6 +560,7 @@ namespace morphopt::ui
             return;
         }
         m_cursor = row;
+        m_pendingBounds.clear();
         for (int child = row; child > 0; child = m_history.at(child).parent)
         {
             m_history[m_history.at(child).parent].preferred = child;
@@ -530,13 +574,39 @@ namespace morphopt::ui
         emit historyChanged();
     }
 
-    void DefinitionEditor::setPartFaceCount(const QString &name, int count)
+    void DefinitionEditor::partPreviewReady(const QString &name, int count)
     {
-        if (m_faceCounts.value(name, -1) == count)
+        if (m_pendingBounds.values().contains(name))
+        {
+            const auto path = section(m_document, "materials") + "/children";
+            auto materials = get(m_document, path).toArray();
+            const auto emptyBox = defaults("material", "SIMP_BSPFieldMaterials").value("bounding_box");
+            for (int i = 0; i < materials.size(); ++i)
+            {
+                auto material = materials.at(i).toObject();
+                const auto id = material["name"].toString();
+                if (m_pendingBounds.value(id) != name)
+                {
+                    continue;
+                }
+                m_pendingBounds.remove(id);
+                const auto params = material["params"].toObject();
+                // Respect edits made while the preview worker was running.
+                if (params["part_name"] == name && params["bounding_box"] == emptyBox)
+                {
+                    material["params"] = assignSimpPart(params, name, id);
+                    materials.replace(i, material);
+                }
+            }
+            change(path, materials, true);
+        }
+        if (!count || m_faceCounts.value(name, -1) == count)
         {
             return;
         }
         m_faceCounts.insert(name, count);
+        updateIssues();
+        emit issuesChanged();
         const auto kind = get(m_document, m_path.section('/', 0, 3))["kind"];
         if (kind == "geometry" || kind == "loads" || m_path == "@fea")
         {
@@ -544,13 +614,14 @@ namespace morphopt::ui
         }
     }
 
-    void DefinitionEditor::commit(const QJsonObject &document, const QString &title, const QString &select, bool redraw,
+    void DefinitionEditor::commit(const QJsonObject &source, const QString &title, const QString &select, bool redraw,
                                   QStringList order)
     {
         if (order.isEmpty())
         {
             order = m_order;
         }
+        const auto document = bindVolumeBlocks(source);
         const auto cases = names(document, "case");
         order.removeIf([&](const QString &id) { return !cases.contains(id); });
         for (const auto &id : cases)
@@ -606,23 +677,28 @@ namespace morphopt::ui
         auto document = m_document;
         if (path.contains("/step_values/"))
         {
+            // Sparse cases can omit a load. Preserve existing components and use
+            // the same defaults shown in the form for the remaining entries.
             const auto parent = path.section('/', 0, -2);
-            if (get(document, parent).isUndefined())
+            const auto values = get(document, parent).toArray();
+            if (path.section('/', -1).toInt() >= values.size())
             {
-                const auto key = parent.section('/', -1);
-                const auto fields = amplitudes(document).value(key).toArray();
-                QJsonArray defaults;
-                for (const QJsonValue field : fields)
+                for (const QJsonValue load : get(document, section(document, "loads") + "/children").toArray())
                 {
-                    defaults.append(field["default"].toDouble());
-                }
-                if (!defaults.isEmpty())
-                {
-                    document = put(document, parent, defaults);
+                    if (child(parent.section('/', 0, -2), load["name"].toString()) == parent)
+                    {
+                        document = put(document, parent, loadDefaults(typeName(load.toObject()), values));
+                        break;
+                    }
                 }
             }
         }
-        commit(put(document, path, value), path, m_path, redraw);
+        document = put(document, path, value);
+        if (path.endsWith("/params/fix_end_caps"))
+        {
+            document = syncBoundarySets(document, path.section('/', 0, -5));
+        }
+        commit(document, path, m_path, redraw);
     }
 
     void DefinitionEditor::refreshHistory()
@@ -642,6 +718,7 @@ namespace morphopt::ui
             int id, lane, parentRow, parentLane;
             bool main;
         };
+        QString undoTitle, redoTitle;
         QList<Step> pending{{0, 0, -1, 0, true}};
         while (!pending.isEmpty())
         {
@@ -669,6 +746,11 @@ namespace morphopt::ui
             if (step.id == m_cursor)
             {
                 status << t("Current", "当前");
+                undoTitle = entry;
+            }
+            if (step.id == m_history.at(m_cursor).preferred)
+            {
+                redoTitle = entry;
             }
             if (rev.document == m_saved && rev.order == m_savedOrder)
             {
@@ -704,9 +786,14 @@ namespace morphopt::ui
         }
         m_undo->setEnabled(canUndo());
         m_redo->setEnabled(canRedo());
+        const auto shortcut = [](QKeySequence::StandardKey key) { return QKeySequence(key).toString(QKeySequence::NativeText); };
+        m_undo->setToolTip(canUndo() ? t("Undo %1 (%2)", "撤销%1（%2）").arg(undoTitle, shortcut(QKeySequence::Undo))
+                                    : t("Nothing to undo", "没有可撤销的操作"));
+        m_redo->setToolTip(canRedo() ? t("Redo %1 (%2)", "重做%1（%2）").arg(redoTitle, shortcut(QKeySequence::Redo))
+                                    : t("Nothing to redo", "没有可重做的操作"));
     }
 
-    void DefinitionEditor::selectName(const QString &name)
+    void DefinitionEditor::selectName(const QString &name, const QString &part)
     {
         if (name.isEmpty())
         {
@@ -714,14 +801,25 @@ namespace morphopt::ui
         }
         const auto face = name.section('.', -1);
         const auto target = face.startsWith("surface_") ? face.section('_', 0, 1) : face;
+        QTreeWidgetItem *owner = nullptr;
         for (QTreeWidgetItemIterator it(m_tree); *it; ++it)
         {
-            if ((*it)->data(0, Qt::UserRole + 1).toString() == target)
+            const auto id = (*it)->data(0, Qt::UserRole + 1).toString();
+            if (!part.isEmpty() && id == part && get(m_document, (*it)->data(0, Qt::UserRole).toString())["kind"] == "part")
             {
-                m_tree->setCurrentItem(*it);
-                m_tabs->setCurrentIndex(0);
-                return;
+                owner = *it;
             }
+            if (id == target && (part.isEmpty() || (owner && (*it)->parent() == owner)))
+            {
+                owner = *it;
+                break;
+            }
+        }
+        if (owner)
+        {
+            m_tree->setCurrentItem(owner);
+            m_tree->scrollToItem(owner);
+            m_tabs->setCurrentIndex(0);
         }
     }
 
@@ -745,7 +843,6 @@ namespace morphopt::ui
             auto *entry = new QTreeWidgetItem(parent, {title});
             entry->setData(0, Qt::UserRole, path);
             entry->setData(0, Qt::UserRole + 1, id);
-            entry->setToolTip(0, title);
             entry->setExpanded(!collapsed.contains(path));
             if (path == m_path)
             {
@@ -840,10 +937,23 @@ namespace morphopt::ui
                          node["kind"] == "surface" ? surfaceId++ : -1);
                 }
             }
-            if (kind == "objective" && !data["params"]["objective_function"].isObject())
+            if (kind == "objective")
             {
                 for (bool metric : {false, true})
                 {
+                    if (metric)
+                    {
+                        const auto variables = path + "/params/objective_function/variables";
+                        const auto entries = get(m_document, variables).toObject();
+                        for (const auto &name : entries.keys())
+                        {
+                            const auto caption =
+                                name + " · " +
+                                (entries.value(name)["type"] == "python" ? t("Python script", "Python 脚本")
+                                                                         : t("Displacement/rotation", "位移/转角"));
+                            item(entry, child(variables, name), caption, name);
+                        }
+                    }
                     const auto target = path + (metric ? "/params/metrics_terms" : "/params/objective_terms");
                     int index = 0;
                     for (const QJsonValue term : get(m_document, target).toArray())
@@ -851,11 +961,9 @@ namespace morphopt::ui
                         const auto key = QString::number(index++);
                         auto caption = metric ? t("Metric ", "指标 ") +
                                                     (term["name"].toString().isEmpty() ? key : term["name"].toString())
-                                              : t("Objective ", "目标 ") + key;
+                                              : t("Objective ", "目标 ") + "term_" + key;
                         caption += " · ";
-                        caption += term["type"] == "workspace" ? t("Workspace objective", "工作空间目标")
-                                   : metric ? t("Reference-point displacement/rotation metric", "参考点位移/转角指标")
-                                            : t("Reference-point displacement/rotation", "参考点位移/转角");
+                        caption += termTitle(term["type"].toString(), metric);
                         item(entry, target + "/" + key, caption, caption);
                     }
                 }
@@ -1022,19 +1130,7 @@ namespace morphopt::ui
                                  : kind == "cad_operation" ? t("Delete CAD operation", "删除 CAD 操作")
                                  : kind == "surface"       ? t("Delete surface", "删除曲面")
                                                            : t("Delete", "删除");
-            auto *remove = menu.addAction(caption, this, &DefinitionEditor::removeItem);
-            if (kind == "material" || kind == "instance")
-            {
-                int count = 0;
-                for (const QJsonValue entry : get(m_document, m_path.section('/', 0, -2)).toArray())
-                {
-                    if (entry["kind"] == kind)
-                    {
-                        ++count;
-                    }
-                }
-                remove->setEnabled(count > 1);
-            }
+            menu.addAction(caption, this, &DefinitionEditor::removeItem);
         }
         if (type.endsWith("BoundaryPart") || type == "SIMP_BSPFieldMaterials")
         {
@@ -1063,6 +1159,42 @@ namespace morphopt::ui
         return prefix + QString::number(i);
     }
 
+    QJsonObject DefinitionEditor::assignSimpPart(QJsonObject params, const QString &name, const QString &material)
+    {
+        m_pendingBounds.remove(material);
+        const bool changed = params.value("part_name") != name;
+        params["part_name"] = name;
+        if (changed)
+        {
+            params["elementname"] = "";
+            params["bounding_box"] = defaults("material", "SIMP_BSPFieldMaterials").value("bounding_box");
+        }
+        for (const QJsonValue item : get(m_document, section(m_document, "geometry") + "/children").toArray())
+        {
+            if (item["name"] != name)
+            {
+                continue;
+            }
+            const auto part = item.toObject();
+            const auto elements = partSets(part, m_base).elements;
+            if (elements.size() == 1)
+            {
+                params["elementname"] = elements.first();
+            }
+            const auto bounds = m_preview ? m_preview->designBounds(part, m_base) : partBounds(part, m_base);
+            if (!bounds.isEmpty())
+            {
+                params["bounding_box"] = bounds;
+            }
+            else if (m_preview && (part["params"]["type"] == "CADPart" || part["params"]["type"] == "INPPart"))
+            {
+                m_pendingBounds.insert(material, name);
+            }
+            break;
+        }
+        return params;
+    }
+
     void DefinitionEditor::addNode(const QString &kind, const QString &type)
     {
         const auto target = m_path + "/children";
@@ -1082,7 +1214,17 @@ namespace morphopt::ui
         if (kind == "material")
         {
             const auto parts = names(m_document, "part");
-            params["part_name"] = parts.size() == 1 ? parts.first() : QString();
+            if (parts.size() == 1)
+            {
+                if (type == "SIMP_BSPFieldMaterials")
+                {
+                    params = assignSimpPart(params, parts.first(), name);
+                }
+                else
+                {
+                    params["part_name"] = parts.first();
+                }
+            }
         }
         if (kind == "cad_operation")
         {
@@ -1148,12 +1290,7 @@ namespace morphopt::ui
             for (const auto &id : values.keys())
             {
                 auto row = values.value(id).toObject();
-                QJsonArray entries;
-                for (const QJsonValue field : spec(kind, type)["values"].toArray())
-                {
-                    entries.append(field["default"]);
-                }
-                row[name] = entries;
+                row[name] = loadDefaults(type);
                 values[id] = row;
             }
             document = put(document, steps, values);
@@ -1170,11 +1307,7 @@ namespace morphopt::ui
         QJsonObject values;
         for (const QJsonValue load : get(m_document, section(m_document, "loads") + "/children").toArray())
         {
-            QJsonArray entries;
-            for (const QJsonValue field : spec("fea_component", typeName(load.toObject()))["values"].toArray())
-            {
-                entries.append(field["default"]);
-            }
+            const auto entries = loadDefaults(typeName(load.toObject()));
             if (!entries.isEmpty())
             {
                 values[load["name"].toString()] = entries;
@@ -1218,18 +1351,19 @@ namespace morphopt::ui
         auto used = family == "variable" ? get(m_document, path.section('/', 0, -2)).toObject().keys()
                                          : names(m_document, family);
         if (used.contains(name, Qt::CaseInsensitive) ||
-            (family == "variable" && !QRegularExpression("^[A-Za-z_][A-Za-z0-9_]*$").match(name).hasMatch()))
+            (family == "variable" &&
+             !QRegularExpression("^(?!term_[0-9]+$)[A-Za-z_][A-Za-z0-9_]*$").match(name).hasMatch()))
         {
             QMessageBox::warning(this, t("Rename", "重命名"), t("Invalid or duplicate name.", "名称无效或重复。"));
             return;
         }
         auto doc = definition::rename(m_document, family, oldName, name);
         QString selection = m_path;
-        if (family == "case")
+        if (family == "case" || family == "variable")
         {
             selection = child(path.section('/', 0, -2), name);
         }
-        else if (family != "variable")
+        else
         {
             doc = put(doc, path + "/name", name);
             if (family == "cad_operation")
@@ -1252,7 +1386,8 @@ namespace morphopt::ui
             deleteCases(m_tree->currentItem()->data(0, Qt::UserRole + 1).toString());
             return;
         }
-        if (m_path.contains("/objective_terms/") || m_path.contains("/metrics_terms/"))
+        if (m_path.contains("/objective_terms/") || m_path.contains("/metrics_terms/") ||
+            m_path.contains("/objective_function/variables/"))
         {
             deleteCases({}, m_path);
             return;
@@ -1400,6 +1535,31 @@ namespace morphopt::ui
         const auto value = siblings.takeAt(from);
         siblings.insert(to, value);
         auto document = put(m_document, parent, siblings);
+        if (parent.endsWith("/objective_terms"))
+        {
+            const auto path = parent.section('/', 0, -2) + "/objective_function/expression";
+            const auto text = get(document, path).toString();
+            // Keep a customized sign attached to its original objective after moving a card.
+            if (!text.isEmpty() && text != objectiveNames(get(document, parent.section('/', 0, -2))).join(" + "))
+            {
+                auto swapped = text;
+                static const QRegularExpression symbol(R"(\bterm_([0-9]+)\b)");
+                auto matches = symbol.globalMatch(text);
+                qsizetype offset = 0;
+                while (matches.hasNext())
+                {
+                    const auto match = matches.next();
+                    const int index = match.captured(1).toInt();
+                    if (index == from || index == to)
+                    {
+                        const auto replacement = QString::number(index == from ? to : from);
+                        swapped.replace(match.capturedStart(1) + offset, match.capturedLength(1), replacement);
+                        offset += replacement.size() - match.capturedLength(1);
+                    }
+                }
+                document = put(document, path, swapped);
+            }
+        }
         if (value["kind"] == "surface")
         {
             const auto first = m_tree->currentItem()->data(0, Qt::UserRole + 1).toString().section('_', -1).toInt();

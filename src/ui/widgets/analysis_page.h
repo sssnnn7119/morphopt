@@ -56,7 +56,7 @@ namespace morphopt::ui
         void addLayer(const QString &name, const QString &output = {});
         QJsonObject caseRequest(const QString &name, int step) const;
         void request(bool solve, int index = -1);
-        void display();
+        void display(bool keepLog = false);
         void showField();
         void updateStyle();
         void updateControls();

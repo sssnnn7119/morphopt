@@ -65,6 +65,7 @@ namespace morphopt
 
         std::map<std::string, PythonVariable> m_python;      ///< Inline functions for the external adjoint.
         std::map<std::string, Displacement> m_displacements; ///< Built-in responses sent to the Python process.
+        std::vector<std::string> m_metric_names;             ///< Observations returned by Python, in declaration order.
         std::string m_expression;
         std::vector<std::string> m_steps;
         std::vector<std::string> m_loads; ///< Whole Jacobian blocks requested by native objectives.

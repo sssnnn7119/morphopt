@@ -87,14 +87,14 @@ namespace morphopt::ui
         m_context = new QLabel;
         m_context->setProperty("toolbarContext", true);
         m_context->setProperty("textRole", "muted");
-        m_context->setMinimumWidth(0);
-        m_context->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        m_header->addWidget(m_context);
+        m_context->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        m_header->addWidget(m_context, 1);
         m_status = new QLabel;
-        m_status->setMinimumWidth(0);
+        m_status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_status->setProperty("textRole", "muted");
         m_header->addWidget(m_status, 1);
         m_issues = new QToolButton;
+        m_issues->setObjectName("modelProblems");
         m_issues->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         m_issues->setIcon(style()->standardIcon(QStyle::SP_MessageBoxWarning));
         m_header->addWidget(m_issues);
@@ -106,7 +106,6 @@ namespace morphopt::ui
         {
             button->setProperty("actionRole", button == m_run ? "primary" : "danger");
             button->setProperty("buttonLayout", "prominent");
-            button->setFixedWidth(160);
             m_header->addWidget(button);
         }
         layout->addWidget(bar);
@@ -158,7 +157,12 @@ namespace morphopt::ui
         // Adding labels to the layout can deliver events before the results page exists.
         m_context->installEventFilter(this);
         m_status->installEventFilter(this);
-        connect(m_clear, &QPushButton::clicked, m_console, &QPlainTextEdit::clear);
+        connect(m_clear, &QPushButton::clicked, this,
+                [this]
+                {
+                    m_console->clear();
+                    m_consoleHeaders.clear();
+                });
         m_process = new QProcess(this);
         configureJob(m_process);
         m_refresh = new QTimer(this);
@@ -176,16 +180,15 @@ namespace morphopt::ui
         connect(m_editor, &DefinitionEditor::convertCadRequested, this, &MainWindow::convertPart);
         connect(m_editor, &DefinitionEditor::exportCadRequested, this, &MainWindow::exportStep);
         connect(m_editor, &DefinitionEditor::partSetSelected, m_preview, &Viewport::showPartSet);
-        connect(m_preview, &Viewport::partFaceCountChanged, m_editor, &DefinitionEditor::setPartFaceCount);
         connect(m_analysis, &AnalysisPage::busyChanged, this, &MainWindow::updateStatus);
         connect(m_issues, &QToolButton::clicked, this, &MainWindow::showIssues);
         connect(m_preview, &Viewport::facePicked, this,
-                [this](const QString &face)
+                [this](const QString &face, const QString &part)
                 {
                     m_hint->setText(face);
                     if (!face.isEmpty())
                     {
-                        m_editor->selectName(face);
+                        m_editor->selectName(face, part);
                     }
                 });
         connect(m_tabs, &QTabBar::currentChanged, this,
@@ -203,8 +206,6 @@ namespace morphopt::ui
                 &MainWindow::showTemplate);
         auto *check = new QShortcut(QKeySequence("F7"), this);
         connect(check, &QShortcut::activated, this, [this] { start(true); });
-        connect(new QShortcut(QKeySequence::Undo, this), &QShortcut::activated, m_editor, &DefinitionEditor::undo);
-        connect(new QShortcut(QKeySequence::Redo, this), &QShortcut::activated, m_editor, &DefinitionEditor::redo);
         connect(m_process, &QProcess::readyReadStandardOutput, this, [this] { processOutput(); });
         connect(m_process, &QProcess::stateChanged, this, [this] { updateStatus(); });
         connect(m_process, &QProcess::errorOccurred, this,
@@ -270,11 +271,21 @@ namespace morphopt::ui
                         updateStatus();
                     }
                     statusBar()->showMessage(msg, 20000);
-                    m_console->appendPlainText(msg);
-                    if (m_checking && !success && !m_stopping)
+                    if (!success && !m_stopping && (m_checking || m_results->lastIteration() == 0))
                     {
-                        QMessageBox::warning(this, "MorphOpt", m_console->toPlainText());
+                        auto *warning = new QMessageBox(this);
+                        warning->setAttribute(Qt::WA_DeleteOnClose);
+                        warning->setIcon(QMessageBox::Warning);
+                        warning->setWindowTitle(m_checking ? text("Validation failed", "任务检查失败")
+                                                           : text("Optimization failed", "优化失败"));
+                        warning->setTextFormat(Qt::PlainText);
+                        const auto output = m_console->toPlainText().trimmed();
+                        const auto lastLine = output.section('\n', -1);
+                        warning->setText(lastLine.isEmpty() || lastLine.startsWith("morphopt ") ? msg : lastLine);
+                        warning->setDetailedText(output);
+                        warning->open();
                     }
+                    m_console->appendPlainText(msg);
                 });
         auto *poll = new QTimer(this);
         connect(poll, &QTimer::timeout, this,
@@ -291,14 +302,21 @@ namespace morphopt::ui
         statusBar();
     }
 
+    void MainWindow::setHeaderText(QLabel *label, const QString &value)
+    {
+        // Keep the iteration at the end of long run names visible.
+        const auto mode = label == m_context ? Qt::ElideMiddle : Qt::ElideRight;
+        label->setAccessibleName(value);
+        label->setText(label->fontMetrics().elidedText(value, mode, label->contentsRect().width()));
+    }
+
     bool MainWindow::eventFilter(QObject *object, QEvent *event)
     {
         if ((object == m_context || object == m_status) &&
             (event->type() == QEvent::Resize || event->type() == QEvent::FontChange))
         {
             auto *label = static_cast<QLabel *>(object);
-            label->setText(label->fontMetrics().elidedText(label->accessibleName(), Qt::ElideRight,
-                                                           label->contentsRect().width()));
+            setHeaderText(label, label->accessibleName());
         }
         if (object == m_context && !m_results->directory().isEmpty())
         {
@@ -604,13 +622,15 @@ namespace morphopt::ui
             item->setToolTip(0, name);
             item->setToolTip(1, message);
         }
-        connect(list, &QTreeWidget::itemClicked, dialog,
-                [this, dialog](QTreeWidgetItem *item)
-                {
-                    const auto path = item->data(0, Qt::UserRole).toString();
-                    dialog->accept();
-                    m_editor->selectPath(path);
-                });
+        list->setCurrentItem(list->topLevelItem(0));
+        const auto locate = [this, dialog](QTreeWidgetItem *item)
+        {
+            const auto path = item->data(0, Qt::UserRole).toString();
+            dialog->accept();
+            m_editor->selectPath(path);
+        };
+        connect(list, &QTreeWidget::itemClicked, dialog, locate);
+        connect(list, &QTreeWidget::itemActivated, dialog, locate);
         layout->addWidget(list);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
         buttons->button(QDialogButtonBox::Close)->setText(text("Close", "关闭"));
@@ -649,10 +669,17 @@ namespace morphopt::ui
     void MainWindow::updateIssues()
     {
         const auto issues = m_editor->issues();
-        m_issues->setText(text("%1 problems", "%1 个问题").arg(issues.size()));
+        auto caption = text("%1 problems", "%1 个问题").arg(issues.size());
+        if (!issues.isEmpty())
+        {
+            caption.prepend(m_issues->fontMetrics().elidedText(issues.first(), Qt::ElideRight, 320) + "  ·  ");
+        }
+        m_issues->setText(caption);
         m_issues->setEnabled(!issues.isEmpty());
-        m_issues->setToolTip(text("View incomplete definitions or invalid parameters and locate their model nodes.",
-                                  "点击查看当前模型的缺失定义或错误参数，并定位到相应节点。"));
+        m_issues->setToolTip(issues.isEmpty() ? QString()
+                                              : issues.first() + "\n" +
+                                                    text("Click to locate problems in the model tree.",
+                                                         "点击查看全部问题并定位到模型树节点。"));
         updateStatus();
     }
 
@@ -722,12 +749,8 @@ namespace morphopt::ui
             m_exportInp->setEnabled(available);
         }
         const auto root = directory.isEmpty() ? m_taskLabel : QFileInfo(directory).fileName();
-        const auto show = [](QLabel *label, const QString &value)
-        {
-            label->setAccessibleName(value);
-            label->setText(label->fontMetrics().elidedText(value, Qt::ElideRight, label->contentsRect().width()));
-        };
-        show(m_context, completed > 0 ? text("%1 · Iteration %2", "%1 · 迭代 %2").arg(root).arg(completed) : root);
+        setHeaderText(m_context, completed > 0 ? text("%1 · Iteration %2", "%1 · 迭代 %2").arg(root).arg(completed)
+                                              : root);
         m_context->setToolTip(directory.isEmpty()
                                   ? text("The result directory has not been created yet.", "结果目录尚未生成。")
                                   : directory);
@@ -757,7 +780,7 @@ namespace morphopt::ui
             status = last > 0 ? text("Paused · Saved step %1", "已暂停 · 保存至第 %1 步").arg(last)
                               : text("Stopped · No completed iterations", "已停止 · 暂无已完成迭代");
         }
-        show(m_status, status);
+        setHeaderText(m_status, status);
         m_status->setToolTip(status);
         auto label = results ? root : (m_path.isEmpty() ? m_archiveName : QFileInfo(m_path).fileName());
         if (label.isEmpty())
@@ -823,6 +846,14 @@ namespace morphopt::ui
         }
         const QFileInfo input(path);
         const QDir root = input.isFile() ? input.absoluteDir() : QDir(path);
+        // A same-directory append reports the existing path again. Rebinding would discard
+        // the active view, pinned iteration and private FEA solutions. A rewind replaces frames.
+        if (!loadTask && m_appending && !m_results->directory().isEmpty() &&
+            root.canonicalPath() == m_results->directory())
+        {
+            m_results->refresh();
+            return true;
+        }
         auto task = root.filePath("scripts/MAIN_SCRIPT_FOR_RESTART.morph");
         if (!QFileInfo(task).isFile())
         {
@@ -1239,6 +1270,9 @@ namespace morphopt::ui
         m_process->setWorkingDirectory(scriptFolder);
         m_partial.clear();
         m_pendingResult.clear();
+        const auto step = arguments.indexOf("--start-step");
+        m_appending = resume && !arguments.contains("--keep-original") &&
+                      (step < 0 || arguments.value(step + 1).toInt() > m_results->lastIteration());
         m_stopping = false;
         m_checking = check;
         m_process->start(program, arguments);
@@ -1247,7 +1281,7 @@ namespace morphopt::ui
         {
             if (m_process->state() != QProcess::NotRunning)
             {
-                stopJob(m_process);
+                stop(false);
             }
             return;
         }
@@ -1258,6 +1292,7 @@ namespace morphopt::ui
             m_startingTask = label;
         }
         m_console->clear();
+        m_consoleHeaders.clear();
         if (scriptFolder.isEmpty())
         {
             m_console->appendPlainText("morphopt " + arguments.join(' '));
@@ -1280,7 +1315,7 @@ namespace morphopt::ui
             m_startingTask.reset();
             if (!m_results->reset())
             {
-                stopJob(m_process);
+                stop(false);
                 return;
             }
             m_runStatus.clear();
@@ -1299,15 +1334,39 @@ namespace morphopt::ui
             {
                 end = m_partial.size();
             }
-            auto line = kernelText(QByteArrayView(m_partial).first(end)).trimmed();
-            m_partial.remove(0, end + 1);
-            if (!line.isEmpty())
+            const auto raw = QByteArrayView(m_partial).first(end);
+            auto line = kernelText(raw);
+            // Preserve indentation, but keep only the final redraw of a line.
+            if (line.endsWith('\r'))
             {
-                m_console->appendPlainText(line);
+                line.chop(1);
             }
-            if (line.startsWith("Result: "))
+            line = line.section('\r', -1);
+            static const QRegularExpression redraw(R"(\x1b\[[0-9;]*[ABEFG])");
+            const bool moved = raw.contains('\x1b') && redraw.match(QString::fromUtf8(raw)).hasMatch();
+            m_partial.remove(0, end + 1);
+            if (line.isEmpty())
             {
-                m_pendingResult = QDir(m_process->workingDirectory()).absoluteFilePath(line.mid(8).trimmed());
+                continue;
+            }
+            const auto message = line.trimmed();
+            if (message.startsWith("iter", Qt::CaseInsensitive))
+            {
+                const auto key = message.simplified();
+                const auto words = key.toLower().split(' ');
+                if (words.size() >= 3 && words.first() == "iter" && words.contains("total"))
+                {
+                    if (moved && m_consoleHeaders.contains(key))
+                    {
+                        continue;
+                    }
+                    m_consoleHeaders.insert(key);
+                }
+            }
+            m_console->appendPlainText(line);
+            if (message.startsWith("Result: "))
+            {
+                m_pendingResult = QDir(m_process->workingDirectory()).absoluteFilePath(message.mid(8).trimmed());
             }
         }
     }
@@ -1326,8 +1385,25 @@ namespace morphopt::ui
         {
             return false;
         }
+        if (m_process->state() == QProcess::NotRunning)
+        {
+            return true;
+        }
         m_stopping = true;
-        return stopJob(m_process);
+        QString error;
+        if (stopJob(m_process, &error))
+        {
+            return true;
+        }
+        m_stopping = false;
+        updateStatus();
+        auto message = text("The task is still running. Try stopping it again.", "任务仍在运行，请再次尝试停止。");
+        if (!error.isEmpty())
+        {
+            message += "\n" + error;
+        }
+        QMessageBox::warning(this, text("Stop failed", "停止任务失败"), message);
+        return false;
     }
 
     bool MainWindow::discard()

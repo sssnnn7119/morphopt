@@ -17,7 +17,7 @@ namespace morphopt::ui
         {
             issues[path] << text;
         }
-        QSet<QTreeWidgetItem *> marked;
+        QHash<QTreeWidgetItem *, QStringList> messages;
         for (QTreeWidgetItemIterator it(m_tree); *it; ++it)
         {
             const auto path = (*it)->data(0, Qt::UserRole).toString();
@@ -27,12 +27,14 @@ namespace morphopt::ui
             }
             for (auto *entry = *it; entry; entry = entry->parent())
             {
-                marked.insert(entry);
+                messages[entry] << issues.value(path);
             }
         }
         for (QTreeWidgetItemIterator it(m_tree); *it; ++it)
         {
-            (*it)->setData(0, Qt::UserRole + 2, marked.contains(*it));
+            const auto details = messages.value(*it);
+            (*it)->setData(0, Qt::UserRole + 2, !details.isEmpty());
+            (*it)->setToolTip(0, details.isEmpty() ? (*it)->text(0) : (*it)->text(0) + "\n" + details.join('\n'));
         }
     }
 
@@ -48,7 +50,7 @@ namespace morphopt::ui
 
     QList<QPair<QString, QString>> DefinitionEditor::diagnostics() const
     {
-        QList<QPair<QString, QString>> errors;
+        auto errors = m_invalidInputs.values();
         if (m_document.value("label").toString().trimmed().isEmpty())
         {
             errors.append({"/root", t("Empty task label", "任务名称为空")});
@@ -138,25 +140,87 @@ namespace morphopt::ui
                 assigned.insert(id);
             }
         }
-        const auto function = objective["objective_function"];
-        if (function.isObject())
+        const auto points = names(m_document, "ReferencePoint");
+        const auto checkDisplacement = [&](const QJsonValue &term, const QString &path, bool variable)
         {
-            const auto vars = function["variables"].toObject();
-            const auto expression = function["expression"].toString();
+            if (!points.contains(term[variable ? "reference_point" : "reference_point_name"].toString()))
+            {
+                errors.append({path, t("Select a reference point", "请选择参考点")});
+            }
+            if (!cases.contains(term[variable ? "step" : "step_name"].toString()))
+            {
+                errors.append({path, t("Select a load case", "请选择载荷工况")});
+            }
+            if (!displacementComponents.contains(term["component"].toString()))
+            {
+                errors.append({path, t("Select a displacement or rotation component", "请选择位移或转角分量")});
+            }
+        };
+        for (const QString group : {"objective_terms", "metrics_terms"})
+        {
+            const auto terms = objective[group].toArray();
+            for (int i = 0; i < terms.size(); ++i)
+            {
+                const auto type = terms.at(i)["type"];
+                const auto path = objectivePath + "/params/" + group + "/" + QString::number(i);
+                if (type == "displacement")
+                {
+                    checkDisplacement(terms.at(i), path, false);
+                }
+                else if (type == "custom" || type == "custom_loss")
+                {
+                    errors.append({path,
+                                   termTitle(type.toString(), group == "metrics_terms") +
+                                       t(" · Copy the calculation into a Python callback, then remove this entry.",
+                                         " · 请将计算迁移到 Python 脚本回调，再删除此项。")});
+                }
+            }
+        }
+        const auto function = objective["objective_function"];
+        const auto keys = objectiveNames(objective);
+        const auto vars = function["variables"].toObject();
+        if (!keys.isEmpty())
+        {
+            const auto expression = function["expression"].toString(keys.join(" + "));
             static const QRegularExpression formula(R"(^\s*[+-]?\s*[A-Za-z_]\w*(?:\s*[+-]\s*[A-Za-z_]\w*)*\s*$)");
             static const QRegularExpression identifier(R"(^[A-Za-z_]\w*$)");
             const auto terms = expression.split(QRegularExpression("[+\\s-]+"), Qt::SkipEmptyParts);
-            const auto keys = vars.keys();
             if (!formula.match(expression).hasMatch() ||
+                QSet<QString>(keys.begin(), keys.end()).size() != keys.size() ||
                 QSet<QString>(terms.begin(), terms.end()) != QSet<QString>(keys.begin(), keys.end()))
             {
-                invalid(objectivePath, "expression");
+                errors.append(
+                    {objectivePath,
+                     t("Use every objective name with + or - in the expression. Sum all restores the default.",
+                       "请在表达式中用加减号组合所有目标名称。点击“全部相加”可恢复默认表达式。")});
             }
-            for (const auto &key : keys)
+            QSet<QString> names;
+            for (int i = 0; i < terms.size(); ++i)
+            {
+                names.insert("objective_" + QString::number(i));
+            }
+            int index = 0;
+            for (const QJsonValue metric : objective["metrics_terms"].toArray())
+            {
+                const auto id = QString::number(index++);
+                auto name = metric["name"].toString();
+                if (name.isEmpty())
+                {
+                    name = id;
+                }
+                if (names.contains(name))
+                {
+                    errors.append({objectivePath + "/params/metrics_terms/" + id,
+                                   t("Duplicate metric name · ", "指标名称重复 · ") + name});
+                }
+                names.insert(name);
+            }
+            for (const auto &key : vars.keys())
             {
                 const auto variable = vars[key].toObject();
                 if (variable["type"] == "displacement")
                 {
+                    checkDisplacement(variable, child(objectivePath + "/params/objective_function/variables", key), true);
                     continue;
                 }
                 if (variable["type"] != "python")
@@ -204,9 +268,9 @@ namespace morphopt::ui
                 }
             }
         }
-        else if (!objective["objective_terms"].toArray().isEmpty())
+        if (!objective["objective_terms"].toArray().isEmpty())
         {
-            bool positive = false;
+            bool positive = !vars.isEmpty();
             int i = 0;
             for (const QJsonValue term : objective["objective_terms"].toArray())
             {
@@ -219,16 +283,10 @@ namespace morphopt::ui
                 positive = positive || weight > 0;
                 if (term["type"] == "workspace")
                 {
-                    if (term["normalization"].toDouble(1) <= 0)
+                    const auto issue = workspaceIssue(m_document, term, m_chinese);
+                    if (!issue.isEmpty())
                     {
-                        invalid(path, "normalization");
-                    }
-                    for (const QJsonValue id : term["case_names"].toArray())
-                    {
-                        if (!cases.contains(id.toString()))
-                        {
-                            invalid(path, "case_names");
-                        }
+                        errors.append({path, issue});
                     }
                 }
             }
@@ -289,6 +347,14 @@ namespace morphopt::ui
                 for (const QJsonValue rule : cfg["constraints"].toArray())
                 {
                     const auto path = owner + "/constraints/" + QString::number(j++);
+                    if (rule["type"] == "OffsetSurfaceMinThickness")
+                    {
+                        const auto distance = rule["params"]["min_distance"];
+                        if (!distance.isNull() && !distance.isUndefined() && distance.toDouble() <= 0)
+                        {
+                            invalid(path, "min_distance > 0");
+                        }
+                    }
                     if (rule["type"] != "Fairness")
                     {
                         continue;
@@ -339,6 +405,164 @@ namespace morphopt::ui
                 }
             }
         }
+        const auto geometry = section(m_document, "geometry") + "/children";
+        const auto parts = get(m_document, geometry).toArray();
+        QHash<QString, PartSets> setsByInstance;
+        QHash<QString, QStringList> blocksByPart;
+        for (int i = 0; i < parts.size(); ++i)
+        {
+            const auto part = parts.at(i).toObject();
+            const auto type = typeName(part);
+            const auto path = child(geometry, QString::number(i));
+            const auto name = part["name"].toString();
+            PartSets sets;
+            // Imported meshes may declare additional sets. CAD face IDs become authoritative
+            // only once the geometry worker has returned the actual face count.
+            if (type != "INPPart" && (type != "CADPart" || m_faceCounts.contains(name)))
+            {
+                sets = partSets(part, m_base, m_faceCounts.value(name), updaters["geometry"].toArray());
+            }
+            if (type != "INPPart")
+            {
+                blocksByPart.insert(name, type == "CADPart" ? QStringList{"C3D4"} : sets.elements);
+            }
+            if (type == "CADPart")
+            {
+                const auto children = part["children"].toArray();
+                QSet<QString> known, available;
+                for (int j = 0; j < children.size(); ++j)
+                {
+                    const auto entry = children.at(j);
+                    if (entry["kind"] != "cad_operation")
+                    {
+                        continue;
+                    }
+                    const auto target = path + "/children/" + QString::number(j);
+                    const auto params = entry["params"];
+                    const auto id = params["operation_id"].toString();
+                    if (id.trimmed().isEmpty() || known.contains(id))
+                    {
+                        invalid(target, "operation_id · " + id);
+                    }
+                    for (const QJsonValue f : spec("cad_operation", typeName(entry.toObject()))["fields"].toArray())
+                    {
+                        const auto key = f["key"].toString();
+                        if (key.endsWith("_id") && !available.remove(params[key].toString()))
+                        {
+                            errors.append({target, t("%1 · Select an unused earlier feature for %2",
+                                                     "%1 · 请为%2选择前面尚未使用的特征")
+                                                       .arg(id, label(f["label"]))});
+                        }
+                    }
+                    known.insert(id);
+                    available.insert(id);
+                }
+                if (known.isEmpty())
+                {
+                    errors.append({path, t("Add a CAD feature to %1", "请为 %1 添加 CAD 特征").arg(name)});
+                }
+            }
+            if (type.endsWith("BoundaryPart"))
+            {
+                if (sets.surfaces.isEmpty())
+                {
+                    errors.append({path, t("Add an outer surface to %1", "请为 %1 添加外表面").arg(name)});
+                }
+                else if (type == "OffsetBoundaryPart" && sets.surfaces.size() == 1)
+                {
+                    errors.append({path, t("Add a cavity surface to %1", "请为 %1 添加内腔曲面").arg(name)});
+                }
+                else if (!sets.surfaces.contains(part["params"]["exterior_surface"].toString()))
+                {
+                    errors.append(
+                        {path, t("Select a valid display surface for %1", "请为 %1 选择有效的显示表面集合").arg(name)});
+                }
+            }
+            bool hasInstance = false;
+            for (const QJsonValue entry : part["children"].toArray())
+            {
+                if (entry["kind"] == "instance" && !entry["name"].toString().isEmpty())
+                {
+                    setsByInstance.insert(entry["name"].toString(), sets);
+                    hasInstance = true;
+                }
+            }
+            if (!hasInstance)
+            {
+                errors.append({path, t("Add an instance to %1", "请为 %1 添加实例").arg(name)});
+            }
+        }
+        const auto loadsPath = section(m_document, "loads") + "/children";
+        const auto loads = get(m_document, loadsPath).toArray();
+        for (int i = 0; i < loads.size(); ++i)
+        {
+            const auto load = loads.at(i).toObject();
+            const auto path = child(loadsPath, QString::number(i));
+            const auto params = load["params"];
+            const auto name = load["name"].toString();
+            const auto type = typeName(load);
+            if ((type == "SingleDoFJoint" || type == "SphericalJoint") && !params["rp_name1"].toString().isEmpty() &&
+                params["rp_name1"] == params["rp_name2"])
+            {
+                errors.append(
+                    {path, t("%1 · Select two different reference points", "%1 · 请选择两个不同的参考点").arg(name)});
+            }
+            if (type == "PenaltyDoF")
+            {
+                const auto object = params["obj_name"].toString();
+                const auto category = params["obj_type"].toString("auto");
+                const bool point = category != "instance" && points.contains(object);
+                const bool instance = category != "rp" && setsByInstance.contains(object);
+                if (!point && !instance)
+                {
+                    errors.append({path, t("%1 · Select a constraint object", "%1 · 请选择约束对象").arg(name)});
+                }
+                const int dof = params["s"].toInt(-1);
+                if (dof < 0 || (point && dof >= 6))
+                {
+                    invalid(path, name + " · s");
+                }
+            }
+            for (const QJsonValue field : spec("fea_component", type)["fields"].toArray())
+            {
+                const auto key = field["key"].toString();
+                if (field["type"] == "dofs")
+                {
+                    const int count = field["size"].toInt(6);
+                    const auto dofs = params[key].isUndefined() ? field["default"].toArray() : params[key].toArray();
+                    if (dofs.isEmpty() || std::any_of(dofs.begin(), dofs.end(), [count](QJsonValue dof)
+                                                      { return dof.toInt(-1) < 0 || dof.toInt() >= count; }))
+                    {
+                        errors.append({path, name + " · " + label(field["help"])});
+                    }
+                }
+                const auto instanceKey = instanceField(key);
+                if (instanceKey.isEmpty())
+                {
+                    continue;
+                }
+                const auto instance = params[instanceKey].toString();
+                const auto sets = setsByInstance.constFind(instance);
+                const auto value = params[key].toString();
+                const auto caption = label(field["label"]);
+                if (sets == setsByInstance.cend())
+                {
+                    errors.append(
+                        {path, t("%1 · Select the instance for %2", "%1 · 请先选择%2对应的实例").arg(name, caption)});
+                }
+                else if (value.trimmed().isEmpty())
+                {
+                    errors.append(
+                        {path, t("%1 · Select %2 on %3", "%1 · 请选择实例 %3 上的%2").arg(name, caption, instance)});
+                }
+                else if (!sets->name.isEmpty() && !sets->forField(key).contains(value))
+                {
+                    errors.append({path, t("%1 · %2 does not exist on %3. Select %4 again.",
+                                           "%1 · 实例 %3 上不存在 %2，请重新选择%4。")
+                                             .arg(name, value, instance, caption)});
+                }
+            }
+        }
         const auto visit = [&](const auto &self, const QJsonValue &v, const QString &path, QString owner) -> void
         {
             if (v.isArray())
@@ -358,6 +582,87 @@ namespace morphopt::ui
             if (obj.contains("kind") && obj.contains("params"))
             {
                 owner = path;
+                const auto params = obj["params"];
+                const auto kind = obj["kind"].toString();
+                if (kind == "material")
+                {
+                    const auto block = params["elementname"].toString();
+                    const auto part = params["part_name"].toString();
+                    if (!block.isEmpty() && blocksByPart.contains(part) && !blocksByPart.value(part).contains(block))
+                    {
+                        errors.append({owner, t("%1 · Select an element block on %2", "%1 · 请选择部件 %2 上的单元集")
+                                                  .arg(obj["name"].toString(), part)});
+                    }
+                    const auto model = params["material_model"].toString();
+                    if (!spec("material_parameters", {}).contains(model))
+                    {
+                        invalid(owner, "material_model · " + model);
+                    }
+                    if (model == "Ogden")
+                    {
+                        const auto count = [](const QJsonValue &value) -> qsizetype
+                        {
+                            if (value.isDouble())
+                            {
+                                return 1;
+                            }
+                            const auto terms = value.toArray();
+                            return std::all_of(terms.begin(), terms.end(), [](QJsonValue v) { return v.isDouble(); })
+                                       ? terms.size()
+                                       : 0;
+                        };
+                        if (!count(params["mu"]) || count(params["mu"]) != count(params["alpha"]))
+                        {
+                            errors.append({owner, t("Ogden requires one modulus μ for each exponent α.",
+                                                    "Ogden 模型的剪切模量 μ 和指数 α 必须非空且一一对应。")});
+                        }
+                    }
+                }
+                for (const QJsonValue field : spec(kind, typeName(obj))["fields"].toArray())
+                {
+                    const auto key = field["key"].toString();
+                    const auto value = params[key];
+                    const int size =
+                        field["type"].toString().startsWith("vec") ? field["type"].toString().mid(3).toInt() : 0;
+                    if (size)
+                    {
+                        const auto array = value.toArray();
+                        if (array.size() != size ||
+                            !std::all_of(array.begin(), array.end(), [](QJsonValue v) { return v.isDouble(); }))
+                        {
+                            invalid(owner, label(field["label"]));
+                        }
+                    }
+                    if (kind == "surface" && (key == "r0" || key == "length") && value.toDouble() <= 0)
+                    {
+                        invalid(owner, label(field["label"]) + " > 0");
+                    }
+                }
+            }
+            if (obj["type"] == "SIMP_BSPFieldMaterials")
+            {
+                if (obj["elementname"].toString().trimmed().isEmpty())
+                {
+                    errors.append(
+                        {owner, t("Select an element block for SIMP material %1", "请为 SIMP 材料 %1 选择单元集")
+                                    .arg(get(m_document, owner)["name"].toString())});
+                }
+                const auto box = obj["bounding_box"].toArray();
+                const auto spacing = obj["simp_field_resolution"].toDouble();
+                const auto degree = obj["degree"].toInt();
+                bool valid = box.size() == 6 && spacing > 0 && degree > 0;
+                for (int axis = 0; valid && axis < 3; ++axis)
+                {
+                    const auto extent = box.at(2 * axis + 1).toDouble() - box.at(2 * axis).toDouble();
+                    valid = extent / spacing >= degree;
+                }
+                if (!valid)
+                {
+                    errors.append({owner, t("Check the SIMP bounds and field spacing. Each span must cover at least "
+                                            "the spline degree times the spacing. Use Fit to part to reset the bounds.",
+                                            "请检查 SIMP 设计域范围和密度场分辨率。各方向跨度至少应为 B 样条次数与"
+                                            "分辨率的乘积。可点击“按部件范围填充”重设范围。")});
+                }
             }
             if (obj["type"] == "python" && obj["steps"].toArray().isEmpty())
             {
@@ -383,17 +688,9 @@ namespace morphopt::ui
                     {
                         family = "material";
                     }
-                    if (key == "reference_point" || key == "reference_point_name" || key.startsWith("rp_name"))
+                    if (key.startsWith("rp_name"))
                     {
                         family = "ReferencePoint";
-                    }
-                    if (key.startsWith("instance_name"))
-                    {
-                        family = "instance";
-                    }
-                    if (key == "step" || key == "step_name")
-                    {
-                        family = "case";
                     }
                     if (!family.isEmpty() && !names(m_document, family).contains(field.toString()))
                     {

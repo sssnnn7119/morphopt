@@ -289,7 +289,7 @@ namespace morphopt::ui
             vertices.append(QJsonArray{x, y, z});
         }
         QJsonObject nodes, surfaces;
-        std::map<Triangle, QString> labels;
+        std::map<Triangle, QStringList> labels;
         for (const auto &[name, groups] : part.surfaces)
         {
             QJsonArray cells;
@@ -302,7 +302,11 @@ namespace morphopt::ui
                 else
                 {
                     std::sort(triangle.begin(), triangle.end());
-                    labels.emplace(triangle, name);
+                    auto &names = labels[triangle];
+                    if (!names.contains(name))
+                    {
+                        names.append(name);
+                    }
                 }
             }
             if (sets)
@@ -318,7 +322,14 @@ namespace morphopt::ui
             {
                 std::sort(triangle.begin(), triangle.end());
                 const auto it = labels.find(triangle);
-                tags.append(it == labels.end() ? QString("part_extern") : it->second);
+                if (it != labels.end() && it->second.size() > 1)
+                {
+                    tags.append(QJsonArray::fromStringList(it->second));
+                }
+                else
+                {
+                    tags.append(it == labels.end() ? QString("part_extern") : it->second.first());
+                }
             }
         }
         if (!sets)

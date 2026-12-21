@@ -351,7 +351,10 @@ namespace morphopt
         }
         for (const auto &[op, name] : p_objective.m_terms)
         {
-            request["terms"].push_back({op == '-' ? -1 : 1, name});
+            if (p_objective.m_python.contains(name) || p_objective.m_displacements.contains(name))
+            {
+                request["terms"].push_back({op == '-' ? -1 : 1, name});
+            }
         }
         for (const auto &[name, variable] : p_objective.m_displacements)
         {

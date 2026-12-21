@@ -77,7 +77,8 @@ namespace morphopt
         /// Build, restore or refresh the surface and its volume boundary samples.
         ///
         /// @param[in] p_checkpoint Optional .cpgeo model for the first initialization.
-        void reinitialize(const std::filesystem::path &p_checkpoint = {}) override;
+        /// @param[in] p_mesh_size Target FE spacing for surfaces meshed from a BRep.
+        void reinitialize(const std::filesystem::path &p_checkpoint = {}, double p_mesh_size = 0.) override;
 
         /// Copy a source surface into the follower frame after reconstruction.
         ///

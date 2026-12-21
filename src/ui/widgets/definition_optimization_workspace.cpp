@@ -19,68 +19,14 @@ namespace morphopt::ui
     QString DefinitionEditor::workspaceStatus(const QString &path) const
     {
         const auto term = get(m_document, path);
-        const int order = qBound(1, term["gauss_order"].toInt(2), 64);
-        const bool plane = term["kind"] == "workspace_plane";
-        const int count = plane ? 4 * order : 6 * order * order;
-        const auto inputs = term["inputs"].toArray();
-        if (!names(m_document, "ReferencePoint").contains(term["reference_point_name"].toString()))
+        const auto issue = workspaceIssue(m_document, term, m_chinese);
+        if (!issue.isEmpty())
         {
-            return t("Select the reference point for this workspace.", "请选择工作空间对应的参考点。");
+            return issue;
         }
-        if (inputs.size() != (plane ? 2 : 3))
-        {
-            return t("%1 independent inputs selected. This workspace requires %2. Select the corresponding load "
-                     "parameters.",
-                     "当前已选择 %1 个独立输入；该工作空间需要 %2 个。请勾选对应的载荷参数。")
-                .arg(inputs.size())
-                .arg(plane ? 2 : 3);
-        }
-        QJsonArray seen;
-        const auto loads = amplitudes(m_document);
-        for (const QJsonValue input : inputs)
-        {
-            if (input["upper"].toDouble() <= 0.)
-            {
-                return t("Load limits must be positive finite numbers.", "载荷上限须为有限正数。");
-            }
-            const auto parameters = input["parameters"].toArray();
-            if (parameters.isEmpty())
-            {
-                return t("Each workspace input needs at least one load parameter.",
-                         "每个工作空间输入至少包含一个载荷参数。");
-            }
-            for (const QJsonValue parameter : parameters)
-            {
-                const int index = parameter[1].toInt(-1);
-                if (index < 0 || index >= loads[parameter[0].toString()].toArray().size() || seen.contains(parameter))
-                {
-                    return t("Load parameters must exist and belong to only one independent input.",
-                             "载荷参数须存在，且只能属于一个独立输入。");
-                }
-                seen.append(parameter);
-            }
-        }
-        const auto ids = term["case_names"].toArray();
-        bool registered = ids.size() == count;
-        for (const auto &id : ids)
-        {
-            registered &= m_order.contains(id.toString());
-        }
-        if (registered)
-        {
-            return t("Automatically registered %1 boundary Gauss-point cases. Inspect the load amplitudes in Load "
-                     "cases.",
-                     "已自动注册 %1 个边界高斯点工况，可在“载荷工况”中查看各点的载荷幅值。")
-                .arg(count);
-        }
-        if (ids.isEmpty() && !term["case_signature"].isUndefined())
-        {
-            return t("Case references were cleared. Changing inputs, limits or Gauss order generates new cases.",
-                     "工况引用已清空。修改载荷输入、上限或高斯点数后，将自动生成新的边界高斯点工况。");
-        }
-        return t("The configuration will register %1 boundary Gauss-point cases.",
-                 "配置有效，将自动注册 %1 个边界高斯点工况。")
-            .arg(count);
+        return t("Automatically registered %1 boundary Gauss-point cases. Inspect the load amplitudes in Load cases.",
+                 "已自动注册 %1 个边界高斯点工况，可在“载荷工况”中查看各点的载荷幅值。")
+            .arg(term["case_names"].toArray().size());
     }
 
     void DefinitionEditor::resample(const QString &path, const QString &field, const QJsonValue &value)
@@ -92,7 +38,19 @@ namespace morphopt::ui
         }
         auto doc = put(m_document, key, value);
         auto order = m_order;
-        if (names(doc, "ReferencePoint").contains(get(doc, path + "/reference_point_name").toString()))
+        const auto term = get(doc, path);
+        // The reference point changes only the measured output. Keep registered cases,
+        // including hand-edited amplitudes, and respect deliberately cleared references.
+        const bool sampled =
+            !term["case_names"].toArray().isEmpty() || term["id"].isString() || !term["case_signature"].isUndefined();
+        const bool dimensionChanged =
+            field == "kind" && ((get(m_document, key) == "workspace_plane") != (value == "workspace_plane"));
+        const bool samplingChanged = field == "inputs" || field == "gauss_order" || dimensionChanged;
+        const bool firstSample =
+            !sampled &&
+            (samplingChanged || (field == "reference_point_name" && get(m_document, key).toString().isEmpty())) &&
+            names(doc, "ReferencePoint").contains(term["reference_point_name"].toString());
+        if ((samplingChanged && sampled) || firstSample)
         {
             try
             {
@@ -148,6 +106,9 @@ namespace morphopt::ui
         gauss->setKeyboardTracking(false);
         connect(gauss, &QSpinBox::valueChanged, this, [this, path](int n) { resample(path, "gauss_order", n); });
         form->addRow(t("Boundary Gauss points per direction", "边界每方向高斯点数"), gauss);
+        auto *status = new QLabel(workspaceStatus(path));
+        status->setObjectName("workspaceStatus");
+        status->setWordWrap(true);
         auto *normalization = new QDoubleSpinBox;
         normalization->setObjectName("normalization");
         normalization->setDecimals(8);
@@ -155,7 +116,11 @@ namespace morphopt::ui
         normalization->setValue(data["normalization"].toDouble(1.));
         normalization->setKeyboardTracking(false);
         connect(normalization, &QDoubleSpinBox::valueChanged, this,
-                [this, path](double value) { change(path + "/normalization", value); });
+                [this, path, status](double value)
+                {
+                    change(path + "/normalization", value);
+                    status->setText(workspaceStatus(path));
+                });
         form->addRow(t("Workspace normalization scale", "工作空间归一化尺度"), normalization);
         auto *hint = new QLabel(t("Select the load parameters and set their upper limits. A 2D workspace requires two "
                                   "independent inputs and a 3D workspace requires three. Lower limits are zero, upper "
@@ -209,38 +174,49 @@ namespace morphopt::ui
             check->setChecked(i < selected);
             auto *upper = new QLineEdit(numberText(items.at(i)["upper"].toDouble()));
             upper->setObjectName("upper");
+            upper->setAccessibleName(check->text() + " · " + t("Upper limit", "上限"));
             row->addWidget(check, 1);
             row->addWidget(new QLabel(t("Upper limit", "上限")));
             row->addWidget(upper);
             layout->addLayout(row);
             rows.append({check, upper, parameters});
         }
-        auto *status = new QLabel(workspaceStatus(path));
-        status->setWordWrap(true);
         layout->addWidget(status);
-        auto save = [this, path, rows, status]
+        const auto validate = [this, path, status, rows]
         {
+            bool valid = true;
+            for (const auto &row : rows)
+            {
+                bool ok = false;
+                const auto maximum = row.upper->text().toDouble(&ok);
+                const bool accepted = !row.check->isChecked() || (ok && maximum > 0 && std::isfinite(maximum));
+                setInputValid(row.upper, accepted);
+                valid = valid && accepted;
+            }
+            status->setText(valid ? workspaceStatus(path)
+                                  : t("Load limits must be positive finite numbers.", "载荷上限须为有限正数。"));
+            return valid;
+        };
+        auto save = [this, path, rows, validate]
+        {
+            if (!validate())
+            {
+                return;
+            }
             QJsonArray inputs;
             for (const auto &row : rows)
             {
-                if (!row.check->isChecked())
+                if (row.check->isChecked())
                 {
-                    continue;
+                    inputs.append(QJsonObject{{"parameters", row.parameters}, {"upper", row.upper->text().toDouble()}});
                 }
-                bool ok = false;
-                const auto maximum = row.upper->text().toDouble(&ok);
-                if (!ok || maximum <= 0 || !std::isfinite(maximum))
-                {
-                    status->setText(t("Load limits must be positive finite numbers.", "载荷上限须为有限正数。"));
-                    return;
-                }
-                inputs.append(QJsonObject{{"parameters", row.parameters}, {"upper", maximum}});
             }
             resample(path, "inputs", inputs);
         };
         for (const auto &row : rows)
         {
             connect(row.check, &QCheckBox::toggled, this, save);
+            connect(row.upper, &QLineEdit::textEdited, this, validate);
             connect(row.upper, &QLineEdit::editingFinished, this, save);
         }
         return host;

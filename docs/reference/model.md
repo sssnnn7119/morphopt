@@ -13,7 +13,7 @@
 | `steps` | `params.step_values` | [工况名、载荷名和有序数值数组](loads.md) |
 | `materials` | `children` | `material` 节点 |
 | `solver` | `params.task_step_list` | [工况求解序列](loads.md#工况分组) |
-| `objective` | `params` | [变量表达式或目标项列表](objective.md) |
+| `objective` | `params` | [目标表达式与指标](objective.md) |
 | `updater` | `params.geometry`、`params.materials` | [更新器数组](updaters.md)，空组写作 `[]` |
 
 外部输入文件的相对路径以任务文件所在目录为基准。相对结果目录以启动目录为基准。完整文档见 [03_bending_actuator.morph](../../example/03_bending_actuator.morph)。
@@ -36,12 +36,16 @@
 
 曲面按声明顺序从 `surface_0` 编号。`surface_i_All` 表示整张曲面，固定端盖的圆柱提供 `surface_i_Bottom` 和 `surface_i_Head` 节点集。曲面索引同时用于距离矩阵、对称规则和结果文件。
 
+`OffsetBoundaryPart` 的内腔曲面另提供 `surface_i_offset` 表面集和节点集，其中 `i ≥ 1`。调整曲面顺序后，界面按原曲面的新编号更新载荷和边界条件。删除曲面或取消固定端盖时，失效的集合引用会清空。模型树标出受影响的组件，用户需在“载荷与边界条件”中重新选择集合。
+
 | `params.type` | 字段 | 含义 |
 | --- | --- | --- |
 | [cpgeo_cylinder](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `r0`、`length`、`seed_size`、`init_location`、`fix_end_caps`、`perturbation_L` | 初始半径、轴向长度、采样间距、底面中心、端盖固定开关与扰动波长 |
 | [cpgeo_sphere](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `r0`、`seed_size`、`init_location` | 半径、采样间距、球心 |
 | [bsp_cylinder](../../src/include/shapeopt/surfaces/bsp_surface.h) | `r0`、`length`、`seed_size`、`init_location`、`degree`、`perturbation_L` | 周向周期、轴向夹持的 B 样条圆柱，默认次数为 3 |
 | [mesh_surface](../../src/include/shapeopt/surfaces/mesh_surface.h) | `path_stl` | 固定的 STL 三角面 |
+
+BSP 圆柱的 `seed_size` 指定控制点间距，部件的 `fea_seed_size` 指定有限元网格尺寸。剖分前，周期 B 样条侧壁与两个平面端盖缝合成闭合实体。端盖节点集包含端面内部和轮廓上的节点。侧壁节点通过参数坐标与控制网关联，端盖保持固定。
 
 CPGEO 与 BSP 的 `is_updatable` 默认 `true`，固定 STL 取 `false`。圆柱的 `perturbation_L` 默认 −1。BSP 的周向旋转阶数和轴向周期数参与控制网计数，具体规则见[对称与关联](updaters.md#对称与关联)。
 

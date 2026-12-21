@@ -118,13 +118,6 @@ namespace morphopt
         /// @return Objective with its requested dependencies.
         static ObjectiveFunction parse_objective(const Json &p_definition, const FEAParams &p_fea);
 
-        /// Translate weighted responses and workspace quadrature from UI tasks into a native callback.
-        ///
-        /// @param[in] p_settings Objective node parameters.
-        /// @param[in] p_fea Registered components and steps.
-        /// @return Scalar objective with its load dependencies.
-        static ObjectiveFunction parse_objective_terms(const Json &p_settings, const FEAParams &p_fea);
-
         /// Resolve the signed sum in declaration-independent expression order.
         ///
         /// @param[in] p_expression Scalar expression supplied by the task.

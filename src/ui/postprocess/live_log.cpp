@@ -154,11 +154,16 @@ namespace morphopt::ui
         {
             return;
         }
+        auto chunk = input.read(limit);
         if (reset && m_offset > 0)
         {
-            input.readLine(limit);
+            // Skip the first partial line, but keep the tail of a very long single-line log.
+            const auto newline = chunk.indexOf('\n');
+            if (newline >= 0)
+            {
+                chunk.remove(0, newline + 1);
+            }
         }
-        const auto chunk = input.read(limit);
         m_offset = input.pos();
         m_modified = modified;
         auto scroll = m_text->verticalScrollBar();

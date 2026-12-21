@@ -70,7 +70,7 @@
             "fields": [
                 {"key": "fea_seed_size", "type": "float", "default": 1.4, "label": ["FEA seed size", "FEA 网格种子尺寸"], "minimum": 0.001, "help": ["Gmsh volume-mesh seed size.", "全局 Gmsh 网格种子尺寸。"]},
                 {"key": "mesh_order", "type": "combo", "default": 1, "label": ["Mesh order", "网格阶次"], "editable": false, "choices": [1, 2], "help": ["Element order of the generated mesh.", "网格阶次。"]},
-                {"key": "exterior_surface", "type": "str", "default": "surface_0_All", "label": ["Display surface set", "显示表面集合"], "help": ["Name of the surface set drawn by default when visualizing the Part mesh and deformation results.", "部件网格和变形结果可视化时默认绘制的表面集合名称。"]}
+                {"key": "exterior_surface", "type": "combo", "editable": false, "default": "surface_0_All", "label": ["Display surface set", "显示表面集合"], "help": ["Name of the surface set drawn by default when visualizing the Part mesh and deformation results.", "部件网格和变形结果可视化时默认绘制的表面集合名称。"]}
             ],
             "class": "BoundaryPart"
         },
@@ -109,8 +109,8 @@
             "fields": [
                 {"key": "fea_seed_size", "type": "float", "default": 1.4, "label": ["FEA seed size", "FEA 网格种子尺寸"], "minimum": 0.001, "help": ["Gmsh volume-mesh seed size.", "全局 Gmsh 网格种子尺寸。"]},
                 {"key": "mesh_order", "type": "combo", "default": 1, "label": ["Mesh order", "网格阶次"], "editable": false, "choices": [1, 2], "help": ["Element order of the generated mesh.", "网格阶次。"]},
-                {"key": "exterior_surface", "type": "str", "default": "surface_0_All", "label": ["Display surface set", "显示表面集合"], "help": ["Name of the surface set drawn by default when visualizing the Part mesh and deformation results.", "部件网格和变形结果可视化时默认绘制的表面集合名称。"]},
-                {"key": "shell_thickness", "type": "float", "default": 0.5, "label": ["Offset thickness", "偏置层厚度"], "minimum": 0.001},
+                {"key": "exterior_surface", "type": "combo", "editable": false, "default": "surface_0_All", "label": ["Display surface set", "显示表面集合"], "help": ["Name of the surface set drawn by default when visualizing the Part mesh and deformation results.", "部件网格和变形结果可视化时默认绘制的表面集合名称。"]},
+                {"key": "shell_thickness", "type": "float", "default": 0.5, "label": ["Total offset thickness", "偏置层总厚度"], "minimum": 0.001},
                 {"key": "num_layers", "type": "int", "default": 1, "label": ["Offset layers", "偏置层数"], "minimum": 1}
             ],
             "class": "OffsetBoundaryPart"
@@ -460,7 +460,7 @@
             "fields": [
                 {"key": "instance_name", "type": "combo", "default": "", "label": ["Instance", "实例"], "help": ["Name of the corresponding TorchFEA Instance.", "对应的 TorchFEA Instance 名称。"]},
                 {"key": "set_nodes_name", "type": "combo", "default": "", "label": ["Node set", "节点集"], "help": ["Name of a node set on the instance.", "实例上的节点集名称。"]},
-                {"key": "index_dof", "type": "dofs", "default": [0, 1, 2], "label": ["Fixed DOFs (index_dof)", "固定自由度 index_dof"], "help": ["Check DOFs to fix (X, Y, Z, Rx, Ry, Rz).", "勾选要固定的自由度 (X,Y,Z,Rx,Ry,Rz)."]}
+                {"key": "index_dof", "type": "dofs", "size": 3, "default": [0, 1, 2], "label": ["Fixed DOFs (index_dof)", "固定自由度 index_dof"], "help": ["Select at least one displacement direction (X, Y, Z).", "至少勾选一个位移方向（X、Y、Z）。"]}
             ],
             "class": "BoundaryCondition",
             "prefix": "bc_"
@@ -469,7 +469,7 @@
             "label": ["Boundary condition at RP", "参考点边界条件"],
             "fields": [
                 {"key": "rp_name", "type": "combo", "default": "", "label": ["Reference point", "参考点"], "help": ["Name created by a reference-point component.", "由参考点创建的参考点名称。"]},
-                {"key": "index_dof", "type": "dofs", "default": [0, 1, 2], "label": ["Fixed DOFs (index_dof)", "固定自由度 index_dof"], "help": ["Check DOFs to fix (X, Y, Z, Rx, Ry, Rz).", "勾选要固定的自由度 (X,Y,Z,Rx,Ry,Rz)."]}
+                {"key": "index_dof", "type": "dofs", "size": 6, "default": [0, 1, 2], "label": ["Fixed DOFs (index_dof)", "固定自由度 index_dof"], "help": ["Select at least one displacement or rotation (X, Y, Z, Rx, Ry, Rz).", "至少勾选一个位移或转动方向（X、Y、Z、Rx、Ry、Rz）。"]}
             ],
             "class": "ReferencePointBoundaryCondition",
             "prefix": "bc_rp_"
@@ -497,9 +497,9 @@
             "label": ["Contact pair", "接触对"],
             "fields": [
                 {"key": "instance_name1", "type": "combo", "default": "", "label": ["Instance 1", "实例 1"], "help": ["Name of the first instance.", "第一个实例名称。"]},
-                {"key": "surface_name1", "type": "combo", "default": "", "label": ["Surface 1", "表面 1"], "help": ["Select or type a surface set of another part.", "可下拉选择或手输另一部件的表面集。"]},
+                {"key": "surface_name1", "type": "combo", "default": "", "label": ["Surface 1", "表面 1"], "help": ["Select a surface set on the first instance.", "选择第一个实例上的表面集。"]},
                 {"key": "instance_name2", "type": "combo", "default": "", "label": ["Instance 2", "实例 2"], "help": ["Name of the second instance.", "第二个实例名称。"]},
-                {"key": "surface_name2", "type": "combo", "default": "", "label": ["Surface 2", "表面 2"], "help": ["Select or type a surface set.", "可下拉选择或手输表面集。"]},
+                {"key": "surface_name2", "type": "combo", "default": "", "label": ["Surface 2", "表面 2"], "help": ["Select a surface set on the instance.", "选择实例上的表面集。"]},
                 {"key": "penalty_threshold_h", "type": "float", "default": 3.0, "label": ["penalty_threshold_h", "罚函数阈值 h"], "help": ["Penalty threshold.", "罚函数阈值。"]},
                 {"key": "penalty_distance_f", "type": "float", "default": 1e-05, "label": ["penalty_distance_f", "罚函数距离尺度 f"], "help": ["Distance scale of the repulsive contact force.", "接触排斥力的距离尺度。"]},
                 {"key": "penalty_factor_f", "type": "float", "default": 40.0, "label": ["penalty_factor_f", "罚函数指数 f"], "help": ["Exponent of the contact penalty law.", "控制接触罚力增长的指数。"]}
@@ -511,7 +511,7 @@
             "label": ["Self contact", "自接触"],
             "fields": [
                 {"key": "instance_name", "type": "combo", "default": "", "label": ["Instance", "实例"], "help": ["Name of the corresponding TorchFEA Instance.", "对应的 TorchFEA Instance 名称。"]},
-                {"key": "surface_name", "type": "combo", "default": "", "label": ["Surface", "表面"], "help": ["Select or type a surface set.", "可下拉选择或手输表面集。"]},
+                {"key": "surface_name", "type": "combo", "default": "", "label": ["Surface", "表面"], "help": ["Select a surface set on the instance.", "选择实例上的表面集。"]},
                 {"key": "penalty_threshold_h", "type": "float", "default": 1.5, "label": ["penalty_threshold_h", "罚函数阈值 h"], "help": ["Penalty threshold.", "罚函数阈值。"]}
             ],
             "class": "SelfContact",
@@ -523,12 +523,12 @@
             "label": ["Homogeneous material", "均质材料"],
             "fields": [
                 {"key": "sensitivity", "type": "bool", "default": false, "label": ["Sensitivity", "灵敏度"]},
-                {"key": "part_name", "type": "combo", "default": "", "label": ["Assigned Part", "所属部件"], "help": ["Part assigned to this material; select an existing Part.", "材料分配的部件，必须选择已定义的 Part。"]},
-                {"key": "material_model", "type": "combo", "default": "NeoHookeanLnJ", "label": ["Material model", "材料模型"], "choices": ["LinearElastic", "NeoHookean", "NeoHookeanLnJ", "MooneyRivlin", "Yeoh", "Gent", "ArrudaBoyce", "Ogden"], "help": ["Selects the MaterialModels parameter class and the TorchFEA constitutive model.", "对应 MaterialModels 中的本构参数类及 TorchFEA 材料模型。"]},
-                {"key": "E", "type": "float", "default": 1.0, "label": ["E", "杨氏模量 E"]},
-                {"key": "nu", "type": "float", "default": 0.45, "label": ["nu", "泊松比 ν"]},
-                {"key": "mu", "type": "float", "default": 0.482, "label": ["mu", "剪切模量 μ"], "help": ["Shear modulus.", "剪切模量。"]},
-                {"key": "kappa", "type": "float", "default": 4.8, "label": ["kappa", "体积模量 κ"], "help": ["Bulk modulus.", "体积模量。"]},
+                {"key": "part_name", "type": "combo", "default": "", "editable": false, "label": ["Assigned Part", "所属部件"], "help": ["Part assigned to this material; select an existing Part.", "材料分配的部件，必须选择已定义的 Part。"]},
+                {"key": "material_model", "type": "combo", "editable": false, "default": "NeoHookeanLnJ", "label": ["Material model", "材料模型"], "choices": ["LinearElastic", "NeoHookean", "NeoHookeanLnJ", "MooneyRivlin", "Yeoh", "Gent", "ArrudaBoyce", "Ogden"], "help": ["Selects the MaterialModels parameter class and the TorchFEA constitutive model.", "对应 MaterialModels 中的本构参数类及 TorchFEA 材料模型。"]},
+                {"key": "E", "type": "float", "default": 1.0, "label": ["Young’s modulus E", "杨氏模量 E"]},
+                {"key": "nu", "type": "float", "default": 0.45, "label": ["Poisson’s ratio ν", "泊松比 ν"]},
+                {"key": "mu", "type": "float", "default": 0.482, "label": ["Shear modulus μ", "剪切模量 μ"], "help": ["Shear modulus.", "剪切模量。"]},
+                {"key": "kappa", "type": "float", "default": 4.8, "label": ["Bulk modulus κ", "体积模量 κ"], "help": ["Bulk modulus.", "体积模量。"]},
                 {"key": "c10", "type": "float", "default": 0.241, "label": ["c10", "Mooney-Rivlin c10"]},
                 {"key": "c01", "type": "float", "default": 0.241, "label": ["c01", "Mooney-Rivlin c01"]},
                 {"key": "c1", "type": "float", "default": 0.482, "label": ["c1", "Yeoh c1"]},
@@ -537,7 +537,7 @@
                 {"key": "Jm", "type": "float", "default": 100.0, "label": ["Jm", "Gent Jm"]},
                 {"key": "N", "type": "float", "default": 10.0, "label": ["N", "Arruda-Boyce N"]},
                 {"key": "alpha", "type": "vecN", "default": [2.0], "label": ["alpha", "Ogden alpha"]},
-                {"key": "density", "type": "float", "default": 1.08e-09, "label": ["density", "密度"], "help": ["Mass density.", "质量密度。"]},
+                {"key": "density", "type": "float", "default": 1.08e-09, "label": ["Density", "密度"], "help": ["Mass density.", "质量密度。"]},
                 {"key": "elementname", "type": "combo", "default": "", "label": ["Elems name (empty = all)", "Elems 名称"], "choices": [""], "help": ["Name under Part.elems; empty assigns all elems.", "材料要赋予的 Part.elems 名称；为空时选择全部 elems。"]}
             ],
             "class": "HomogeneousMaterial"
@@ -545,14 +545,14 @@
         "SIMP_BSPFieldMaterials": {
             "label": ["SIMP B-spline density-field material", "SIMP B样条密度场材料"],
             "fields": [
-                {"key": "part_name", "type": "combo", "default": "", "label": ["Design Part", "设计部件"], "help": ["Part carrying the SIMP design field; select an existing Part.", "承载 SIMP 设计场的部件，必须选择已定义的 Part。"]},
-                {"key": "material_model", "type": "combo", "default": "NeoHookeanLnJ", "label": ["Material model", "材料模型"], "choices": ["LinearElastic", "NeoHookean", "NeoHookeanLnJ", "MooneyRivlin", "Yeoh", "Gent", "ArrudaBoyce", "Ogden"], "help": ["Selects the MaterialModels parameter class and the TorchFEA constitutive model.", "对应 MaterialModels 中的本构参数类及 TorchFEA 材料模型。"]},
+                {"key": "part_name", "type": "combo", "default": "", "editable": false, "label": ["Design Part", "设计部件"], "help": ["Part carrying the SIMP design field; select an existing Part.", "承载 SIMP 设计场的部件，必须选择已定义的 Part。"]},
+                {"key": "material_model", "type": "combo", "editable": false, "default": "NeoHookeanLnJ", "label": ["Material model", "材料模型"], "choices": ["LinearElastic", "NeoHookean", "NeoHookeanLnJ", "MooneyRivlin", "Yeoh", "Gent", "ArrudaBoyce", "Ogden"], "help": ["Selects the MaterialModels parameter class and the TorchFEA constitutive model.", "对应 MaterialModels 中的本构参数类及 TorchFEA 材料模型。"]},
                 {"key": "mumax", "type": "float", "default": 10.0, "label": ["mu max", "最大剪切模量"], "help": ["Maximum shear modulus.", "最大剪切模量。"]},
                 {"key": "kappamax", "type": "float", "default": 100.0, "label": ["kappa max", "最大体积模量"], "help": ["Maximum bulk modulus.", "最大体积模量。"]},
-                {"key": "E", "type": "float", "default": 1.0, "label": ["E", "杨氏模量 E"]},
-                {"key": "nu", "type": "float", "default": 0.45, "label": ["nu", "泊松比 ν"]},
-                {"key": "mu", "type": "float", "default": 0.482, "label": ["mu", "剪切模量 μ"], "help": ["Shear modulus.", "剪切模量。"]},
-                {"key": "kappa", "type": "float", "default": 4.8, "label": ["kappa", "体积模量 κ"], "help": ["Bulk modulus.", "体积模量。"]},
+                {"key": "E", "type": "float", "default": 1.0, "label": ["Young’s modulus E", "杨氏模量 E"]},
+                {"key": "nu", "type": "float", "default": 0.45, "label": ["Poisson’s ratio ν", "泊松比 ν"]},
+                {"key": "mu", "type": "float", "default": 0.482, "label": ["Shear modulus μ", "剪切模量 μ"], "help": ["Shear modulus.", "剪切模量。"]},
+                {"key": "kappa", "type": "float", "default": 4.8, "label": ["Bulk modulus κ", "体积模量 κ"], "help": ["Bulk modulus.", "体积模量。"]},
                 {"key": "c10", "type": "float", "default": 0.241, "label": ["c10", "Mooney-Rivlin c10"]},
                 {"key": "c01", "type": "float", "default": 0.241, "label": ["c01", "Mooney-Rivlin c01"]},
                 {"key": "c1", "type": "float", "default": 0.482, "label": ["c1", "Yeoh c1"]},
@@ -562,14 +562,14 @@
                 {"key": "N", "type": "float", "default": 10.0, "label": ["N", "Arruda-Boyce N"]},
                 {"key": "alpha", "type": "vecN", "default": [2.0], "label": ["alpha", "Ogden alpha"]},
                 {"key": "simp_ratio_min", "type": "float", "default": 1e-07, "label": ["Minimum material stiffness ratio", "最小材料刚度比例"], "help": ["Lower stiffness ratio simp_ratio_min. The actual ratio is simp_ratio_min + (1 − simp_ratio_min) × RAMP(sigmoid(design field)).", "材料刚度比例下限 simp_ratio_min；实际比例为 simp_ratio_min + (1 − simp_ratio_min) × RAMP(sigmoid(设计场))。"]},
-                {"key": "bounding_box", "type": "vec6", "default": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "label": ["bounding_box", "设计域边界框"], "components": [["X minimum", "X 最小值"], ["X maximum", "X 最大值"], ["Y minimum", "Y 最小值"], ["Y maximum", "Y 最大值"], ["Z minimum", "Z 最小值"], ["Z maximum", "Z 最大值"]], "help": ["Field bounding box [xmin,xmax,ymin,ymax,zmin,zmax].", "设计域边界框 [xmin, xmax, ymin, ymax, zmin, zmax]。"]},
-                {"key": "simp_field_resolution", "type": "float", "default": 0.5, "label": ["field resolution", "密度场分辨率"], "help": ["Density-field resolution.", "密度场分辨率。"]},
+                {"key": "bounding_box", "type": "vec6", "default": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "label": ["Design bounds", "设计域边界框"], "components": [["X minimum", "X 最小值"], ["X maximum", "X 最大值"], ["Y minimum", "Y 最小值"], ["Y maximum", "Y 最大值"], ["Z minimum", "Z 最小值"], ["Z maximum", "Z 最大值"]], "help": ["Field bounding box [xmin,xmax,ymin,ymax,zmin,zmax].", "设计域边界框 [xmin, xmax, ymin, ymax, zmin, zmax]。"]},
+                {"key": "simp_field_resolution", "type": "float", "default": 0.5, "label": ["Field resolution", "密度场分辨率"], "help": ["Density-field resolution.", "密度场分辨率。"]},
                 {"key": "degree", "type": "int", "default": 2, "label": ["B-spline degree", "B 样条次数"], "help": ["Polynomial degree of the B-spline basis for the density design field.", "密度设计场 B 样条基函数的多项式次数 degree。"]},
-                {"key": "density", "type": "float", "default": 1.08e-09, "label": ["density", "密度"], "help": ["Mass density.", "质量密度。"]},
+                {"key": "density", "type": "float", "default": 1.08e-09, "label": ["Density", "密度"], "help": ["Mass density.", "质量密度。"]},
                 {"key": "initial_ratio", "type": "float", "default": 0.5, "label": ["Initial design field value", "初始设计场值"], "help": ["initial_ratio initializes design-field control values directly. Sigmoid and RAMP interpolation then determine the initial material ratio.", "initial_ratio 直接作为设计场控制点初值；其值经 sigmoid 和 RAMP 插值后得到初始材料比例。"]},
-                {"key": "voidpenalfactor", "type": "float", "default": 0.01, "label": ["void penal", "空域惩罚因子"], "help": ["Void penalty factor.", "空域惩罚因子。"]},
+                {"key": "voidpenalfactor", "type": "float", "default": 0.01, "label": ["Void penalty factor", "空域惩罚因子"], "help": ["Void penalty factor.", "空域惩罚因子。"]},
                 {"key": "materialpenalty", "type": "int", "default": 8, "label": ["RAMP interpolation penalty", "RAMP 插值惩罚参数"], "help": ["Integer materialpenalty = p in ρ / (1 + p(1 − ρ)), where ρ = sigmoid(design field).", "对应整数 materialpenalty = p；插值公式为 ρ / (1 + p(1 − ρ))，其中 ρ = sigmoid(设计场)。"]},
-                {"key": "elementname", "type": "combo", "default": "", "label": ["Elems name (empty = all)", "Elems 名称"], "choices": [""], "help": ["Name under Part.elems; empty assigns all elems.", "材料要赋予的 Part.elems 名称；为空时选择全部 elems。"]}
+                {"key": "elementname", "type": "combo", "default": "", "label": ["Element block", "单元集"], "choices": [""], "editable": false, "help": ["The selected block also defines the volume fraction domain.", "体积分数约束与 SIMP 材料使用同一单元集。"]}
             ],
             "class": "SIMP_BSPFieldMaterials"
         }
@@ -647,23 +647,21 @@
             "class": "VolumeMaximization"
         },
         "InwardCurvatureRadius": {
-            "label": ["Inward curvature radius constraint", "内曲率半径约束"],
+            "label": ["Inward offset curvature constraint", "向内偏置曲率约束"],
             "fields": [
-                {"key": "margin", "type": "float", "default": 0.4, "label": ["margin", "边界余量"], "help": ["Boundary margin for the curvature constraint.", "曲率约束边界余量。"]},
-                {"key": "margin_ratio", "type": "float", "default": 0.45, "label": ["margin_ratio", "边界余量比例"], "help": ["Boundary-margin ratio for the curvature constraint.", "曲率约束边界余量比例。"]},
+                {"key": "margin", "type": "float", "default": 0.4, "label": ["Radius allowance", "半径余量"], "help": ["Boundary margin for the curvature constraint.", "曲率约束边界余量。"]},
+                {"key": "margin_ratio", "type": "float", "default": 0.45, "label": ["Thickness allowance ratio", "厚度余量系数"], "help": ["Boundary-margin ratio for the curvature constraint.", "曲率约束边界余量比例。"]},
                 {"key": "p", "type": "int", "default": 8, "label": ["p", "惩罚指数 p"], "minimum": 1, "help": ["Penalty exponent.", "惩罚指数。"]},
                 {"key": "penalty_scale", "type": "float", "default": 1000.0, "label": ["penalty_scale", "惩罚缩放系数"], "help": ["Scale factor of the penalty term.", "惩罚项缩放系数。"]}
             ],
-            "class": "InwardCurvatureRadius",
-            "hidden": true
+            "class": "InwardCurvatureRadius"
         },
         "OffsetSurfaceMinThickness": {
-            "label": ["Minimum thickness constraint for offset surfaces", "偏置后表面最小厚度约束"],
+            "label": ["Minimum clearance after offset", "偏置后曲面最小距离约束"],
             "fields": [
-                {"key": "min_distance", "type": "float", "default": 2.0, "label": ["min_distance", "表面间最小距离矩阵"], "help": ["Matrix of pairwise minimum surface distances.", "表面两两之间的最小距离矩阵。"]}
+                {"key": "min_distance", "type": "float", "default": null, "label": ["Minimum clearance", "最小间距"], "help": ["Clear the field to use twice the total offset thickness. A positive value overrides this distance.", "留空时取偏置层总厚度的两倍。填写正数可指定固定间距。"]}
             ],
-            "class": "OffsetSurfaceMinThickness",
-            "hidden": true
+            "class": "OffsetSurfaceMinThickness"
         },
         "VolFrac": {
             "label": ["Volume-fraction band constraint", "体积分数约束"],
@@ -671,7 +669,7 @@
                 {"key": "volfrac_min", "type": "float", "default": 0.0, "label": ["volfrac_min", "最小体积分数"], "help": ["Minimum allowed volume fraction.", "允许的最小体积分数。"]},
                 {"key": "volfrac_max", "type": "float", "default": 0.6, "label": ["volfrac_max", "最大体积分数"], "help": ["Maximum allowed volume fraction.", "允许的最大体积分数。"]},
                 {"key": "penalty", "type": "float", "default": 10000.0, "label": ["penalty", "惩罚系数"], "help": ["Penalty coefficient for volume-fraction deviations.", "体积分数偏差的惩罚系数。"]},
-                {"key": "elementname", "type": "combo", "default": "", "label": ["Elems name", "Elems 名称"], "help": ["Explicitly select the target Part.elems name.", "必须明确选择目标 Part.elems 名称。"]}
+                {"key": "elementname", "type": "combo", "default": "", "label": ["Elems name", "Elems 名称"], "help": ["Inherited from the SIMP material.", "沿用 SIMP 材料的单元集。"]}
             ],
             "class": "VolFrac"
         },

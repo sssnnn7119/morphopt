@@ -202,7 +202,7 @@ namespace morphopt
         return points;
     }
 
-    void CPGEOSurface::reinitialize(const std::filesystem::path &p_checkpoint)
+    void CPGEOSurface::reinitialize(const std::filesystem::path &p_checkpoint, double)
     {
         // Restored meshes use the same support-area criterion as subsequent iterations.
         this->m_rebuilt = !this->m_model && p_checkpoint.empty();

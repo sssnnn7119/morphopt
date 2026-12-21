@@ -73,9 +73,7 @@ namespace morphopt
         if (!p_objective)
         {
             const auto &settings = nodes.at("objective").at("params");
-            p_objective.emplace(settings.contains("objective_function")
-                                    ? parse_objective(settings.at("objective_function"), params.m_feamodel)
-                                    : parse_objective_terms(settings, params.m_feamodel));
+            p_objective.emplace(parse_objective(settings, params.m_feamodel));
         }
         Controller task(text(m_document, "label"), text(m_document, "result_folder"), std::move(params),
                         std::move(solver), std::move(updater), std::move(*p_objective));
@@ -151,7 +149,8 @@ namespace morphopt
         {
             const auto kind = text(archive, "kind");
             require(kinds.erase(kind) == 1, "Unknown or duplicate component: " + kind);
-            if (!p_compiled && kind == "objective" && archive.at("params").contains("objective_function"))
+            if (!p_compiled && kind == "objective" && archive.at("params").contains("objective_function") &&
+                archive.at("params").at("objective_function").contains("variables"))
             {
                 auto &runtime = nodes[kind] = archive;
                 auto &variables = runtime.at("params").at("objective_function").at("variables");
@@ -515,8 +514,8 @@ namespace morphopt
                                              count(settings, "mesh_order"), std::move(p_instances));
         }
         detail::require(type == "CADPart", "Unsupported part: " + type);
-        return std::make_shared<CADPart>(name, parse_cad(p_part), count(settings, "mesh_order"),
-                                         std::move(p_instances), exterior.empty() ? "extern" : exterior);
+        return std::make_shared<CADPart>(name, parse_cad(p_part), count(settings, "mesh_order"), std::move(p_instances),
+                                         exterior.empty() ? "extern" : exterior);
     }
 
     torchfea::api::CADHistory TaskParser::parse_cad(const Json &p_part)
@@ -777,9 +776,12 @@ namespace morphopt
                 }
                 else if (type == "VolFrac")
                 {
+                    const auto block = settings.value("elementname", "");
+                    require(block.empty() || block == material->m_elementname,
+                            "VolFrac must target the SIMP material block: " + material->m_elementname);
                     updater->add_constraint(std::make_unique<VolFrac>(
                         settings.at("volfrac_min").get<double>(), settings.at("volfrac_max").get<double>(),
-                        text(settings, "elementname"), positive(settings, "penalty")));
+                        material->m_elementname, positive(settings, "penalty")));
                 }
                 else
                 {
@@ -926,7 +928,7 @@ namespace morphopt
         std::vector<std::pair<char, std::string>> terms;
         std::size_t pos = p_expression.find_first_not_of(" \t\r\n");
         char op = '+';
-        if (pos != std::string::npos && p_expression[pos] == '-')
+        if (pos != std::string::npos && (p_expression[pos] == '-' || p_expression[pos] == '+'))
         {
             op = p_expression[pos++];
         }
@@ -963,17 +965,39 @@ namespace morphopt
         return terms;
     }
 
-    ObjectiveFunction TaskParser::parse_objective(const Json &p_definition, const FEAParams &p_fea)
+    ObjectiveFunction TaskParser::parse_objective(const Json &p_settings, const FEAParams &p_fea)
     {
-        const auto &variables = p_definition.at("variables");
-        require(variables.is_object() && !variables.empty(), "Missing objective variables");
-        const auto expression = text(p_definition, "expression");
-        auto terms = parse_terms(expression, variables);
+        using Scalar = std::function<at::Tensor(const ObjectiveFunction::States &)>;
+        const auto definition = p_settings.value("objective_function", Json::object());
+        const auto variables = definition.value("variables", Json::object());
+        const auto native = p_settings.value("objective_terms", Json::array());
+        require(variables.is_object() && native.is_array(), "Invalid objective declaration");
+        Json symbols = Json::object();
+        std::string sum;
+        auto declare = [&](const std::string &name)
+        {
+            require(!symbols.contains(name), "Duplicate objective variable: " + name);
+            symbols[name] = true;
+            sum += (sum.empty() ? "" : " + ") + name;
+        };
+        for (std::size_t i = 0; i < native.size(); ++i)
+        {
+            declare("term_" + std::to_string(i));
+        }
+        for (const auto &[name, variable] : variables.items())
+        {
+            declare(name);
+        }
+        require(!symbols.empty(), "Missing objective variables");
+        const auto expression = definition.value("expression", sum);
+        auto terms = parse_terms(expression, symbols);
+        std::map<std::string, Scalar> functions;
         std::vector<std::string> steps;
         std::map<std::string, Displacement> displacements;
         std::map<std::string, PythonVariable> python;
-        const auto append_step = [&steps](const std::string &p_name)
+        const auto append_step = [&steps, &p_fea](const std::string &p_name)
         {
+            require(p_fea.m_work_conditions.contains(p_name), "Unknown objective step: " + p_name);
             if (std::ranges::find(steps, p_name) == steps.end())
             {
                 steps.push_back(p_name);
@@ -1028,58 +1052,11 @@ namespace morphopt
                 throw std::invalid_argument("Unsupported variable type: " + type);
             }
         }
-        if (!python.empty())
+        if (python.empty())
         {
-            ObjectiveFunction objective(std::move(steps), std::move(python), std::move(displacements),
-                                        std::move(terms));
-            objective.m_expression = expression;
-            return objective;
+            functions.insert(displacements.begin(), displacements.end());
+            displacements.clear();
         }
-
-        // Resolve each name once. Capture only owned data so the parser can be destroyed before the solve.
-        std::vector<Displacement> responses;
-        std::vector<std::pair<char, std::size_t>> operations;
-        std::map<std::string, std::size_t> indices;
-        for (const auto &[op, name] : terms)
-        {
-            const auto [it, inserted] = indices.emplace(name, responses.size());
-            if (inserted)
-            {
-                responses.push_back(displacements.at(name));
-            }
-            operations.emplace_back(op, it->second);
-        }
-        auto function = [responses = std::move(responses), operations = std::move(operations)](
-                            const ObjectiveFunction::States &p_states, const DesignVariables &)
-        {
-            std::vector<at::Tensor> values;
-            values.reserve(responses.size());
-            for (const auto &response : responses)
-            {
-                values.push_back(response(p_states));
-            }
-            at::Tensor total;
-            std::vector<double> contributions;
-            contributions.reserve(operations.size());
-            for (const auto &[op, index] : operations)
-            {
-                const auto term = op == '-' ? -values[index] : values[index];
-                contributions.push_back(term.item<double>());
-                total = total.defined() ? total + term : term;
-            }
-            return ObjectiveFunction::Result(std::move(total), std::move(contributions));
-        };
-        ObjectiveFunction objective(std::move(steps), std::move(function));
-        objective.m_expression = expression;
-        return objective;
-    }
-
-    ObjectiveFunction TaskParser::parse_objective_terms(const Json &p_settings, const FEAParams &p_fea)
-    {
-        using Scalar = std::function<at::Tensor(const ObjectiveFunction::States &)>;
-        const auto &terms = p_settings.at("objective_terms");
-        require(terms.is_array() && !terms.empty(), "Missing objective terms");
-        std::vector<Scalar> functions;
         std::vector<std::pair<std::string, Displacement>> measurements;
         std::set<std::string> names;
         std::vector<std::string> loads;
@@ -1108,19 +1085,15 @@ namespace morphopt
             }
             return Displacement{step, point, static_cast<int>(component - components.begin())};
         };
-        bool positive_weight = false;
-        std::string expression;
-        for (const auto &term : terms)
+        bool positive_weight = !variables.empty();
+        for (std::size_t i = 0; i < native.size(); ++i)
         {
+            const auto &term = native.at(i);
+            const auto symbol = "term_" + std::to_string(i);
             const auto type = text(term, "type");
             const auto weight = term.value("weight", 1.);
             require(std::isfinite(weight) && weight >= 0., "Invalid objective weight");
             positive_weight |= weight > 0.;
-            names.insert("objective_" + std::to_string(functions.size()));
-            if (!expression.empty())
-            {
-                expression += " + ";
-            }
             if (type == "displacement")
             {
                 const auto response = displacement(term);
@@ -1130,15 +1103,13 @@ namespace morphopt
                         "Unknown displacement direction: " + direction);
                 const double target = direction == "target" ? term.value("target", 0.) : 0.;
                 const double coefficient = direction == "maximize" ? -weight : weight;
-                functions.emplace_back(
-                    [response = *response, coefficient, target,
-                     squared = direction == "target"](const ObjectiveFunction::States &p_states)
-                    {
-                        auto value = response(p_states);
-                        return coefficient * (squared ? (value - target).square() : value);
-                    });
-                expression += direction + "(" + response->m_step + ", " + response->m_reference_point + ", " +
-                              text(term, "component") + ")";
+                functions.emplace(symbol,
+                                  [response = *response, coefficient, target,
+                                   squared = direction == "target"](const ObjectiveFunction::States &p_states)
+                                  {
+                                      auto value = response(p_states);
+                                      return coefficient * (squared ? (value - target).square() : value);
+                                  });
             }
             else if (type == "workspace")
             {
@@ -1181,10 +1152,9 @@ namespace morphopt
                 const auto point = text(term, "reference_point_name");
                 require(p_fea.has_interface<ReferencePoint>(point), "Unknown reference point: " + point);
                 Workspace workspace(kinds.at(kind), point, std::move(inputs), std::move(steps), order);
-                functions.emplace_back(
-                    [workspace = std::move(workspace), weight, scale](const ObjectiveFunction::States &p_states)
+                functions.emplace(
+                    symbol, [workspace = std::move(workspace), weight, scale](const ObjectiveFunction::States &p_states)
                     { return -weight * workspace(p_states) / scale; });
-                expression += kind + "(" + point + ")";
             }
             else
             {
@@ -1192,6 +1162,10 @@ namespace morphopt
             }
         }
         require(positive_weight, "Expected a positive objective weight");
+        for (std::size_t i = 0; i < terms.size(); ++i)
+        {
+            names.insert("objective_" + std::to_string(i));
+        }
         for (const auto &term : p_settings.value("metrics_terms", Json::array()))
         {
             require(text(term, "type") == "displacement", "Unsupported metric term");
@@ -1207,18 +1181,48 @@ namespace morphopt
                 name = std::to_string(measurements.size());
             }
             require(names.insert(name).second, "Duplicate metric: " + name);
+            append_step(response->m_step);
             measurements.emplace_back(name, *response);
         }
-        auto function = [functions = std::move(functions), measurements = std::move(measurements)](
-                            const ObjectiveFunction::States &p_states, const DesignVariables &)
+        if (!native.empty())
         {
-            at::Tensor total;
-            std::vector<double> contributions;
-            for (const auto &evaluate : functions)
+            steps = p_fea.m_steps;
+        }
+        if (functions.empty())
+        {
+            ObjectiveFunction objective(std::move(steps), std::move(python), std::move(displacements),
+                                        std::move(terms));
+            // The prefix keeps observations separate from named objective variables.
+            for (const auto &[name, response] : measurements)
             {
-                auto value = evaluate(p_states);
-                contributions.push_back(value.item<double>());
-                total = total.defined() ? total + value : value;
+                objective.m_metric_names.push_back(name);
+                objective.m_displacements.emplace("#" + name, response);
+            }
+            objective.m_expression = expression;
+            return objective;
+        }
+
+        // Each backend differentiates its own terms on the same equilibria. Keep
+        // expression positions intact for signed metrics, including repeated names.
+        auto function = [functions = std::move(functions), measurements = std::move(measurements),
+                         terms](const ObjectiveFunction::States &p_states, const DesignVariables &)
+        {
+            std::map<std::string, at::Tensor> values;
+            for (const auto &[name, evaluate] : functions)
+            {
+                values.emplace(name, evaluate(p_states));
+            }
+            at::Tensor total;
+            std::vector<double> contributions(terms.size());
+            for (std::size_t i = 0; i < terms.size(); ++i)
+            {
+                const auto &[op, name] = terms[i];
+                if (const auto it = values.find(name); it != values.end())
+                {
+                    const auto value = op == '-' ? -it->second : it->second;
+                    contributions[i] = value.item<double>();
+                    total = total.defined() ? total + value : value;
+                }
             }
             ObjectiveFunction::Result result(std::move(total), std::move(contributions));
             for (const auto &[name, response] : measurements)
@@ -1227,8 +1231,11 @@ namespace morphopt
             }
             return result;
         };
-        ObjectiveFunction objective(p_fea.m_steps, std::move(function), std::move(loads));
-        objective.m_expression = std::move(expression);
+        ObjectiveFunction objective(std::move(steps), std::move(function), std::move(loads));
+        objective.m_expression = expression;
+        objective.m_python = std::move(python);
+        objective.m_displacements = std::move(displacements);
+        objective.m_terms = std::move(terms);
         return objective;
     }
 

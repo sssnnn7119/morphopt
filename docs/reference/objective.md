@@ -2,11 +2,15 @@
 
 [接口参考](README.md) · [目标算例](../guide/objectives.md) · [ObjectiveFunction](../../src/include/optcore/objfunc.h) · [任务解析器](../../src/kernel/optcore/task_parser.cpp)
 
-`objective.params` 支持两种定义。存在 `objective_function` 时，解析器读取变量表达式。其余任务使用 `objective_terms` 和可选的 `metrics_terms`。两种定义均生成待最小化的标量。
+`objective.params` 将内置目标项和 Python 脚本变量组合为一个待最小化的标量。桌面端在**目标函数**页面集中编辑目标表达式、各项定义和观测指标。
 
 ## 变量表达式
 
-`objective_function.variables` 将名称映射到标量变量定义。`expression` 由变量名、加号和减号组成，首项可带负号。每个声明的变量均须参与表达式。各项按表达式顺序记录带符号的贡献，名称从 `objective_0` 开始。
+内置目标项按 `objective_terms` 数组顺序命名为 `term_0`、`term_1` 等。`objective_function.variables` 定义具名变量。`objective_function.expression` 可同时引用两类名称。省略表达式时，内核将全部目标相加。
+
+表达式支持单项（`a`、`+a`、`-a`）、加减组合（`a + b`、`a - b`）和重复引用（`a + a - b`）。每个名称至少出现一次。桌面端列出各名称及其正负形式，单击可插入光标位置或替换选区。**全部相加**恢复默认求和。乘除、范数等运算由 Python 脚本定义。
+
+例如，`term_0 - uy` 表示最小化内置目标项与脚本变量 `uy` 的差。若 `term_0` 已选择最大化，其贡献已含负号。
 
 | `type` | 参数 | 结果 |
 | --- | --- | --- |
@@ -46,7 +50,7 @@
 
 ## 目标项与指标
 
-`objective_terms` 是目标项数组。`weight` 默认为 1，至少一项权重为正。位移项的 `type` 为 `displacement`，用 `step_name`、`reference_point_name` 和 `component` 指定响应 $u$。
+`objective_terms` 是目标项数组。`weight` 默认为 1，仅使用内置目标项时至少一项权重为正。位移项的 `type` 为 `displacement`，用 `step_name`、`reference_point_name` 和 `component` 指定响应 $u$。
 
 | `direction` | 对总目标的贡献 |
 | --- | --- |
@@ -54,7 +58,7 @@
 | `maximize` | $-wu$ |
 | `minimize` | $wu$ |
 
-`metrics_terms` 记录位移类观测值，使用相同的工况、参考点和分量字段。可选 `name` 指定唯一名称，省略时按记录顺序从 `0` 编号。指标单独记录，优化目标由各目标项贡献求和。`jacobian_needed` 提供额外的载荷名列表。
+`metrics_terms` 记录参考点位移或转角，适用于内置目标和 Python 目标。可选 `name` 指定唯一名称，留空时按顺序从 `0` 编号。历史数据先记录这些观测值，再按表达式顺序记录各项带符号的贡献 `objective_0`、`objective_1` 等。重复引用的每一项单独记录。观测值只参与历史记录。`jacobian_needed` 指定内置目标额外需要的载荷雅可比，Python 变量使用各自的 `loads`。
 
 ## 工作空间
 

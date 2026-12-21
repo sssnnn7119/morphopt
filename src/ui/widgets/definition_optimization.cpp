@@ -12,13 +12,11 @@
 #include <QScrollArea>
 #include <QTimer>
 #include <QGroupBox>
-#include <QInputDialog>
 #include <QLabel>
-#include <QJsonDocument>
 #include <QLineEdit>
-#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QToolButton>
 #include <QSettings>
@@ -28,7 +26,6 @@
 #include <QHeaderView>
 #include <QWidgetAction>
 #include <QRegularExpression>
-#include <QTreeWidget>
 #include <QVBoxLayout>
 
 namespace morphopt::ui
@@ -43,7 +40,7 @@ namespace morphopt::ui
         select->setProperty("menuButton", true);
         select->setPopupMode(QToolButton::InstantPopup);
         select->setFixedHeight(30);
-        select->setObjectName(steps ? "steps" : "loads");
+        select->setObjectName(steps ? "steps" : jacobian ? "jacobian_needed" : "loads");
         auto *menu = new QMenu(select);
         select->setMenu(menu);
         const auto update = [this, select, path]
@@ -130,6 +127,9 @@ namespace morphopt::ui
             workers.append(m_device);
         }
         count->setText(QString::number(workers.size()));
+        constexpr int maxWorkers = 4096;
+        count->setAccessibleName(t("Worker count (1–%1)", "工作线程数（1–%1）").arg(maxWorkers));
+        count->setToolTip(count->accessibleName());
         form->addRow(t("Worker count", "工作线程数"), count);
         m_form->addLayout(form);
         auto title = [&](const QString &caption, const QString &description)
@@ -156,17 +156,20 @@ namespace morphopt::ui
             m_workers = values.join(',');
             QSettings().setValue("run/workers", m_workers);
         };
+        connect(count, &QLineEdit::textChanged, this,
+                [this, count, devices](const QString &text)
+                {
+                    const int size = text.toInt();
+                    const bool valid = size >= 1 && size <= maxWorkers;
+                    devices->setEnabled(valid);
+                    setInputValid(count, valid);
+                });
         connect(count, &QLineEdit::editingFinished, this,
                 [=, this]() mutable
                 {
                     const int size = count->text().toInt();
-                    if (!count->isVisible() || m_rendering || size == workers.size())
+                    if (!count->isVisible() || m_rendering || size == workers.size() || !devices->isEnabled())
                     {
-                        return;
-                    }
-                    if (size <= 0 || size > 4096)
-                    {
-                        count->setText(QString::number(workers.size()));
                         return;
                     }
                     if (!m_workers.isEmpty())
@@ -357,28 +360,14 @@ namespace morphopt::ui
     {
         const auto variable = get(m_document, path);
         const bool python = variable["type"] == "python";
-        auto *card = new QGroupBox(python ? t("Python script", "Python 脚本")
-                                          : t("Reference-point displacement/rotation", "参考点位移/转角"));
+        auto *card = new QGroupBox(name + " · " +
+                                   (python ? t("Python script", "Python 脚本")
+                                           : t("Reference-point displacement/rotation", "参考点位移/转角")));
         auto *layout = new QVBoxLayout(card);
         m_form->addWidget(card);
         auto *bar = new QHBoxLayout;
         bar->addStretch();
-        bar->addWidget(action(
-            t("Delete", "删除"),
-            [=, this]
-            {
-                auto obj = put(m_document, path, QJsonValue::Undefined);
-                const auto expression = path.section('/', 0, -3) + "/expression";
-                auto text = get(obj, expression).toString();
-                text.remove(QRegularExpression("(?:[+-]\\s*)?\\b" + QRegularExpression::escape(name) + "\\b"));
-                text = text.trimmed();
-                if (text.startsWith('+'))
-                {
-                    text = text.mid(1).trimmed();
-                }
-                commit(put(obj, expression, text), t("Remove ", "移除 ") + name, m_path);
-            },
-            true));
+        bar->addWidget(action(t("Delete", "删除"), [this, path] { deleteCases({}, path); }, true));
         layout->addLayout(bar);
         auto *form = new QFormLayout;
         layout->addLayout(form);
@@ -388,6 +377,7 @@ namespace morphopt::ui
             field(form, path + "/reference_point", t("Reference point", "参考点"));
             field(form, path + "/step", t("Load case", "工况"));
             field(form, path + "/component", t("Displacement/rotation component", "位移/转角分量"));
+            trackCard(card, path);
             return;
         }
         field(form, path + "/function", t("Function name", "函数名"));
@@ -437,113 +427,99 @@ namespace morphopt::ui
         {
             scriptEditor(layout, path);
         }
+        trackCard(card, path);
+        if (m_path == path)
+        {
+            QTimer::singleShot(0, card, [this, card] { m_scroll->ensureWidgetVisible(card, 8, 8); });
+        }
+    }
+
+    QString DefinitionEditor::termTitle(const QString &type, bool metric) const
+    {
+        if (type == "workspace")
+        {
+            return t("Workspace objective", "工作空间目标");
+        }
+        if (type == "custom" || type == "custom_loss")
+        {
+            return metric ? t("Legacy Python metric", "旧版 Python 指标")
+                          : t("Legacy Python objective", "旧版 Python 目标");
+        }
+        return metric ? t("Reference-point displacement/rotation metric", "参考点位移/转角指标")
+                      : t("Reference-point displacement/rotation", "参考点位移/转角");
     }
 
     void DefinitionEditor::objective(const QString &path)
     {
         const auto data = get(m_document, path);
-        const bool expression = data["objective_function"].isObject();
-        auto *form = new QFormLayout;
-        m_form->addLayout(form);
-        auto *mode = new QComboBox;
-        mode->addItems({t("Weighted terms", "加权目标项"),
-                        t("Expression with Python or displacement variables", "表达式（Python 或位移变量）")});
-        mode->setCurrentIndex(expression ? 1 : 0);
-        form->addRow(t("Objective definition", "目标定义方式"), mode);
-        connect(mode, &QComboBox::currentIndexChanged, this,
-                [=, this](int chosen)
-                {
-                    if ((chosen == 1) == expression)
-                    {
-                        return;
-                    }
-                    const bool populated = expression
-                                               ? (!data["objective_function"]["variables"].toObject().isEmpty() ||
-                                                  !data["objective_function"]["expression"].toString().isEmpty())
-                                               : (!data["objective_terms"].toArray().isEmpty() ||
-                                                  !data["metrics_terms"].toArray().isEmpty() ||
-                                                  !data["jacobian_needed"].toArray().isEmpty());
-                    if (populated &&
-                        QMessageBox::question(this, t("Objective definition", "目标定义方式"),
-                                              t("Switching replaces the current objectives and metrics. Continue?",
-                                                "切换将替换当前目标和指标，是否继续？")) != QMessageBox::Yes)
-                    {
-                        const QSignalBlocker blocker(mode);
-                        mode->setCurrentIndex(expression ? 1 : 0);
-                        return;
-                    }
-                    auto params = chosen == 1 ? node("objective", "Objective Function").value("params").toObject()
-                                              : QJsonObject{{"objective_terms", QJsonArray{}},
-                                                            {"metrics_terms", QJsonArray{}},
-                                                            {"jacobian_needed", QJsonArray{}}};
-                    change(path, params, true);
-                });
         const auto cases = m_order, points = names(m_document, "ReferencePoint");
-        if (expression)
+        const auto target = path + "/objective_function";
+        const auto variables = target + "/variables";
+        const auto keys = objectiveNames(data);
+        const auto sum = keys.join(" + ");
+        auto *expression = new QLineEdit(data["objective_function"]["expression"].toString(sum));
+        expression->setObjectName("expression");
+        expression->setPlaceholderText(t("Add an objective below", "请在下方添加目标"));
+        auto *row = new QHBoxLayout;
+        row->addWidget(new QLabel(t("Expression", "目标表达式")));
+        row->addWidget(expression, 1);
+        auto *reset = button(t("Sum all", "全部相加"), [expression, sum] { expression->setText(sum); });
+        reset->setEnabled(!keys.isEmpty());
+        row->addWidget(reset);
+        m_form->addLayout(row);
+        auto *tools = new QGridLayout;
+        for (int i = 0; i < keys.size(); ++i)
         {
-            auto target = path + "/objective_function";
-            auto *expressionForm = new QFormLayout;
-            m_form->addLayout(expressionForm);
-            field(expressionForm, target + "/expression", t("Expression", "表达式"));
-            auto *hint =
-                new QLabel(t("Combine variables using + or −. Python functions receive the selected states and return "
-                             "a differentiable scalar. Only checked Jacobian columns are computed. Unchecked columns "
-                             "keep their positions and contain zeros.",
-                             "使用 + 或 − 组合全部变量。Python "
-                             "函数接收所选工况并返回可微标量。雅可比只计算勾选的列，保留原列号，未选列填零。"));
-            hint->setProperty("textRole", "muted");
-            hint->setWordWrap(true);
-            m_form->addWidget(hint);
-            const auto variables = target + "/variables";
-            auto *actions = collection(t("Variables", "变量"));
-            for (bool python : {false, true})
+            const auto name = keys.at(i);
+            int column = 0;
+            for (const QString &sign : {"", "+", "-"})
             {
-                actions->addAction(python ? t("Python script", "Python 脚本")
-                                          : t("Reference-point displacement/rotation", "参考点位移/转角"),
-                                   this,
-                                   [=, this]
-                                   {
-                                       auto function = get(m_document, target).toObject();
-                                       auto entries = function.value("variables").toObject();
-                                       QString name = "v1";
-                                       for (int i = 2; entries.contains(name); ++i)
-                                       {
-                                           name = "v" + QString::number(i);
-                                       }
-                                       const auto step = cases.isEmpty() ? QJsonArray{} : QJsonArray{cases.first()};
-                                       entries[name] = python ? QJsonObject{{"type", "python"},
-                                                                            {"function", "evaluate"},
-                                                                            {"steps", step},
-                                                                            {"loads", QJsonArray{}},
-                                                                            {"source", initialScript()}}
-                                                              : QJsonObject{{"type", "displacement"},
-                                                                            {"step", cases.value(0)},
-                                                                            {"reference_point", points.value(0)},
-                                                                            {"component", "ux"}};
-                                       auto expr = function.value("expression").toString().trimmed();
-                                       function["expression"] = expr.isEmpty() ? name : expr + " + " + name;
-                                       function["variables"] = entries;
-                                       change(target, function, true);
-                                   });
+                auto *insert = button(
+                    sign.isEmpty() ? name : sign + " " + name,
+                    [expression, name, sign]
+                    {
+                        const auto start =
+                            expression->hasSelectedText() ? expression->selectionStart() : expression->cursorPosition();
+                        const auto left = expression->text().left(start).trimmed();
+                        const auto right = expression->text().mid(start + expression->selectedText().size()).trimmed();
+                        const bool beforeName = !right.isEmpty() && !right.startsWith('+') && !right.startsWith('-');
+                        const bool afterName = !left.isEmpty() && !left.endsWith('+') && !left.endsWith('-');
+                        if (!sign.isEmpty() && !left.isEmpty() && !afterName)
+                        {
+                            expression->setSelection(left.size() - 1,
+                                                     start - left.size() + 1 + expression->selectedText().size());
+                        }
+                        const auto prefix = afterName ? (sign == "-" ? " - " : " + ") : sign;
+                        expression->insert(prefix + name + (beforeName ? " + " : ""));
+                        expression->setFocus();
+                    });
+                insert->setObjectName("insertObjectiveTerm");
+                tools->addWidget(insert, i, column++);
             }
-            auto keys = get(m_document, variables).toObject().keys();
-            const auto expr = get(m_document, target + "/expression").toString();
-            auto position = [&](const QString &name)
-            {
-                auto index = expr.indexOf(QRegularExpression("\\b" + QRegularExpression::escape(name) + "\\b"));
-                return index >= 0 ? index : expr.size();
-            };
-            std::stable_sort(keys.begin(), keys.end(),
-                             [&](const QString &a, const QString &b) { return position(a) < position(b); });
-            for (const auto &name : keys)
-            {
-                editVariable(child(variables, name), name);
-            }
-            return;
         }
-        auto *jacobian = new QFormLayout;
-        m_form->addLayout(jacobian);
-        chooseLoads(jacobian, path + "/jacobian_needed", false);
+        m_form->addLayout(tools);
+        auto *hint =
+            new QLabel(t("Click to insert a term or replace the selection. Use each name at least once. "
+                         "Supported forms include a, +a, -a, a + b, a - b and a + a - b. "
+                         "Use a Python script for other differentiable operations.",
+                         "点击上方目标项可在光标处插入或替换选中内容。每个名称至少引用一次，可重复引用。"
+                         "支持 a、+a、-a、a + b、a - b、a + a - b 等加减组合。其他可微运算可在 Python 脚本中定义。"));
+        hint->setProperty("textRole", "muted");
+        hint->setWordWrap(true);
+        m_form->addWidget(hint);
+        connect(expression, &QLineEdit::textChanged, this,
+                [this, target](const QString &text) { change(target + "/expression", text); });
+        const auto append = [target, expression](QJsonObject doc, const QString &name)
+        {
+            const auto current = expression->text().trimmed();
+            return put(doc, target + "/expression", current.isEmpty() ? name : current + " + " + name);
+        };
+        if (!data["objective_terms"].toArray().isEmpty())
+        {
+            auto *jacobian = new QFormLayout;
+            m_form->addLayout(jacobian);
+            chooseLoads(jacobian, path + "/jacobian_needed", false);
+        }
         for (bool metric : {false, true})
         {
             auto *page = m_form;
@@ -556,28 +532,14 @@ namespace morphopt::ui
             auto *menu = collection(metric ? t("Metric items", "指标项") : t("Objective functions", "目标函数"), page);
             const auto termPath = path + (metric ? "/metrics_terms" : "/objective_terms");
             const auto entries = get(m_document, termPath).toArray();
-            QString help;
-            if (metric)
-            {
-                help = entries.isEmpty()
-                           ? t("Weighted objective values are logged automatically. Additional response metrics are "
-                               "recorded before them.",
-                               "各项目标的加权值自动记录为指标。可另行添加响应指标，其记录顺序位于目标值之前。")
-                           : t("Name each metric or leave it blank to number it from 0. Weighted terms are logged as "
-                               "objective_0, objective_1, etc.",
-                               "可命名各指标，留空时从 0 开始编号。加权目标项按 objective_0、objective_1 等依次记录。");
-            }
-            else
-            {
-                help = entries.isEmpty()
-                           ? t("Add an objective term. Set its target and weight independently and adjust term order.",
-                               "添加目标项。每项可独立设置目标值和权重，并可调整顺序。")
-                           : t("Terms are evaluated in order and added after weighting. Choose a displacement target "
-                               "(squared error), maximization or minimization, or add a workspace objective.",
-                               "各项按顺序加权求和。位移可选择匹配目标值（平方误差）、最大化或最小化，也可添加工作空间"
-                               "目标。");
-            }
-            auto *hint = new QLabel(help);
+            menu->setObjectName(metric ? "addMetric" : "addObjective");
+            auto *hint = new QLabel(
+                metric ? t("Metrics are recorded before the automatic objective contributions. Blank names use the row "
+                           "index.",
+                           "自定义指标排在自动目标指标之前。名称留空时使用从 0 开始的序号。")
+                       : t("Each built-in term includes its weight and optimization direction. Python scripts return a "
+                           "differentiable scalar using the selected cases and Jacobian columns.",
+                           "内置目标项已包含权重和优化方向。Python 脚本可使用所选工况和雅可比列，返回一个可微标量。"));
             hint->setProperty("textRole", "muted");
             hint->setWordWrap(true);
             page->addWidget(hint);
@@ -587,7 +549,7 @@ namespace morphopt::ui
             cards->setContentsMargins(4, 4, 4, 4);
             cards->setSpacing(8);
             page->addWidget(body);
-            if (entries.isEmpty())
+            if (entries.isEmpty() && (metric || keys.isEmpty()))
             {
                 cards->addWidget(new QLabel(metric ? t("No metrics yet.", "尚未添加指标。")
                                                    : t("No objectives yet.", "尚未添加目标函数。")));
@@ -598,22 +560,17 @@ namespace morphopt::ui
                 {
                     continue;
                 }
-                const auto title = kind == "workspace" ? t("Workspace objective", "工作空间目标")
-                                   : metric ? t("Reference-point displacement/rotation metric", "参考点位移/转角指标")
-                                            : t("Reference-point displacement/rotation", "参考点位移/转角");
+                const auto title = termTitle(kind, metric);
                 menu->addAction(title, this,
                                 [=, this]
                                 {
-                                    const auto target =
-                                        path + (kind == "metric" ? "/metrics_terms" : "/objective_terms");
-                                    auto terms = get(m_document, target).toArray();
+                                    auto terms = get(m_document, termPath).toArray();
                                     QJsonObject term{{"reference_point_name", points.value(0)},
                                                      {"type", "displacement"},
                                                      {"step_name", cases.value(0)},
                                                      {"component", "ux"}};
                                     if (kind == "workspace")
                                     {
-
                                         term = {{"type", "workspace"},       {"weight", 1.},
                                                 {"kind", "workspace_plane"}, {"reference_point_name", points.value(0)},
                                                 {"gauss_order", 2},          {"normalization", 1.},
@@ -630,8 +587,14 @@ namespace morphopt::ui
                                         term["target"] = 0.;
                                     }
                                     terms.append(term);
-                                    commit(put(m_document, target, terms), t("Add term", "添加目标项"),
-                                           target + "/" + QString::number(terms.size() - 1));
+                                    auto doc = put(m_document, termPath, terms);
+                                    const auto id = QString::number(terms.size() - 1);
+                                    if (!metric)
+                                    {
+                                        doc = append(doc, "term_" + id);
+                                    }
+                                    commit(doc, metric ? t("Add metric", "添加指标") : t("Add term", "添加目标项"),
+                                           child(termPath, id));
                                 });
             }
             for (int i = 0; i < entries.size(); ++i)
@@ -639,11 +602,10 @@ namespace morphopt::ui
                 const auto term = entries.at(i);
                 const auto key = child(termPath, QString::number(i));
                 const bool workspaceTerm = term["type"] == "workspace";
-                const auto title = workspaceTerm ? t("Workspace objective", "工作空间目标")
-                                   : metric ? t("Reference-point displacement/rotation metric", "参考点位移/转角指标")
-                                            : t("Reference-point displacement/rotation", "参考点位移/转角");
+                const auto title = termTitle(term["type"].toString(), metric);
                 const auto name = term["name"].toString();
-                auto *card = new QGroupBox((metric && !name.isEmpty() ? name : QString::number(i)) + ". " + title);
+                const auto keyName = metric ? (name.isEmpty() ? QString::number(i) : name) : keys.at(i);
+                auto *card = new QGroupBox(keyName + " · " + title);
                 auto *layout = new QVBoxLayout(card);
                 orderControls(layout, key, i, entries.size());
                 if (metric)
@@ -665,7 +627,15 @@ namespace morphopt::ui
                 }
                 auto *row = new QFormLayout;
                 layout->addLayout(row);
-                if (!workspaceTerm)
+                const bool legacy = term["type"] == "custom" || term["type"] == "custom_loss";
+                if (legacy)
+                {
+                    auto *code = new QPlainTextEdit(term["body"].toString());
+                    code->setObjectName("legacyCallback");
+                    code->setReadOnly(true);
+                    layout->addWidget(code);
+                }
+                else if (!workspaceTerm)
                 {
                     if (!metric)
                     {
@@ -681,7 +651,7 @@ namespace morphopt::ui
                               {{"default", 0.}});
                     }
                 }
-                if (!metric)
+                if (!metric && !legacy)
                 {
                     field(row, key + "/weight", t("Weight", "权重"), {{"default", 1.}});
                 }
@@ -695,6 +665,57 @@ namespace morphopt::ui
                 {
                     QTimer::singleShot(0, card, [this, card] { m_scroll->ensureWidgetVisible(card, 8, 8); });
                 }
+            }
+            if (!metric)
+            {
+                menu->addAction(t("Python script", "Python 脚本"), this,
+                                [=, this]
+                                {
+                                    int number = 0;
+                                    while (keys.contains("v" + QString::number(number)))
+                                    {
+                                        ++number;
+                                    }
+                                    const auto name = "v" + QString::number(number);
+                                    const auto key = child(variables, name);
+                                    const auto steps = cases.isEmpty() ? QJsonArray{} : QJsonArray{cases.first()};
+                                    const QJsonObject variable{{"type", "python"},
+                                                               {"function", "evaluate"},
+                                                               {"steps", steps},
+                                                               {"loads", QJsonArray{}},
+                                                               {"source", initialScript()}};
+                                    commit(append(put(m_document, key, variable), name),
+                                           t("Add Python script", "添加 Python 脚本"), key);
+                                });
+                for (const auto &name : get(m_document, variables).toObject().keys())
+                {
+                    editVariable(child(variables, name), name);
+                }
+            }
+            else
+            {
+                auto *automatic = new QLabel;
+                automatic->setObjectName("objectiveMetrics");
+                automatic->setWordWrap(true);
+                page->addWidget(automatic);
+                const auto update = [this, automatic](const QString &text)
+                {
+                    static const QRegularExpression term(R"(([+-]?)\s*([A-Za-z_]\w*))");
+                    QStringList items;
+                    auto matches = term.globalMatch(text);
+                    while (matches.hasNext())
+                    {
+                        const auto match = matches.next();
+                        items << QString("objective_%1 = %2%3")
+                                     .arg(items.size())
+                                     .arg(match.captured(1), match.captured(2));
+                    }
+                    automatic->setText(items.isEmpty()
+                                           ? QString()
+                                           : t("Automatic metrics", "自动记录的目标指标") + "\n" + items.join("\n"));
+                };
+                connect(expression, &QLineEdit::textChanged, automatic, update);
+                update(expression->text());
             }
             cards->addStretch();
         }

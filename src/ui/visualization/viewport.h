@@ -41,6 +41,8 @@ namespace morphopt::ui
         static void refreshSettings();
         void setLanguage(bool chinese);
         void showDefinition(const QJsonObject &document, const QString &baseDirectory);
+        /// Use a cached CAD or INP preview only while its geometry matches the editor.
+        QJsonArray designBounds(const QJsonObject &part, const QString &baseDirectory) const;
         /// Show a local INP, STL or STEP input and return its vertex and face counts.
         std::pair<qsizetype, qsizetype> showAsset(const QJsonObject &node, const QString &baseDirectory);
         /// Switch to the owning part and display a named surface or a set of mesh nodes.
@@ -48,9 +50,12 @@ namespace morphopt::ui
         void selectObject(const QString &name);
         /// Embed the layer editor in the results sidebar.
         QWidget *layerControls() const;
-        void setResultComponent(const QString &name);
+        /// VTM block path (category, name) of the active design component.
+        QStringList selectedComponentPath() const;
         void showAnalysis(const QList<AnalysisModel> &models, const QString &field, bool deformed);
         void showResult(const QString &runDirectory, int iteration);
+        /// Discard archived frames without resetting the camera or layer settings.
+        void invalidateResultCache();
         void showMesh(const QString &filePath, const QString &scalarName = {}, double scale = 1.);
         void clear();
         int layerCount() const;
@@ -65,8 +70,9 @@ namespace morphopt::ui
         bool exportMesh(const QString &filePath) const;
 
     signals:
-        void facePicked(const QString &name);
-        void partFaceCountChanged(const QString &partName, int faceCount);
+        /// Both fields are empty when clicking the background or clearing the picked face.
+        void facePicked(const QString &name, const QString &part);
+        void partPreviewReady(const QString &partName, int faceCount);
 
     protected:
         bool eventFilter(QObject *watched, QEvent *event) override;

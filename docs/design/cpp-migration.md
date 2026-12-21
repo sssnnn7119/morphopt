@@ -60,7 +60,7 @@ MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../../src/includ
 
 在“设置 → 外观 → 可视化设置”里可以调整视口并预览效果。桌面程序和命令行共用 `morphopt_archive` 中的 C++ 代码，从选中步骤的控制网或材料场按指定尺寸重新采样。CPGEO 后处理通过 `sample_mesh()` 直接获取物理坐标和三角形。形状优化通过 `sample_reference_mesh()` 获取计算基函数和导数所需的参考球坐标。
 
-内核的 `morphopt step SURFACE.cpgeo OUTPUT.step` 和桌面端的 `morphopt-ui --worker step SURFACE.cpgeo OUTPUT.step` 分别在自己的进程中导出 STEP 实体。两者共享 `morphopt_archive` 的导出入口。CPGEO 曲面直接调用 `CPGEO::load(path).export_step(output)`，由 CPGEO 完成拟合、缝合和实体校验。BSP 曲面从 `.npz` 读取周期控制网，使用 Gmsh C API 构建柱面与端盖。Python 启动器在启动进程前设置动态库搜索路径，并通过 `TORCHFEA_GMSH_LIBRARY` 指定 TorchFEA 使用的 Gmsh。优化内核的 CAD 建模及网格划分由 TorchFEA 负责。
+内核的 `morphopt step SURFACE.cpgeo OUTPUT.step` 和桌面端的 `morphopt-ui --worker step SURFACE.cpgeo OUTPUT.step` 分别在自己的进程中导出 STEP 实体。两者共享 `morphopt_archive` 的导出入口。CPGEO 曲面直接调用 `CPGEO::load(path).export_step(output)`，由 CPGEO 完成拟合、缝合和实体校验。BSP 曲面从 `.npz` 读取周期控制网，使用 Gmsh C API 构建柱面与端盖。Python 启动器在启动进程前设置动态库搜索路径，并通过 `TORCHFEA_GMSH_LIBRARY` 指定 TorchFEA 使用的 Gmsh。BSP 有限元剖分与 STEP 导出共用封闭实体的构造逻辑。TorchFEA 负责边界装配和体网格剖分。
 
 用 `morphopt-ui --result 结果目录` 查看任务。界面读取 `.tfea` 模型和 `.tres` 保存的广义坐标，恢复节点位移、应力和应变。只查看存档时无需重新求解。未找到优化内核时，载荷只读，优化、续算和重算按钮禁用。
 
@@ -72,7 +72,7 @@ MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../../src/includ
 
 五个算例各有原生任务、使用 Python 目标函数的任务和独立的 C++ 定义。用 UI 或命令行打开 `*_python.morph` 即可调用对应脚本中的 `objective(states)`。运行 `cmake --build build --target examples -j 4` 可构建表中的五个 C++ 程序。
 
-`TaskParser` 在输入层处理两种目标节点。`objective_terms` 使用带权位移和工作空间项，`metrics_terms` 记录附加位移，`jacobian_needed` 指定额外载荷。`objective_function` 使用标量变量表达式，支持通过脚本文件或内嵌源码定义 Python 变量。两者都向内核提供一个标量目标。
+`TaskParser` 将 `objective_terms` 中的带权位移、工作空间项与 `objective_function.variables` 中的具名变量合并到同一个表达式中。内核和 Python 在同一组平衡状态上分别计算各自的贡献，按表达式符号累加目标值和梯度。`metrics_terms` 记录额外的位移或转角观测值。
 
 | 任务 | 优化量 | 对应实现 |
 |---|---|---|
@@ -139,7 +139,11 @@ const auto new_dir = controller.optimize("cuda:0", /*count=*/5, /*start_step=*/1
 
 `CPGEOSurface` 和 `BspSurface` 通过 `ControlPointSurface` 提供控制点更新、可微映射、刚体跟随和存档接口。它们的静态工厂根据半径、位置等参数生成初始控制网。局部镜像、旋转等约束通过曲面的 `add_constraint` 注册，曲面之间的刚体跟随关系通过 `BoundaryPart::add_relation` 注册。固定的 `MeshSurface` 直接使用 STL 顶点和面片，参与网格划分和几何约束，不占用设计变量。
 
-CPGEO 首次建模后释放初始网格。续算时从归档恢复控制点、参考节点、固定端盖和对称映射。只有首次建模或最大控制点影响面积超过最小值的 5 倍时才重建。BSP 首次采样时缓存基函数索引、权重和三角面片，后续用当前控制点更新采样坐标。续算时保留初始控制网作为公平性计算的参考。
+CPGEO 首次建模后释放初始网格。续算时从归档恢复控制点、参考节点、固定端盖和对称映射。只有首次建模或最大控制点影响面积超过最小值的 5 倍时才重建。
+
+BSP 每轮按当前控制网构造闭合 BRep。Gmsh 按本轮有限元尺寸剖分侧壁和两个端盖。TorchFEA 将这些三角面与其他边界组合后剖分体网格。续算时保留初始控制网作为公平性计算的参考。
+
+`BspSurface::match_coordinates` 沿用 Python 版的节点匹配规则。侧壁节点的高度处于控制网最低点以上和最高点以下，距两端均大于 `1e-5`。KD 树在加密参数网格上寻找最近采样点，以该点的参数坐标为初值，通过带回溯的 Newton 迭代最小化空间距离。匹配位置的基函数系数在本轮灵敏度计算中保持固定。距曲面节点最低或最高位置的轴向距离小于 `0.001` 的节点分别归入 `Bottom` 和 `Head`。体网格节点按对应关系接收投影坐标，二阶边节点由 TorchFEA 在装配时生成。
 
 如果只改目标，引入 `optcore/task_parser.h`，在 `define_task()` 中保留第 6 节的 `objective_function` 和 `objective`，其余配置交给解析器读取。在目标定义后直接返回任务。
 

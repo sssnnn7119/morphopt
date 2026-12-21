@@ -140,7 +140,7 @@ jobs:
         id: desktop-sdk
         with:
           path: build/desktop-sdk/install
-          key: desktop-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('cmake/BuildDesktopSDK.cmake', 'cmake/DesktopSDK.cmake') }}
+          key: desktop-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('cmake/BuildDesktopSDK.cmake', 'cmake/DesktopSDK.cmake', 'cmake/DesktopVTK.cmake') }}
       - name: Build the static SDK before installing the larger Python wheels
         if: steps.desktop-sdk.outputs.cache-hit != 'true'
         env:

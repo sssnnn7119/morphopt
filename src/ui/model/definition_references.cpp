@@ -5,18 +5,85 @@
 
 namespace morphopt::ui::definition
 {
+    CaseReferences caseReferences(const QJsonObject &document, const QString &termPath, const QString &name)
+    {
+        const auto objective = section(document, "objective");
+        const auto variables = objective + "/params/objective_function/variables";
+        const auto solver = section(document, "solver") + "/params/task_step_list";
+        QStringList paths;
+        for (const auto &id : get(document, variables).toObject().keys())
+        {
+            paths << child(variables, id);
+        }
+        for (const QString &group : {"objective_terms", "metrics_terms"})
+        {
+            const auto path = objective + "/params/" + group;
+            // Erase from the end, preserving the paths of surviving array entries.
+            for (int i = get(document, path).toArray().size() - 1; i >= 0; --i)
+            {
+                paths << child(path, QString::number(i));
+            }
+        }
+        CaseReferences result;
+        for (const auto &path : paths)
+        {
+            const auto term = get(document, path);
+            QSet<QString> references;
+            for (const auto &key : {"step", "step_name"})
+            {
+                if (term[key].isString())
+                {
+                    references.insert(term[key].toString());
+                }
+            }
+            for (const auto &key : {"steps", "case_names"})
+            {
+                for (const auto &id : term[key].toArray())
+                {
+                    references.insert(id.toString());
+                }
+            }
+            if (path == termPath || (!name.isEmpty() && references.contains(name)))
+            {
+                result.affected << path;
+                result.candidates.unite(references);
+                if (term["id"].isString())
+                {
+                    result.owners.insert(term["id"].toString());
+                }
+            }
+            else
+            {
+                result.retained.unite(references);
+                // A callback can read a case directly even if it is absent from its declared steps.
+                if (term["type"] == "python" && term["source"].isString())
+                {
+                    const auto parsed = inspectCallback(term["source"].toString(), term["function"].toString());
+                    for (const auto &literal : parsed.literals)
+                    {
+                        result.retained.insert(literal.value);
+                    }
+                }
+            }
+        }
+        const auto groups = get(document, solver).toArray();
+        for (const auto &group : groups)
+        {
+            for (const auto &item : group.toArray())
+            {
+                result.retained.insert(item.toString());
+            }
+        }
+        return result;
+    }
+
     QJsonObject remapSurfaces(QJsonObject document, const QString &partPath, int from, int to)
     {
         const auto part = get(document, partPath);
         const auto children = part["children"].toArray();
-        QStringList instances;
         int count = 0;
         for (const QJsonValue item : children)
         {
-            if (item["kind"] == "instance")
-            {
-                instances << item["name"].toString();
-            }
             if (item["kind"] == "surface")
             {
                 ++count;
@@ -113,37 +180,67 @@ namespace morphopt::ui::definition
         {
             document = put(document, path, configs);
         }
-        if (from < 0 || to >= 0)
+        QList<int> oldToNew;
+        const int previousCount = from < 0 ? count - 1 : to < 0 ? count + 1 : count;
+        for (int i = 0; i < previousCount; ++i)
         {
-            return document;
+            oldToNew.append(remap(i));
+        }
+        if (from < 0)
+        {
+            // An appended surface must never inherit a dangling reference to its index.
+            oldToNew.append(-1);
+        }
+        return syncBoundarySets(document, partPath, oldToNew);
+    }
+
+    QJsonObject syncBoundarySets(QJsonObject document, const QString &partPath, const QList<int> &oldToNew)
+    {
+        const auto part = get(document, partPath).toObject();
+        const auto updates = get(document, section(document, "updater") + "/params/geometry").toArray();
+        const auto sets = partSets(part, {}, 0, updates);
+        QSet<QString> instances;
+        for (const QJsonValue item : part["children"].toArray())
+        {
+            if (item["kind"] == "instance")
+            {
+                instances.insert(item["name"].toString());
+            }
+        }
+        const auto resolve = [&](const QString &key, QString name)
+        {
+            static const QRegularExpression surface(R"(^surface_(\d+)_(.+)$)");
+            const auto match = surface.match(name);
+            if (!oldToNew.isEmpty() && match.hasMatch())
+            {
+                const int mapped = oldToNew.value(match.captured(1).toInt(), -1);
+                if (mapped < 0)
+                {
+                    return QStringLiteral("");
+                }
+                name = "surface_" + QString::number(mapped) + "_" + match.captured(2);
+            }
+            // The former first cavity may now be the exterior, which has no offset set.
+            return sets.forField(key).contains(name) ? name : QStringLiteral("");
+        };
+        const auto display = part["params"]["exterior_surface"].toString();
+        if (display != "surface_0_All")
+        {
+            const auto mapped = resolve("exterior_surface", display);
+            document = put(document, partPath + "/params/exterior_surface",
+                           mapped.isEmpty() ? QStringLiteral("surface_0_All") : mapped);
         }
         const auto loadsPath = section(document, "loads") + "/children";
         auto loads = get(document, loadsPath).toArray();
-        const QRegularExpression surface(R"(^surface_(\d+)_(.+)$)");
         for (int i = 0; i < loads.size(); ++i)
         {
             auto params = loads.at(i)["params"].toObject();
-            for (const QString &side : {"", "1", "2"})
+            for (const QString &key : params.keys())
             {
-                if (!instances.contains(params.value("instance_name" + side).toString()))
+                const auto instance = instanceField(key);
+                if (!instance.isEmpty() && instances.contains(params.value(instance).toString()))
                 {
-                    continue;
-                }
-                for (const QString &key : {"surface_name" + side, "set_nodes_name" + side})
-                {
-                    const auto text = params.value(key).toString();
-                    if (text.startsWith("face_"))
-                    {
-                        params[key] = "";
-                    }
-                    const auto match = surface.match(text);
-                    if (!match.hasMatch())
-                    {
-                        continue;
-                    }
-                    const auto mapped = remap(match.captured(1).toInt());
-                    params[key] =
-                        mapped < 0 ? QString() : "surface_" + QString::number(mapped) + "_" + match.captured(2);
+                    params[key] = resolve(key, params.value(key).toString());
                 }
             }
             loads[i] = put(loads.at(i).toObject(), "/params", params);

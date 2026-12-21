@@ -125,6 +125,8 @@ int main(int argc, char **argv)
     SetCurrentProcessExplicitAppUserModelID(L"MorphOpt.MorphOpt");
 #endif
     QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
+    // Keep localized buttons and default actions on the same Qt dialog across platforms.
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     WheelInputFilter wheelFilter;
     app.installEventFilter(&wheelFilter);

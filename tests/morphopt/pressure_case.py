@@ -116,6 +116,14 @@ def positive_ry(states):
     mixed.write_text(json.dumps(task))
     function["expression"] = "negative_ry - positive_ry - positive_ry + negative_ry"
     (folder / "repeated.morph").write_text(json.dumps(task))
+    function["expression"] = "-positive_ry + negative_ry"
+    response = dict(type="displacement", step_name="load_case_2", reference_point_name="RP_1", component="ry")
+    objective["params"]["metrics_terms"] = [dict(response, name="rotation"), dict(response, name="angle")]
+    (folder / "observed.morph").write_text(json.dumps(task))
+    del function["variables"]["negative_ry"]
+    objective["params"]["objective_terms"] = [dict(response, direction="minimize", weight=1.0)]
+    function["expression"] = "-positive_ry + term_0"
+    (folder / "combined.morph").write_text(json.dumps(task))
     model, results = solve(1.0, loads)
     model.save_model(folder / "femodel_1.tfea")
     for result in results:

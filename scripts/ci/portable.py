@@ -34,6 +34,10 @@ def check_portable(source: Path) -> None:
             for path in folder.rglob("*")
             if path.is_file() and {".dll", ".so", ".dylib"}.intersection(path.suffixes)
         ]
+        # The static desktop must not ship shared VTK or MPI runtimes.
+        forbidden = ("libvtk", "vtk", "libmpi", "msmpi", "mpich", "impi.")
+        for library in libraries:
+            assert not library.startswith(forbidden), library
         for name in ("gmsh", "cpgeo"):
             assert any(lib.startswith((name, "lib" + name)) for lib in libraries), name
 
@@ -73,14 +77,20 @@ def check_portable(source: Path) -> None:
             )
             assert "not found" not in trace, trace
             for name, path in re.findall(r"(\S+) => (.+?) \(0x", trace):
+                assert not name.lower().startswith(forbidden), trace
                 local = folder / "lib" / name
                 if local.is_file():
                     assert local.samefile(path), trace
 
         def run(*args: str | Path) -> str:
-            return subprocess.check_output(
-                [desktop, *args], cwd=root, env=env, encoding="utf-8", timeout=45
+            result = subprocess.run(
+                [desktop, *args], cwd=root, env=env, encoding="utf-8", errors="replace",
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45,
             )
+            assert result.returncode == 0, (args, result.returncode, result.stdout)
+            # Gmsh can report an MPI conflict during initialization and still exit successfully.
+            assert "PETSc Error" not in result.stdout, result.stdout
+            return result.stdout
 
         examples = Path(__file__).resolve().parents[2] / "example"
         tasks = sorted(examples.glob("*.morph"))
@@ -100,6 +110,10 @@ def check_portable(source: Path) -> None:
         run("--worker", "preview", request, preview)
         mesh = json.loads(preview.read_bytes())
         assert mesh["vertices"] and mesh["triangles"] and len(set(mesh["tags"])) == 6
+
+        box = root / "box.step"
+        run("--worker", "cad-step", request, box)
+        assert b"MANIFOLD_SOLID_BREP" in box.read_bytes()
 
         # Only the test process uses Python to create this octahedral checkpoint.
         points = np.vstack((np.eye(3), -np.eye(3)))

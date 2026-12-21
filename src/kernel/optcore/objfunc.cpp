@@ -100,7 +100,8 @@ namespace morphopt
         std::vector<double> contributions;
         this->m_metrics = Json::object();
         at::Tensor gradient;
-        if (m_python.empty())
+        this->m_value = 0.;
+        if (m_function)
         {
             torchfea::api::StaticSensitivityAnalyzer analyzer(p_definition);
             for (const auto &result : p_results)
@@ -137,7 +138,7 @@ namespace morphopt
             gradient =
                 to_aten(analyzer.get_jacobian_sensitivity(m_steps, m_loads, to_torchfea(design), bind, objective));
         }
-        else
+        if (!m_python.empty())
         {
             if (!m_python_worker)
             {
@@ -148,14 +149,21 @@ namespace morphopt
             detail::require(model.get_model_hash() == p_definition.get_model_hash(),
                             "Design mapping changed the solved model");
             auto result = m_python_worker->evaluate(*this, p_folder, p_step, model, p_results, variables, design);
-            gradient = std::move(result.m_gradient);
-            this->m_value = 0.;
-            for (const auto &[op, name] : this->m_terms)
+            gradient = gradient.defined() ? gradient + result.m_gradient : std::move(result.m_gradient);
+            contributions.resize(m_terms.size());
+            for (std::size_t i = 0; i < m_terms.size(); ++i)
             {
-                const auto value = result.m_values.at(name);
-                const double term = op == '-' ? -value : value;
-                contributions.push_back(term);
-                this->m_value += term;
+                const auto &[op, name] = m_terms[i];
+                if (m_python.contains(name) || m_displacements.contains(name))
+                {
+                    const auto value = result.m_values.at(name);
+                    contributions[i] = op == '-' ? -value : value;
+                    this->m_value += contributions[i];
+                }
+            }
+            for (const auto &name : m_metric_names)
+            {
+                m_metrics[name] = result.m_values.at("#" + name);
             }
         }
         detail::require(std::isfinite(m_value) && gradient.sizes() == design.sizes() &&

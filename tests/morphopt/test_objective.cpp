@@ -255,6 +255,25 @@ int main(int p_argc, char **p_argv)
         const auto twice = repeated.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
         const auto &metrics = repeated.m_objfun.m_metrics;
         const auto &base = native.m_objfun.m_metrics;
+        for (const auto *file : {"observed.morph", "combined.morph"})
+        {
+            auto task = morphopt::TaskParser(folder / file).parse();
+            const auto gradient = task.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
+            const auto &row = task.m_objfun.m_metrics;
+            if (row.size() != 4 || row.begin().key() != "rotation" || row.at("angle") != base.at("objective_1") ||
+                row.at("objective_0") != base.at("objective_0") || row.at("objective_1") != base.at("objective_1") ||
+                std::abs(task.m_objfun.m_value - native.m_objfun.m_value) > 1e-10)
+            {
+                throw std::runtime_error("Incorrect mixed objective or metric order");
+            }
+            for (const auto &item : a)
+            {
+                if (!at::allclose(gradient[item.key()], item.value(), 1e-7, 1e-10))
+                {
+                    throw std::runtime_error("Mixed objective gradient mismatch for " + item.key());
+                }
+            }
+        }
         if (std::abs(repeated.m_objfun.m_value - 2 * native.m_objfun.m_value) > 1e-10 || metrics.size() != 4 ||
             metrics.at("objective_0") != base.at("objective_1") ||
             metrics.at("objective_1") != base.at("objective_0") ||

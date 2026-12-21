@@ -21,7 +21,7 @@ namespace morphopt::ui
     {
     public:
         HistoryExport(QWidget *parent, Viewport *view, const QString &directory, int step, int last, bool chinese,
-                      const QString &component, bool singleFrame);
+                      const QStringList &componentPath, bool singleFrame);
         ~HistoryExport() override;
         int first() const;
         int last() const;
@@ -52,7 +52,7 @@ namespace morphopt::ui
         QSpinBox *m_fontSize;
         QLabel *m_preview, *m_error;
         std::function<bool()> m_components, m_inp;
-        void components(int step, int last, const QString &initial);
+        void components(int step, int last, const QStringList &initial);
         void inp(int step, int last);
         void resizeEvent(QResizeEvent *) override;
         bool eventFilter(QObject *object, QEvent *event) override;

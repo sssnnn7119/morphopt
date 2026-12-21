@@ -21,6 +21,7 @@ set(archive_sources
     src/kernel/postprocess/sample.cpp
     src/kernel/postprocess/step_export.cpp
     src/kernel/utils/bsp_basis.cpp
+    src/kernel/utils/bsp_solid.cpp
     src/kernel/utils/gmsh.cpp
     src/kernel/utils/npz_reader.cpp
     src/kernel/utils/platform.cpp

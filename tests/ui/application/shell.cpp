@@ -15,6 +15,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
@@ -36,6 +37,7 @@
 #include <QTimer>
 #include <QVTKOpenGLNativeWidget.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 
@@ -57,6 +59,7 @@ int main(int argc, char **argv) try
 {
     using namespace morphopt::ui;
     QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
     const auto args = app.arguments();
@@ -228,8 +231,8 @@ int main(int argc, char **argv) try
     checkRunning();
     waitForSolver("run", solver, console);
     const QString original = history->directory();
-    auto components = options->findItems("actuator", Qt::MatchContains);
-    check(!components.empty(), "No actuator option in results");
+    auto components = options->findItems("Design variables", Qt::MatchExactly);
+    check(components.size() == 1, "Expected a single design variables page");
     options->setCurrentItem(components.first());
     auto *viewport = stack->currentWidget()->findChild<Viewport *>();
     if (!viewport)
@@ -239,7 +242,17 @@ int main(int argc, char **argv) try
     check(tabs->currentIndex() == 1 && original.startsWith(QFileInfo(scratch.path()).canonicalFilePath() + "/") &&
               history->iteration() == 1 && viewport && viewport->layerCount() > 0,
           "Missing first saved result");
+    check(run->sizeHint().width() == stop->sizeHint().width() &&
+              run->width() >= run->fontMetrics().horizontalAdvance(run->text()) + 12,
+          "Continue and stop buttons must fit the full label at the same width");
     render("initial-result");
+    if (show)
+    {
+        const auto labels = bar->findChildren<QLabel *>();
+        check(std::ranges::any_of(labels, [](QLabel *label) {
+                  return label->property("toolbarContext").toBool() && label->text().endsWith("Iteration 1");
+              }), "A long result name hid the iteration number");
+    }
 
     auto *exportButton = history->findChild<QPushButton *>("exportHistory");
     check(exportButton && !exportButton->menu(), "Expected the history export dialog");
@@ -265,6 +278,8 @@ int main(int argc, char **argv) try
     resume(false);
     check(history->directory() == original && history->lastIteration() == 2 && history->iteration() == 2,
           "Resume did not append the second iteration");
+    check(options->currentItem()->text() == "Design variables" && viewport->layerCount() > 0,
+          "Appending iterations discarded the design view");
     render("resumed-result");
     resume(true);
     const auto branch = history->directory();
@@ -313,14 +328,14 @@ int main(int argc, char **argv) try
           "Selecting an editable case changed the visible layers");
     fields->setCurrentIndex(fields->findData("S_Mises"));
     check(solve->isEnabled() && loads->rowCount() > 0 && fieldView->layerCount() > 0, "Missing solver data");
-    auto *parameter = loads->cellWidget(0, 3)->findChild<QLineEdit *>();
+    auto *parameter = loads->cellWidget(0, 1)->findChild<QLineEdit *>();
     check(parameter, "Missing load editor");
     const auto edited = " " + parameter->text();
     parameter->setText(edited);
     parameter->textEdited(edited);
     check(!fields->isEnabled(), "Edited loads still expose stale results");
     analysis->setLanguage(true);
-    check(loads->cellWidget(0, 3)->findChild<QLineEdit *>()->text() == edited && !fields->isEnabled(),
+    check(loads->cellWidget(0, 1)->findChild<QLineEdit *>()->text() == edited && !fields->isEnabled(),
           "Changing language discarded unsolved edits");
     analysis->setLanguage(false);
     solve->click();
@@ -335,6 +350,16 @@ int main(int argc, char **argv) try
     check(before == savedResult(), "Independent analysis modified the archived solution");
     render("analysis");
 
+    auto *follow = history->findChild<QCheckBox *>("followLatest");
+    follow->setChecked(false);
+    const auto selected = cases->currentItem()->text(0);
+    resume(false);
+    check(history->directory() == branch && history->lastIteration() == 3 && history->iteration() == 2 &&
+              !follow->isChecked() && stack->currentWidget() == analysis && cases->topLevelItemCount() == 3 &&
+              cases->currentItem()->text(0) == selected && fieldView->layerCount() == 2 &&
+              fields->currentData() == "S_Mises",
+          "Appending to the current result discarded a pinned iteration, visible layers or a private solution");
+
     // A loaded result also restores its archived definition in the editor.
     tabs->setCurrentIndex(0);
     verifyDefinition();
@@ -344,6 +369,17 @@ int main(int argc, char **argv) try
     run->click();
     checkRunning();
     check(solver->waitForStarted(5000), "The cancellable run never started");
+    QTimer::singleShot(0, &window,
+                       []
+                       {
+                           auto *question = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                           if (question && question->button(QMessageBox::Cancel))
+                           {
+                               question->button(QMessageBox::Cancel)->click();
+                           }
+                       });
+    stop->click();
+    checkRunning();
     QTimer::singleShot(0, &window,
                        []
                        {
@@ -366,7 +402,11 @@ int main(int argc, char **argv) try
     script.write("from pathlib import Path\n"
                  "assert Path.cwd().resolve() == Path(__file__).resolve().parent\n"
                  "Path('archive/log/morphopt.log').write_text('Before the first step')\n"
-                 "print('Result: archive')\n");
+                 "print('    nested detail')\n"
+                 "print('progress 1\\rprogress 2')\n"
+                 "print('Iter    loss   Total')\n"
+                 "print('\\x1b[1AIter loss Total')\n"
+                 "print('\\x1b[?25l   \\x1b[32mResult: archive\\x1b[0m\\x1b[?25h')\n");
     script.close();
     auto *fileMenu = window.menuBar()->actions().first()->menu();
     QAction *openScript = nullptr;
@@ -389,6 +429,10 @@ int main(int argc, char **argv) try
     openScript->trigger();
     check(!openScript->isEnabled(), "A second script could replace an active run");
     waitForSolver("-u", solver, console);
+    const auto outputText = console->toPlainText();
+    check(outputText.contains("    nested detail") && !outputText.contains("progress 1") &&
+              outputText.contains("progress 2") && outputText.count("Total") == 1 && !outputText.contains('\x1b'),
+          "External script output lost indentation or duplicated terminal redraws: " + outputText);
     check(history->directory() == QFileInfo("script folder/archive").canonicalFilePath() &&
               history->lastIteration() == 0,
           "The new script inherited iteration progress or resolved its result relative to the desktop");

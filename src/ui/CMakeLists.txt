@@ -3,12 +3,12 @@ if(MORPHOPT_STATIC_UI)
     include("${PROJECT_SOURCE_DIR}/cmake/DesktopSDK.cmake")
 endif()
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets OpenGLWidgets Svg)
-find_package(VTK 9.3 CONFIG REQUIRED COMPONENTS
-    eigen CommonCore CommonDataModel CommonTransforms FiltersCore FiltersGeneral
-    FiltersGeometry FiltersSources FiltersExtraction InteractionStyle InteractionWidgets
-    IOXML IOGeometry RenderingAnnotation RenderingCore RenderingFreeType
-    RenderingLabel RenderingOpenGL2 GUISupportQt)
+include("${PROJECT_SOURCE_DIR}/cmake/DesktopVTK.cmake")
+find_package(VTK 9.3 CONFIG REQUIRED COMPONENTS ${morphopt_vtk_components})
 if(MORPHOPT_STATIC_UI)
+    if(TARGET VTK::mpi)
+        message(FATAL_ERROR "The desktop SDK requires VTK_USE_MPI=OFF to avoid conflicts with Gmsh's PETSc.")
+    endif()
     foreach(library IN ITEMS Qt6::Core VTK::CommonCore)
         get_target_property(kind ${library} TYPE)
         if(NOT kind STREQUAL "STATIC_LIBRARY")
@@ -25,6 +25,9 @@ target_compile_features(morphopt_desktop PUBLIC cxx_std_20)
 target_include_directories(morphopt_desktop PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(morphopt_desktop PUBLIC Qt6::Widgets Qt6::OpenGLWidgets Qt6::Svg ${VTK_LIBRARIES}
     morphopt_archive libzip::zip PRIVATE Gmsh::gmsh)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(morphopt_desktop INTERFACE "LINKER:--as-needed")
+endif()
 qt_add_resources(morphopt_desktop "desktop" PREFIX "/" BASE resources FILES resources/assets/morphopt.svg)
 qt_add_resources(morphopt_desktop "theme" PREFIX "/" FILES theme/desktop.qss theme/colors.json)
 qt_add_resources(morphopt_desktop "definitions" PREFIX "/" FILES model/definitions.json)

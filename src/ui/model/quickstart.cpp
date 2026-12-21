@@ -157,8 +157,7 @@ namespace morphopt::ui::definition
                 }
                 else
                 {
-                    const auto index =
-                        QStringList{"ux", "uy", "uz", "rx", "ry", "rz"}.indexOf(term["component"].toString());
+                    const auto index = displacementComponents.indexOf(term["component"].toString());
                     source += "    start, _ = assembly.get_rgc_slice('RP_tip')\n    response = "
                               "assembly.gc_to_rgc(state.gc)[start + " +
                               QString::number(index) + "]\n";
@@ -505,7 +504,9 @@ namespace morphopt::ui::definition
         }
         if (contact)
         {
-            result = put(result, objective, contactObjective(get(result, path).toArray()));
+            auto params = contactObjective(get(result, path).toArray());
+            params["metrics_terms"] = metrics;
+            result = put(result, objective, params);
         }
         return result;
     }

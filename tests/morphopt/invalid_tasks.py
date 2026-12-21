@@ -43,6 +43,17 @@ if __name__ == "__main__":
     check(task, "Missing Python file")
     variable["file"] = str(script.resolve())
     check(task)
+    settings = nodes["objective"]["params"]
+    response = dict(type="displacement", step_name="load_case_1", reference_point_name="RP_1", component="ry")
+    settings["metrics_terms"] = [dict(response, name="angle")]
+    check(task)
+    settings["objective_terms"] = [dict(response, direction="minimize", weight=2.0)]
+    objective["expression"] = "+objective - term_0"
+    check(task)
+    settings["metrics_terms"][0]["name"] = "objective_1"
+    check(task, "Duplicate metric: objective_1")
+    del settings["metrics_terms"], settings["objective_terms"]
+    objective["expression"] = "objective"
     variable["source"] = script.read_text(encoding="utf-8")
     check(task, "exactly one of file or source")
     del variable["file"]

@@ -23,7 +23,9 @@
 #include <QScrollBar>
 #include <QTableWidget>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QTabWidget>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -32,6 +34,40 @@
 namespace morphopt::ui
 {
     using namespace definition;
+
+    namespace
+    {
+        // The task format accepts a scalar for a single Ogden term.
+        QJsonArray sequence(const QJsonValue &value)
+        {
+            return value.isDouble() ? QJsonArray{value} : value.toArray();
+        }
+    }
+
+    void DefinitionEditor::setInputValid(QLineEdit *line, bool valid)
+    {
+        const bool invalid = !valid;
+        if (m_invalidInputs.contains(line) == invalid)
+        {
+            return;
+        }
+        if (valid)
+        {
+            m_invalidInputs.remove(line);
+        }
+        else
+        {
+            const auto message = t("%1: invalid input. The previous value is still stored.",
+                                   "%1 输入无效，仍保留上次有效值。").arg(line->accessibleName());
+            m_invalidInputs.insert(line, {m_path, message});
+        }
+        line->setProperty("invalid", invalid);
+        line->style()->unpolish(line);
+        line->style()->polish(line);
+        line->update();
+        updateIssues();
+        emit issuesChanged();
+    }
 
     void DefinitionEditor::editPage()
     {
@@ -48,7 +84,7 @@ namespace morphopt::ui
         const auto kind = data["kind"].toString();
         const auto type = typeName(data.toObject());
         const auto params = m_path + "/params";
-        const auto caption = m_tree->currentItem() ? m_tree->currentItem()->text(0) : QString("—");
+        const auto caption = m_tree->currentItem() ? m_tree->currentItem()->text(0) : t("Model definition", "模型定义");
         const auto objectiveRoot = section(m_document, "objective");
         const bool objectivePage =
             !objectiveRoot.isEmpty() && (m_path == objectiveRoot || m_path.startsWith(objectiveRoot + "/params/"));
@@ -110,21 +146,37 @@ namespace morphopt::ui
         }
         else if (propertyPage)
         {
-            auto *inner = new QScrollArea;
-            inner->setWidgetResizable(true);
-            auto *body = new QWidget;
-            inner->setWidget(body);
-            m_form->addWidget(inner, 1);
-            auto *form = new QFormLayout(body);
-            form->setContentsMargins(8, 4, 8, 4);
-            form->setVerticalSpacing(6);
+            auto *hint = new QLabel(m_path.isEmpty()
+                                        ? t("Select an item in the model tree to edit its settings.",
+                                            "在左侧模型树中选择要编辑的项目。")
+                                        : t("Select geometry, loads and boundary conditions, or materials in the model tree.",
+                                            "在左侧模型树中选择几何、载荷与边界条件或材料。"));
+            hint->setProperty("textRole", "muted");
+            hint->setWordWrap(true);
+            m_form->addWidget(hint);
         }
-        if (!managed && !propertyPage && kind != "solver" && mode != "updater")
+        if (!managed && kind != "solver" && mode != "updater")
         {
             m_form->addStretch();
         }
+        if (!m_selectedSet.kind.isEmpty())
+        {
+            auto *sets = page->findChild<QTreeWidget *>("partSets");
+            if (!sets || !sets->currentItem())
+            {
+                const auto previous = m_selectedSet.part;
+                m_selectedSet = {};
+                emit partSetSelected(previous, {}, {});
+            }
+        }
         m_scroll->setWidget(page);
         m_scroll->verticalScrollBar()->setValue(pos);
+        if (!m_invalidInputs.isEmpty())
+        {
+            m_invalidInputs.clear();
+            updateIssues();
+            emit issuesChanged();
+        }
     }
 
     void DefinitionEditor::objectFields(QFormLayout *form, const QString &path, const QString &family,
@@ -190,6 +242,15 @@ namespace morphopt::ui
                 }
                 continue;
             }
+            if (type == "VolFrac" && key == "elementname")
+            {
+                const auto block = object[key].toString();
+                form->addRow(t("Element block", "单元集"),
+                             new QLabel(block.isEmpty()
+                                            ? t("Select a block in the SIMP material", "请先在 SIMP 材料中选择单元集")
+                                            : block));
+                continue;
+            }
             if (type == "StepImport" && object.contains("data") && key == "file")
             {
                 form->addRow(t("STEP file", "STEP 文件"), button(t("Replace embedded model…", "替换内嵌模型…"),
@@ -214,6 +275,12 @@ namespace morphopt::ui
             {
                 info["familyType"] = type;
             }
+            if (object["material_model"] == "Ogden" && (key == "mu" || key == "alpha"))
+            {
+                info["type"] = "vecN";
+                info["help"] = QJsonArray{"Each Ogden term pairs a modulus μ with an exponent α.",
+                                          "每个 Ogden 项由一个剪切模量 μ 和一个指数 α 配对组成。"};
+            }
             field(form, child(path, key), label(f["label"]), info);
         }
         for (const auto &key : extra)
@@ -233,13 +300,16 @@ namespace morphopt::ui
         }
         const auto type = info["type"].toString();
         auto *text = new QLabel(caption);
-        text->setToolTip(label(info["help"]) + "\n" + key);
+        const auto help = label(info["help"]);
+        const auto parameter = info["key"].toString(key);
+        text->setToolTip(t("Parameter: ", "参数名：") + parameter + (help.isEmpty() ? QString() : "\n" + help));
         text->setTextFormat(Qt::PlainText);
 
         auto add = [&](QWidget *control)
         {
             control->setObjectName(key);
             control->setToolTip(text->toolTip());
+            control->setAccessibleName(caption);
             text->setBuddy(control);
             form->addRow(text, control);
         };
@@ -254,20 +324,28 @@ namespace morphopt::ui
         }
         if (type == "dofs")
         {
-            auto *bar = new QHBoxLayout;
-            int i = 0;
-            for (const auto &axis : {"X", "Y", "Z", "Rx", "Ry", "Rz"})
+            auto *group = new QWidget;
+            auto *bar = new QHBoxLayout(group);
+            bar->setContentsMargins(0, 0, 0, 0);
+            const QStringList axes{"X", "Y", "Z", "Rx", "Ry", "Rz"};
+            const auto size = info["size"].toInt(6);
+            for (int i = 0; i < size; ++i)
             {
-                auto *box = new QCheckBox(axis);
+                auto *box = new QCheckBox(axes.at(i));
+                box->setAccessibleName(caption + " · " + axes.at(i));
+                if (!i)
+                {
+                    group->setFocusProxy(box);
+                }
                 box->setChecked(value.toArray().contains(i));
                 bar->addWidget(box);
                 connect(box, &QCheckBox::toggled, this,
-                        [this, path, value, i](bool on)
+                        [this, path, value, i, size](bool on)
                         {
                             auto current = get(m_document, path);
                             auto selected = (current.isUndefined() ? value : current).toArray();
                             QJsonArray result;
-                            for (int j = 0; j < 6; ++j)
+                            for (int j = 0; j < size; ++j)
                             {
                                 if (j == i ? on : selected.contains(j))
                                 {
@@ -276,10 +354,9 @@ namespace morphopt::ui
                             }
                             change(path, result);
                         });
-                ++i;
             }
             bar->addStretch();
-            form->addRow(text, bar);
+            add(group);
             return;
         }
         if (type == "file" || type == "folder")
@@ -287,6 +364,9 @@ namespace morphopt::ui
             auto *bar = new QHBoxLayout;
             auto *line = new QLineEdit(value.toString());
             line->setObjectName(key);
+            line->setAccessibleName(caption);
+            line->setToolTip(text->toolTip());
+            text->setBuddy(line);
             auto update = [this, path, key](const QString &next)
             {
                 if (key != "mesh_file")
@@ -322,9 +402,11 @@ namespace morphopt::ui
             auto *browse = button("…",
                                   [=, this]
                                   {
-                                      const auto file =
-                                          type == "folder" ? FileDialog::getExistingDirectory(this, caption, m_base)
-                                                           : FileDialog::getOpenFileName(this, caption, m_base, filter);
+                                      const auto start =
+                                          line->text().isEmpty() ? m_base : QDir(m_base).absoluteFilePath(line->text());
+                                      const auto file = type == "folder"
+                                                            ? FileDialog::getExistingDirectory(this, caption, start)
+                                                            : FileDialog::getOpenFileName(this, caption, start, filter);
                                       if (!file.isEmpty())
                                       {
                                           const auto relative = QDir(m_base).relativeFilePath(file);
@@ -332,7 +414,8 @@ namespace morphopt::ui
                                           update(relative);
                                       }
                                   });
-            browse->setText("…");
+            browse->setToolTip(t("Browse…", "浏览…"));
+            browse->setAccessibleName(t("Browse for ", "浏览") + caption);
             browse->setFixedWidth(type == "folder" ? 30 : 28);
             bar->addWidget(browse);
             if (type == "file" && info.isEmpty())
@@ -364,6 +447,7 @@ namespace morphopt::ui
         const auto current = get(m_document, path.section('/', 0, -2));
         const auto parts = get(m_document, section(m_document, "geometry") + "/children").toArray();
         QJsonObject selectedPart;
+        const auto instanceKey = instanceField(key);
         if (key == "part_name")
         {
             namesList = names(m_document, "part");
@@ -403,7 +487,7 @@ namespace morphopt::ui
         }
         else if (key == "component")
         {
-            namesList = {"ux", "uy", "uz", "rx", "ry", "rz"};
+            namesList = displacementComponents;
         }
         else if (key == "direction")
         {
@@ -417,11 +501,9 @@ namespace morphopt::ui
                 namesList << entry.name;
             }
         }
-        else if (key.startsWith("surface_name") || key == "set_nodes_name" || key == "elementname" ||
-                 key == "element_name" || (key == "exterior_surface" && type == "combo"))
+        else if (!instanceKey.isEmpty() || key == "elementname" || (key == "exterior_surface" && type == "combo"))
         {
-            const QString side = key.endsWith("1") ? "1" : key.endsWith("2") ? "2" : "";
-            const auto instance = current["instance_name" + side].toString();
+            const auto instance = current[instanceKey].toString();
             if (key == "exterior_surface")
             {
                 selectedPart = get(m_document, path.section('/', 0, -3)).toObject();
@@ -445,10 +527,8 @@ namespace morphopt::ui
             }
             if (!selectedPart.isEmpty())
             {
-                const auto sets = partSets(selectedPart, m_base, faceCount(selectedPart));
-                namesList = key == "set_nodes_name"     ? sets.nodes
-                            : key.startsWith("element") ? sets.elements
-                                                        : sets.surfaces;
+                const auto updates = get(m_document, section(m_document, "updater") + "/params/geometry").toArray();
+                namesList = partSets(selectedPart, m_base, faceCount(selectedPart), updates).forField(key);
             }
         }
         if (type == "combo" && info["default"] == "" && !choices.contains(""))
@@ -468,9 +548,13 @@ namespace morphopt::ui
             const bool objectiveChoice = key == "component" || key == "direction" || key == "step" ||
                                          key == "step_name" || key == "reference_point" ||
                                          key == "reference_point_name";
-            combo->setEditable(key != "obj_name" && !objectiveChoice && type == "combo" &&
+            const bool setChoice = !instanceKey.isEmpty() && typeName(selectedPart) != "INPPart";
+            const bool reference = key.startsWith("rp_name") || key.startsWith("instance_name") || key == "obj_name" ||
+                                   key == "input_id" || key == "object_id" || key == "tool_id";
+            combo->setEditable(!reference && !setChoice && !objectiveChoice && type == "combo" &&
                                info["editable"].toBool(true));
-            combo->setMinimumWidth(0);
+            combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            combo->setMinimumContentsLength(12);
             combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             if (objectiveChoice && key != "direction")
             {
@@ -490,6 +574,12 @@ namespace morphopt::ui
                 else if (!name.isEmpty() && (key.startsWith("instance_name") || key == "obj_name"))
                 {
                     name += " [Instance]";
+                }
+                else if (name.isEmpty() && (setChoice || key.startsWith("instance_name") || key.startsWith("rp_name") ||
+                                            key.endsWith("_id") || key == "part_name" || key == "inp_part_name" ||
+                                            key == "exterior_surface"))
+                {
+                    name = t("Select %1", "请选择%1").arg(caption);
                 }
                 else if (key == "obj_name")
                 {
@@ -522,7 +612,8 @@ namespace morphopt::ui
                 }
                 else if (key == "elementname" && name.isEmpty())
                 {
-                    name = t("Select all", "全选");
+                    name = current["type"] == "SIMP_BSPFieldMaterials" ? t("Select an element block", "选择单元集")
+                                                                       : t("Select all", "全选");
                 }
                 else if (key.startsWith("element") && selectedPart.value("params")["mesh_order"].toInt() == 2)
                 {
@@ -549,7 +640,16 @@ namespace morphopt::ui
             combo->setCurrentIndex(index);
             if (index < 0)
             {
-                combo->setEditText(value.toVariant().toString());
+                if (!combo->isEditable())
+                {
+                    const auto raw = value.toVariant().toString();
+                    combo->setPlaceholderText(raw.isEmpty() ? t("Select %1", "请选择%1").arg(caption)
+                                                            : t("Invalid selection · %1", "无效选择 · %1").arg(raw));
+                }
+                else
+                {
+                    combo->setEditText(value.toVariant().toString());
+                }
             }
             connect(combo, &QComboBox::currentIndexChanged, this,
                     [=, this](int row)
@@ -579,6 +679,35 @@ namespace morphopt::ui
                             }
                             change(target, params, true);
                         }
+                        else if (key.startsWith("instance_name"))
+                        {
+                            const auto target = path.section('/', 0, -2);
+                            auto params = get(m_document, target).toObject();
+                            params[key] = next;
+                            for (const QString &field : params.keys())
+                            {
+                                if (instanceField(field) == key)
+                                {
+                                    params[field] = "";
+                                }
+                            }
+                            change(target, params, true);
+                        }
+                        else if (key == "part_name" && current["type"] == "SIMP_BSPFieldMaterials")
+                        {
+                            const auto target = path.section('/', 0, -2);
+                            const auto id = get(m_document, target.section('/', 0, -2))["name"].toString();
+                            change(target, assignSimpPart(get(m_document, target).toObject(), next.toString(), id),
+                                   true);
+                        }
+                        else if (key == "part_name" && current["type"] == "HomogeneousMaterial")
+                        {
+                            const auto target = path.section('/', 0, -2);
+                            auto material = get(m_document, target).toObject();
+                            material[key] = next;
+                            material["elementname"] = "";
+                            change(target, material, true);
+                        }
                         else if (key == "material_model")
                         {
                             const auto target = path.section('/', 0, -2);
@@ -590,6 +719,10 @@ namespace morphopt::ui
                                 {
                                     updated[id] = material[id];
                                 }
+                            }
+                            if (updated.value("mu").isArray() && next != "Ogden")
+                            {
+                                updated["mu"] = updated.value("mu").toArray().at(0).toDouble(.482);
                             }
                             updated["type"] = info["familyType"];
                             updated["material_model"] = next;
@@ -610,9 +743,8 @@ namespace morphopt::ui
                         else
                         {
                             change(path, next,
-                                   key.startsWith("instance_name") || key == "direction" || key == "kind" ||
-                                       key == "part_name" || key == "obj_name" || key == "obj_type" ||
-                                       key == "mesh_order" || key.endsWith("_id"));
+                                   key == "direction" || key == "kind" || key == "part_name" || key == "mesh_order" ||
+                                       key.endsWith("_id"));
                         }
                     });
             if (combo->isEditable())
@@ -628,15 +760,90 @@ namespace morphopt::ui
             const bool variable = type == "vecN" || key == "mu";
             const bool integer = info["ints"].toBool();
             const bool strings = info["item_type"] == "str";
-            auto entries = value.toArray();
+            auto entries = sequence(value);
+            const auto length = type.mid(3).toInt();
+            if (length > 0)
+            {
+                // Display all axes of a malformed import and repair the vector on its first edit.
+                const auto initial = info["default"].toArray();
+                while (entries.size() < length)
+                {
+                    entries.append(initial.at(entries.size()).toDouble());
+                }
+                while (entries.size() > length)
+                {
+                    entries.removeLast();
+                }
+            }
             const auto labels = info["components"].toArray();
-            int columns = qMin(key == "bounding_box" ? 2 : 3, static_cast<int>(entries.size()));
+            const int columns = qBound(1, static_cast<int>(entries.size()), key == "bounding_box" ? 2 : 3);
             auto *box = new QWidget;
+            box->setProperty("sequencePath", path);
             auto *layout = new QVBoxLayout(box);
             layout->setContentsMargins(0, 0, 0, 0);
             auto *grid = new QGridLayout;
             grid->setSpacing(6);
             layout->addLayout(grid);
+            const auto resize = [this, path, key, strings, entries](int index)
+            {
+                const auto target = path.section('/', 0, -2);
+                auto params = get(m_document, target).toObject();
+                auto array = sequence(params.value(key));
+                if (!params.contains(key))
+                {
+                    array = entries;
+                }
+                const bool adding = index < 0;
+                if (params.value("material_model") == "Ogden")
+                {
+                    const auto other = key == "mu" ? QStringLiteral("alpha") : QStringLiteral("mu");
+                    auto paired = sequence(params.value(other));
+                    // Keep complete pairs together, but allow unequal imported lists to be repaired.
+                    if (array.size() == paired.size())
+                    {
+                        if (adding)
+                        {
+                            paired.append(other == "alpha" ? 2. : 0.);
+                        }
+                        else
+                        {
+                            paired.removeAt(index);
+                        }
+                        params[other] = paired;
+                    }
+                }
+                if (adding)
+                {
+                    array.append(strings ? QJsonValue("") : QJsonValue(key == "alpha" ? 2. : 0.));
+                }
+                else
+                {
+                    array.removeAt(index);
+                }
+                params[key] = array;
+                change(target, params, true);
+                if (adding)
+                {
+                    for (auto *group : m_scroll->widget()->findChildren<QWidget *>(key))
+                    {
+                        if (group->property("sequencePath").toString() == path)
+                        {
+                            const auto edits = group->findChildren<QLineEdit *>();
+                            if (!edits.isEmpty())
+                            {
+                                auto *last = edits.last();
+                                QTimer::singleShot(0, last,
+                                                   [last]
+                                                   {
+                                                       last->setFocus();
+                                                       last->selectAll();
+                                                   });
+                            }
+                            break;
+                        }
+                    }
+                }
+            };
             for (int i = 0; i < entries.size(); ++i)
             {
                 auto *item = new QVBoxLayout;
@@ -649,6 +856,10 @@ namespace morphopt::ui
                                                                         : entry.toVariant().toString());
                 line->setMinimumWidth(64);
                 line->setAccessibleName(title);
+                if (!i)
+                {
+                    box->setFocusProxy(line);
+                }
                 heading->setBuddy(line);
                 row->addWidget(line, 1);
                 connect(line, &QLineEdit::textEdited, this,
@@ -657,30 +868,26 @@ namespace morphopt::ui
                             bool ok = false;
                             double number = integer ? s.toInt(&ok) : s.toDouble(&ok);
                             ok = strings || (ok && std::isfinite(number));
-                            line->setStyleSheet(ok ? "" : "border:1px solid #c7656b");
+                            setInputValid(line, ok);
                             if (!ok)
                             {
                                 return;
                             }
                             auto array = get(m_document, path).toArray(entries);
-                            if (i >= array.size())
+                            if (array.size() != entries.size())
                             {
-                                return;
+                                array = entries;
                             }
                             array[i] = strings ? QJsonValue(s) : QJsonValue(number);
                             change(path, array);
                         });
                 if (variable)
                 {
-                    row->addWidget(action(
-                        "×",
-                        [this, path, entries, i]
-                        {
-                            auto array = get(m_document, path).toArray(entries);
-                            array.removeAt(i);
-                            change(path, array, true);
-                        },
-                        true));
+                    auto *remove = action("×", [resize, i] { resize(i); }, true);
+                    remove->setToolTip(t("Delete ", "删除") + title);
+                    remove->setAccessibleName(remove->toolTip());
+                    remove->setEnabled(current["material_model"] != "Ogden" || entries.size() > 1);
+                    row->addWidget(remove);
                 }
                 item->addLayout(row);
                 grid->addLayout(item, i / columns, i % columns);
@@ -688,13 +895,21 @@ namespace morphopt::ui
             }
             if (variable)
             {
-                layout->addWidget(action(t("Add", "添加"),
-                                         [this, path, entries, strings]
-                                         {
-                                             auto array = get(m_document, path).toArray(entries);
-                                             array.append(strings ? QJsonValue("") : QJsonValue(0.));
-                                             change(path, array, true);
-                                         }));
+                auto *append = action(t("Add", "添加"), [resize] { resize(-1); });
+                append->setAccessibleName(t("Add ", "添加") + caption);
+                layout->addWidget(append);
+            }
+            if (key == "bounding_box" && current["type"] == "SIMP_BSPFieldMaterials")
+            {
+                layout->addWidget(
+                    button(t("Fit to part", "按部件范围填充"),
+                           [this, path]
+                           {
+                               const auto target = path.section('/', 0, -2);
+                               const auto data = get(m_document, target).toObject();
+                               const auto id = get(m_document, target.section('/', 0, -2))["name"].toString();
+                               change(target, assignSimpPart(data, data["part_name"].toString(), id), true);
+                           }));
             }
             add(box);
             return;
@@ -714,8 +929,9 @@ namespace morphopt::ui
             auto *panel = new QWidget;
             auto *layout = new QVBoxLayout(panel);
             layout->setContentsMargins(8, 8, 8, 8);
-            auto *hint = new QLabel(
-                t("Inter-surface minimum distance  min_distance[i][j]", "表面间最小距离  min_distance[i][j]"));
+            const auto description =
+                t("Inter-surface minimum distance  min_distance[i][j]", "表面间最小距离  min_distance[i][j]");
+            auto *hint = new QLabel(description);
             hint->setProperty("textRole", "muted");
             layout->addWidget(hint);
             auto *table = new QTableWidget(size, size);
@@ -731,50 +947,51 @@ namespace morphopt::ui
             table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
             table->verticalHeader()->setDefaultSectionSize(26);
             table->setMaximumHeight(qMin(440, 40 + 30 * size));
-            auto load = [=](const QJsonArray &rows)
+            const auto display = [](const QJsonValue &entry)
+            { return entry.isString() ? entry.toString() : numberText(entry.toDouble(2.5)); };
+            const auto load = [=](const QJsonArray &rows)
             {
                 const QSignalBlocker block(table);
+                hint->setText(description);
                 for (int r = 0; r < size; ++r)
                 {
                     for (int c = 0; c < size; ++c)
                     {
-                        const auto entry = rows.at(r)[c];
-                        auto *cell = new QTableWidgetItem(entry.isString() ? entry.toString()
-                                                                           : QString::number(entry.toDouble(2.5)));
-                        table->setItem(r, c, cell);
+                        table->setItem(r, c, new QTableWidgetItem(display(rows.at(r)[c])));
                     }
                 }
-            };
-            auto save = [=, this]
-            {
-                QJsonArray matrix;
-                for (int r = 0; r < size; ++r)
-                {
-                    QJsonArray row;
-                    for (int c = 0; c < size; ++c)
-                    {
-                        bool ok = false;
-                        auto number = table->item(r, c)->text().toDouble(&ok);
-                        if (!ok || !std::isfinite(number))
-                        {
-                            return;
-                        }
-                        row.append(number);
-                    }
-                    matrix.append(row);
-                }
-                change(path, matrix);
             };
             load(value.toArray());
-            connect(table, &QTableWidget::cellChanged, this, save);
+            connect(table, &QTableWidget::cellChanged, this,
+                    [=, this](int r, int c)
+                    {
+                        auto *cell = table->item(r, c);
+                        bool ok = false;
+                        const auto number = cell->text().toDouble(&ok);
+                        auto matrix = distanceMatrix(get(m_document, path).toArray(), size).toArray();
+                        auto row = matrix.at(r).toArray();
+                        if (!ok || !std::isfinite(number))
+                        {
+                            const QSignalBlocker block(table);
+                            cell->setText(display(row.at(c)));
+                            hint->setText(t("Enter a finite number. Previous value restored.",
+                                            "请输入有限数值。已恢复上次的值。"));
+                            return;
+                        }
+                        hint->setText(description);
+                        row[c] = number;
+                        matrix[r] = row;
+                        change(path, matrix);
+                    });
             layout->addWidget(table);
             auto *bar = new QHBoxLayout;
             bar->addStretch();
             bar->addWidget(button(t("Reset to default", "全部设为默认"),
-                                  [load, save]
+                                  [this, path, size, load]
                                   {
-                                      load({});
-                                      save();
+                                      const auto matrix = distanceMatrix(QJsonArray{}, size).toArray();
+                                      load(matrix);
+                                      change(path, matrix);
                                   }));
             layout->addLayout(bar);
             popup->setDefaultWidget(panel);
@@ -790,7 +1007,7 @@ namespace morphopt::ui
                     [this, path, line](const QString &s)
                     {
                         const auto parsed = QJsonDocument::fromJson(s.toUtf8());
-                        line->setStyleSheet(!parsed.isNull() ? "" : "border:1px solid #c7656b");
+                        setInputValid(line, !parsed.isNull());
                         if (parsed.isObject())
                         {
                             change(path, parsed.object());
@@ -809,6 +1026,12 @@ namespace morphopt::ui
         connect(line, &QLineEdit::textEdited, this,
                 [=, this](const QString &s)
                 {
+                    if (type == "float" && info["default"].isNull() && s.trimmed().isEmpty())
+                    {
+                        setInputValid(line, true);
+                        change(path, QJsonValue::Null);
+                        return;
+                    }
                     if (!value.isDouble() && type != "float" && type != "int")
                     {
                         change(path, s);
@@ -819,7 +1042,7 @@ namespace morphopt::ui
                     ok = ok && std::isfinite(number) &&
                          (!info.contains("minimum") || number >= info["minimum"].toDouble()) &&
                          (!info.contains("maximum") || number <= info["maximum"].toDouble());
-                    line->setStyleSheet(ok ? "" : "border:1px solid #c7656b");
+                    setInputValid(line, ok);
                     if (ok)
                     {
                         change(path, number);

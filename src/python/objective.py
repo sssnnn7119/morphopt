@@ -199,7 +199,7 @@ def evaluate(request, codes, directory):
 
     # The displacement-only API requires a dependency on a solved GC. The general
     # API also accepts objectives depending exclusively on the design.
-    if columns or not request["displacements"]:
+    if columns or not any(name in request["displacements"] for _, name in request["terms"]):
         gradient = analyzer.get_jacobian_sensitivity(
             request["steps"], columns, design, bind, objective
         )

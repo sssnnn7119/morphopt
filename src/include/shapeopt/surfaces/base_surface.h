@@ -84,7 +84,8 @@ namespace morphopt
         /// Initialize or refresh the surface for the next solve.
         ///
         /// @param[in] p_checkpoint Optional archived control net for the first solve after resume.
-        virtual void reinitialize(const fs::path &p_checkpoint = {}) = 0;
+        /// @param[in] p_mesh_size Target FE spacing for surfaces meshed from a BRep.
+        virtual void reinitialize(const fs::path &p_checkpoint = {}, double p_mesh_size = 0.) = 0;
 
         /// Refresh this registered follower after its source has been sampled.
         ///

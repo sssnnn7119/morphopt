@@ -146,8 +146,11 @@ namespace morphopt::ui
                         [this](const auto &text)
                         {
                             auto cursor = textCursor();
-                            cursor.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor,
-                                                completer->completionPrefix().size());
+                            const auto prefix = completer->completionPrefix();
+                            if (!prefix.isEmpty())
+                            {
+                                cursor.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, prefix.size());
+                            }
                             cursor.insertText(text);
                             setTextCursor(cursor);
                         });
@@ -157,6 +160,10 @@ namespace morphopt::ui
             void changeEvent(QEvent *event) override
             {
                 QPlainTextEdit::changeEvent(event);
+                if (event->type() == QEvent::FontChange)
+                {
+                    setTabStopDistance(fontMetrics().horizontalAdvance(" ") * 4);
+                }
                 if (event->type() == QEvent::PaletteChange && colors)
                 {
                     colors->rehighlight();
@@ -172,55 +179,35 @@ namespace morphopt::ui
                     event->ignore();
                     return;
                 }
-                const bool force = key == Qt::Key_Space && event->modifiers().testFlag(Qt::ControlModifier);
-                if (key == Qt::Key_Tab || key == Qt::Key_Backtab)
+                const auto modifiers = event->modifiers();
+                const bool control = modifiers.testFlag(Qt::ControlModifier);
+                const bool force = key == Qt::Key_Space && control;
+                if (!control && (key == Qt::Key_Tab || key == Qt::Key_Backtab))
                 {
-                    const bool dedent = key == Qt::Key_Backtab || event->modifiers().testFlag(Qt::ShiftModifier);
-                    auto cursor = textCursor();
-                    if (!cursor.hasSelection() && !dedent)
-                    {
-                        cursor.insertText("    ");
-                    }
-                    else
-                    {
-                        int first = document()->findBlock(cursor.selectionStart()).blockNumber();
-                        int last = document()
-                                       ->findBlock(qMax(cursor.selectionStart(), cursor.selectionEnd() - 1))
-                                       .blockNumber();
-                        cursor.beginEditBlock();
-                        for (int row = first; row <= last; ++row)
-                        {
-                            const auto block = document()->findBlockByNumber(row);
-                            cursor.setPosition(block.position());
-                            if (dedent)
-                            {
-                                const auto indent =
-                                    QRegularExpression("^[ \\t]{0,4}").match(block.text()).capturedLength();
-                                if (indent > 0)
-                                {
-                                    cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, indent);
-                                    cursor.removeSelectedText();
-                                }
-                            }
-                            else
-                            {
-                                cursor.insertText("    ");
-                            }
-                        }
-                        cursor.endEditBlock();
-                    }
+                    indentLines(key == Qt::Key_Backtab || modifiers.testFlag(Qt::ShiftModifier));
                     return;
                 }
-                if ((key == Qt::Key_Enter || key == Qt::Key_Return) && !textCursor().hasSelection())
+                if (!control && (key == Qt::Key_Enter || key == Qt::Key_Return) && !textCursor().hasSelection())
                 {
-                    const auto line = textCursor().block().text();
-                    const auto spaces = QRegularExpression("^\\s*").match(line).captured();
-                    insertPlainText("\n" + spaces + (line.trimmed().endsWith(':') ? "    " : ""));
+                    auto cursor = textCursor();
+                    const auto line = cursor.block().text();
+                    const auto spaces = QRegularExpression("^[ \\t]*").match(line).captured();
+                    cursor.beginEditBlock();
+                    cursor.insertText("\n" + spaces + (line.trimmed().endsWith(':') ? "    " : ""));
+                    cursor.endEditBlock();
+                    setTextCursor(cursor);
                     return;
                 }
                 if (!force)
                 {
                     QPlainTextEdit::keyPressEvent(event);
+                    const auto text = event->text();
+                    if ((modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) ||
+                        (text != "." && text != "_" && (text.isEmpty() || !text.front().isLetterOrNumber())))
+                    {
+                        completer->popup()->hide();
+                        return;
+                    }
                 }
                 const auto cursor = textCursor();
                 const auto line = cursor.block().text().left(cursor.positionInBlock());
@@ -263,6 +250,56 @@ namespace morphopt::ui
             }
 
         private:
+            void indentLines(bool dedent)
+            {
+                auto cursor = textCursor();
+                const bool selected = cursor.hasSelection();
+                if (!selected && !dedent)
+                {
+                    insertPlainText("    ");
+                    return;
+                }
+                const auto first = document()->findBlock(cursor.selectionStart());
+                // A selection ending at column zero does not include that last line.
+                const auto last = document()->findBlock(cursor.selectionEnd() - (selected ? 1 : 0));
+                static const QRegularExpression whitespace("^[ \\t]+");
+                cursor.beginEditBlock();
+                for (auto block = first; block.isValid(); block = block.next())
+                {
+                    cursor.setPosition(block.position());
+                    if (dedent)
+                    {
+                        const auto text = block.text();
+                        auto count = whitespace.match(text).capturedLength();
+                        if (!selected || text.startsWith("    "))
+                        {
+                            count = qMin<qsizetype>(4, count);
+                        }
+                        if (count > 0)
+                        {
+                            cursor.setPosition(block.position() + count, QTextCursor::KeepAnchor);
+                            cursor.removeSelectedText();
+                        }
+                    }
+                    else
+                    {
+                        cursor.insertText("    ");
+                    }
+                    if (block == last)
+                    {
+                        break;
+                    }
+                }
+                cursor.endEditBlock();
+                if (selected)
+                {
+                    // Keep whole lines selected so consecutive Tab and Shift+Tab act on the same block.
+                    cursor.setPosition(first.position());
+                    cursor.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
+                    setTextCursor(cursor);
+                }
+            }
+
             QCompleter *completer;
             QStringListModel *model;
             PythonColors *colors = nullptr;
