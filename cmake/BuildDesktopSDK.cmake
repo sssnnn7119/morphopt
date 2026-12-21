@@ -43,7 +43,19 @@ endfunction()
 
 set(qt_flags -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DQT_BUILD_BENCHMARKS=OFF -DQT_BUILD_DOCS=OFF)
 set(platform_flags)
-if(UNIX AND NOT APPLE)
+set(vtk_flags)
+if(WIN32)
+    # Qt's offscreen plugin needs FreeType. Link both toolkits to one static
+    # copy because their bundled builds define overlapping internal symbols.
+    build_sdk(freetype "https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz"
+        0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
+        -DFT_DISABLE_ZLIB=ON -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON
+        -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON)
+    file(COPY "${SDK_BUILD}/sources/freetype-2.13.3/docs/FTL.TXT"
+        DESTINATION "${SDK_PREFIX}/share/licenses/FreeType")
+    list(APPEND platform_flags -DFEATURE_system_freetype=ON)
+    list(APPEND vtk_flags -DVTK_MODULE_USE_EXTERNAL_VTK_freetype=ON)
+elseif(UNIX AND NOT APPLE)
     list(APPEND platform_flags -DFEATURE_xcb=ON -DFEATURE_glib=OFF -DFEATURE_eglfs=OFF
         -DFEATURE_linuxfb=OFF -DFEATURE_vnc=OFF)
 endif()
@@ -56,7 +68,7 @@ build_sdk(qtsvg "${qt_url}/qtsvg-everywhere-src-${qt_version}.tar.xz"
     db76aa3358cbbe6fce7da576ff4669cb9801920188c750d3b12783bbe97026e2 ${qt_flags})
 build_sdk(vtk "https://www.vtk.org/files/release/9.6/VTK-${vtk_version}.tar.gz"
     aed12cec12a9609179bf66329070266627ca64244a10856a452b2a17ffb04a1d
-    -DVTK_BUILD_TESTING=OFF -DVTK_BUILD_EXAMPLES=OFF -DVTK_WRAP_PYTHON=OFF -DVTK_ENABLE_REMOTE_MODULES=OFF
+    ${vtk_flags} -DVTK_BUILD_TESTING=OFF -DVTK_BUILD_EXAMPLES=OFF -DVTK_WRAP_PYTHON=OFF -DVTK_ENABLE_REMOTE_MODULES=OFF
     -DVTK_GROUP_ENABLE_Rendering=DONT_WANT -DVTK_GROUP_ENABLE_StandAlone=DONT_WANT
     -DVTK_QT_VERSION=6 -DVTK_MODULE_ENABLE_VTK_GUISupportQt=YES -DVTK_MODULE_ENABLE_VTK_IOXML=YES
     -DVTK_MODULE_ENABLE_VTK_IOGeometry=YES -DVTK_MODULE_ENABLE_VTK_RenderingAnnotation=YES

@@ -45,6 +45,8 @@ subprocess.run(
         "build/ci",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBUILD_TESTING=ON",
+        # Reuse the standalone desktop build, which explicitly disabled the kernel.
+        "-DMORPHOPT_BUILD_KERNEL=ON",
         "-DMORPHOPT_BUILD_UI=ON",
         "-DMORPHOPT_STATIC_UI=ON",
         *(f"-D{key}={path.as_posix()}" for key, path in paths.items()),

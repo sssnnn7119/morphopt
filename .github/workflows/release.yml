@@ -77,6 +77,7 @@ jobs:
             os: macos-15
             arch: arm64
     env:
+      MORPHOPT_BUILD_DIRECTORY: ${{ github.workspace }}/build/ci
       MORPHOPT_UI_SDK: ${{ github.workspace }}/build/desktop-sdk/install
       QT_QPA_PLATFORM: offscreen
       MPLBACKEND: Agg
@@ -136,6 +137,8 @@ jobs:
         if: steps.desktop-sdk.outputs.cache-hit != 'true'
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "3"
+          # Qt 6.9 Cocoa requires a deployment target below 15. Keep the app and wheel at 15.
+          MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '14.0' || '' }}
         shell: python
         run: |
           import os
@@ -190,7 +193,6 @@ jobs:
         run: cmake --build build/ci
       - name: Package the tested build
         env:
-          MORPHOPT_BUILD_DIRECTORY: ${{ github.workspace }}/build/ci
           CMAKE_ARGS: -DBUILD_TESTING=ON -DMORPHOPT_BUILD_UI=ON -DMORPHOPT_STATIC_UI=ON
         run: python -m build --wheel --no-isolation --outdir wheels
       - name: Check Linux ABI and repair the wheel

@@ -61,7 +61,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/DesktopRuntime.cmake")
 if(MORPHOPT_STATIC_UI)
     install(FILES "${PROJECT_SOURCE_DIR}/thirdparty/desktop/Qt.txt"
         DESTINATION licenses COMPONENT morphopt)
-    install(DIRECTORY "${MORPHOPT_UI_SDK}/share/licenses/VTK"
+    install(DIRECTORY "${MORPHOPT_UI_SDK}/share/licenses/"
         DESTINATION licenses COMPONENT morphopt)
 endif()
 

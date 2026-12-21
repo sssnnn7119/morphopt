@@ -89,11 +89,9 @@ namespace morphopt::ui
         m_context->setProperty("textRole", "muted");
         m_context->setMinimumWidth(0);
         m_context->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        m_context->installEventFilter(this);
         m_header->addWidget(m_context);
         m_status = new QLabel;
         m_status->setMinimumWidth(0);
-        m_status->installEventFilter(this);
         m_status->setProperty("textRole", "muted");
         m_header->addWidget(m_status, 1);
         m_issues = new QToolButton;
@@ -157,6 +155,9 @@ namespace morphopt::ui
         content->setStretchFactor(1, 1);
         content->setSizes({700, 180});
         m_stack->addWidget(content);
+        // Adding labels to the layout can deliver events before the results page exists.
+        m_context->installEventFilter(this);
+        m_status->installEventFilter(this);
         connect(m_clear, &QPushButton::clicked, m_console, &QPlainTextEdit::clear);
         m_process = new QProcess(this);
         configureJob(m_process);
