@@ -18,6 +18,8 @@
 #include <QFontComboBox>
 #include <QJsonDocument>
 #include <QMouseEvent>
+#include <QPointingDevice>
+#include <QTouchEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QSlider>
@@ -33,6 +35,7 @@
 #include <vtkRenderer.h>
 #include <vtkRendererCollection.h>
 
+#include <array>
 #include <cmath>
 #include <stdexcept>
 
@@ -182,9 +185,11 @@ int main(int argc, char **argv)
             QApplication::sendEvent(target, &mouse);
         };
         QString pickedName, pickedPart;
+        int picks = 0;
         const auto pickConnection = QObject::connect(&viewport, &Viewport::facePicked,
                                                      [&](const QString &name, const QString &part)
                                                      {
+                                                         ++picks;
                                                          pickedName = name;
                                                          pickedPart = part;
                                                      });
@@ -275,11 +280,69 @@ int main(int argc, char **argv)
         sendMouse(canvas, QEvent::MouseButtonPress, QPointF(4, 4));
         sendMouse(canvas, QEvent::MouseButtonRelease, QPointF(4, 4));
         app.processEvents();
-        QObject::disconnect(pickConnection);
         if (!pickedName.isEmpty() || !pickedPart.isEmpty())
         {
             throw std::runtime_error("Picking the background did not clear both the face and the part");
         }
+
+        QPointingDevice screen("Touchscreen", 101, QInputDevice::DeviceType::TouchScreen,
+                               QPointingDevice::PointerType::Finger, QInputDevice::Capability::Position, 5, 0);
+        const auto finger = [&](int id, QEventPoint::State state, QPointF offset)
+        {
+            const auto global = canvas->mapToGlobal(center + offset);
+            return QEventPoint(id, state, canvas->window()->mapFromGlobal(global), global);
+        };
+        const auto touch = [&](QEvent::Type type, const QList<QEventPoint> &points)
+        {
+            QTouchEvent event(type, &screen, Qt::NoModifier, points);
+            QApplication::sendEvent(canvas, &event);
+            app.processEvents();
+        };
+        picks = 0;
+        touch(QEvent::TouchBegin, {finger(1, QEventPoint::Pressed, {})});
+        touch(QEvent::TouchEnd, {finger(1, QEventPoint::Released, {})});
+        if (!canvas->testAttribute(Qt::WA_AcceptTouchEvents) || picks != 1 || pickedName != "surface_0_Head" ||
+            pickedPart != "actuator")
+        {
+            throw std::runtime_error("A tap must pick the same cap as a mouse click exactly once");
+        }
+        touch(QEvent::TouchBegin, {finger(2, QEventPoint::Pressed, {-65, 0})});
+        touch(QEvent::TouchUpdate, {finger(2, QEventPoint::Updated, {35, 25})});
+        touch(QEvent::TouchEnd, {finger(2, QEventPoint::Released, {35, 25})});
+        if (picks != 1 || std::abs(camera->GetDirectionOfProjection()[2] + 1.) < 1e-5)
+        {
+            throw std::runtime_error("Dragging one finger must orbit without picking");
+        }
+
+        view->activated(6);
+        const auto scale = camera->GetParallelScale();
+        const auto focalY = camera->GetFocalPoint()[1];
+        touch(QEvent::TouchBegin, {finger(3, QEventPoint::Pressed, {-40, 0})});
+        touch(QEvent::TouchUpdate,
+              {finger(3, QEventPoint::Stationary, {-40, 0}), finger(4, QEventPoint::Pressed, {40, 0})});
+        touch(QEvent::TouchUpdate,
+              {finger(3, QEventPoint::Updated, {-80, 35}), finger(4, QEventPoint::Updated, {80, 35})});
+        if (camera->GetParallelScale() >= scale || std::abs(camera->GetFocalPoint()[1] - focalY) < 1e-5)
+        {
+            throw std::runtime_error("A moving pinch must zoom and pan together");
+        }
+        const auto pose = [camera]
+        {
+            const auto *eye = camera->GetPosition();
+            return std::array{eye[0], eye[1], eye[2], camera->GetParallelScale()};
+        };
+        const auto pinched = pose();
+        touch(QEvent::TouchUpdate,
+              {finger(3, QEventPoint::Released, {-80, 35}), finger(4, QEventPoint::Stationary, {80, 35})});
+        touch(QEvent::TouchCancel, {});
+        touch(QEvent::TouchBegin, {finger(5, QEventPoint::Pressed, {-90, -45})});
+        touch(QEvent::TouchCancel, {});
+        QObject::disconnect(pickConnection);
+        if (picks != 1 || pose() != pinched)
+        {
+            throw std::runtime_error("Changing fingers or cancelling a gesture must not move the camera or pick");
+        }
+        view->activated(6);
     }
     viewport.showPartSet("actuator", "surface", "surface_0_Head");
     if (!viewport.message().contains("Surface set: surface_0_Head"))

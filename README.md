@@ -28,6 +28,8 @@ For task editing and result inspection, extract the inner desktop archive (`.zip
 
 You can edit and save tasks with external assets, preview CAD and INP parts, inspect saved displacements and stresses, and export geometry, tables and animations. Python objectives can be edited without executing them. Set `MORPHOPT_PYTHON` to an interpreter for full syntax checks. The standalone editor checks the callback name and supports template insertion without an interpreter.
 
+On a touchscreen, drag one finger to orbit the model. Use two fingers to pan, pinch to zoom around their midpoint, or twist to rotate the view. Double-tap to fit the model. These gestures also work in the animation preview. In the main viewport, press and hold for the context menu. Tap a face in the task editor to select it, or tap the background to clear the selection. In the fly-through window, drag one finger to look around and double-tap to reset the camera.
+
 When exporting iteration history, choose MP4 (H.264) for a solid background or GIF for optional transparency. The complete GIF frame shares 256 palette entries, including one reserved for transparency when enabled. You can choose the color bar font and size and toggle the color bar and axes independently.
 
 The desktop enables optimization, resume and new finite element solves when it finds the `morphopt` engine beside the desktop executable or at `MORPHOPT_EXECUTABLE`. These operations require a configured solver environment. The standard Python installation includes both programs.

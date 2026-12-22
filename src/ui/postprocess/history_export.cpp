@@ -3,6 +3,7 @@
 #include "fea_archive.h"
 #include "application/kernel.h"
 #include "visualization/viewport.h"
+#include "visualization/camera_gestures.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -32,7 +33,6 @@
 #include <QXmlStreamReader>
 
 #include <vtkCamera.h>
-#include <vtkMatrix4x4.h>
 #include <vtkRenderer.h>
 #include <vtkRendererCollection.h>
 #include <vtkRenderWindow.h>
@@ -308,6 +308,8 @@ namespace morphopt::ui
         auto caption = new QLabel(zh ? "视角预览 · 拖动旋转，Shift + 拖动平移，滚轮缩放"
                                      : "Camera preview · drag to rotate, Shift + drag to pan, scroll to zoom");
         caption->setWordWrap(true);
+        caption->setToolTip(zh ? "单指旋转，双指平移、捏合缩放或扭转，双击适应窗口。"
+                               : "Drag to orbit, use two fingers to pan, pinch or twist, and double-tap to fit.");
         header->addWidget(caption, 1);
         auto fit = new QPushButton(zh ? "适应窗口" : "Fit view");
         header->addWidget(fit);
@@ -344,6 +346,9 @@ namespace morphopt::ui
         if (c->renderer)
         {
             auto cam = c->renderer->GetActiveCamera();
+            auto *gestures = new CameraGestures(m_preview, cam);
+            connect(gestures, &CameraGestures::changed, this, &HistoryExport::preview);
+            connect(gestures, &CameraGestures::doubleTapped, fit, &QPushButton::click);
             c->original->DeepCopy(cam);
             auto rgb = c->renderer->GetBackground();
             c->color = QColor::fromRgbF(rgb[0], rgb[1], rgb[2]);
@@ -576,21 +581,7 @@ namespace morphopt::ui
             m_drag += delta;
             if (mouse->modifiers() & Qt::ShiftModifier)
             {
-                const auto m = cam->GetViewTransformMatrix();
-                double p[3], f[3];
-                double scale = 2 *
-                               (cam->GetParallelProjection()
-                                    ? cam->GetParallelScale()
-                                    : cam->GetDistance() * tan(qDegreesToRadians(cam->GetViewAngle() / 2))) /
-                               m_preview->height();
-                for (int i = 0; i < 3; i++)
-                {
-                    double d = scale * (m->GetElement(1, i) * delta.y() - m->GetElement(0, i) * delta.x());
-                    p[i] = cam->GetPosition()[i] + d;
-                    f[i] = cam->GetFocalPoint()[i] + d;
-                }
-                cam->SetPosition(p);
-                cam->SetFocalPoint(f);
+                CameraGestures::transform(cam, m_preview->size(), m_drag - delta, m_drag);
             }
             else
             {

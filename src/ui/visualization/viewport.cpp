@@ -2,6 +2,7 @@
 
 #include "scene.h"
 #include "cad.h"
+#include "camera_gestures.h"
 #include "settings.h"
 #include "application/kernel.h"
 
@@ -469,6 +470,36 @@ namespace morphopt::ui
                 canvas->setRenderWindow(window);
                 vtkNew<vtkInteractorStyleTrackballCamera> interaction;
                 canvas->interactor()->SetInteractorStyle(interaction);
+                auto *gestures = new CameraGestures(canvas, renderer->GetActiveCamera());
+                connect(fly, &QAction::toggled, gestures, &CameraGestures::setFlight);
+                connect(gestures, &CameraGestures::changed, q,
+                        [this]
+                        {
+                            renderer->ResetCameraClippingRange();
+                            render();
+                        });
+                connect(gestures, &CameraGestures::tapped, q,
+                        [this](QPointF point)
+                        {
+                            if (!fly->isChecked() && mode == Mode::Definition)
+                            {
+                                pick(point);
+                            }
+                        });
+                connect(gestures, &CameraGestures::doubleTapped, q,
+                        [this]
+                        {
+                            if (flightReset)
+                            {
+                                flightReset->click();
+                            }
+                            else
+                            {
+                                fitCamera();
+                            }
+                        });
+                connect(gestures, &CameraGestures::held, q,
+                        [this, menu](QPointF point) { menu->popup(canvas->mapToGlobal(point.toPoint())); });
                 axes->SetOrientationMarker(marker);
                 axes->SetDefaultRenderer(renderer);
                 axes->SetInteractor(canvas->interactor());
@@ -831,7 +862,9 @@ namespace morphopt::ui
             preset->setToolTip(tr("显示预设", "View preset"));
             fit->setText(tr("适应窗口", "Fit to window"));
             fit->setToolTip(
-                tr("Home 适应窗口，方向键旋转，+ / − 缩放", "Home to fit, arrow keys to orbit, + / − to zoom"));
+                tr("Home 适应窗口，方向键旋转，+ / − 缩放\n单指旋转，双指平移、捏合缩放或扭转，双击适应窗口，长按打开菜单。",
+                   "Home to fit, arrow keys to orbit, + / − to zoom\nDrag to orbit, use two fingers to pan, pinch or "
+                   "twist, double-tap to fit and hold for the menu."));
             showLayers->setText(tr("图层", "Layers"));
             parallel->setText(tr("平行投影", "Parallel projection"));
             fly->setText(tr("漫游 (WASD / QE)", "Fly (WASD / QE)"));
@@ -1282,10 +1315,11 @@ namespace morphopt::ui
             }
             layout->addWidget(snapshot, 1);
             auto *footer = new QHBoxLayout;
-            auto *hint = new QLabel(tr("WASD 水平移动（高度不变），Q/E "
-                                       "下降/上升；按住鼠标左键拖动转向，松开停止；Shift 加速，R 复位，Esc 关闭。",
-                                       "WASD move horizontally (constant height), Q/E down/up; hold and drag the left "
-                                       "mouse button to look, release to stop; Shift faster, R reset, Esc close."));
+            auto *hint = new QLabel(tr("WASD 水平移动，Q/E 下降或上升。按住鼠标左键或单指拖动转向。"
+                                       "Shift 加速，R 或双击触屏复位，Esc 关闭。",
+                                       "WASD moves horizontally, Q/E moves down or up. Drag with the left mouse button "
+                                       "or one finger to look around. Shift speeds up, R or a double-tap resets the "
+                                       "view, and Esc closes it."));
             hint->setWordWrap(true);
             footer->addWidget(hint, 1);
             auto *reset = new QPushButton(tr("复位视角", "Reset view"));
@@ -3037,18 +3071,7 @@ namespace morphopt::ui
             }
             if (s.fly->isChecked() && s.pressedButton == Qt::LeftButton && mouse->buttons().testFlag(Qt::LeftButton))
             {
-                auto *cam = s.renderer->GetActiveCamera();
-                const auto *direction = cam->GetDirectionOfProjection();
-                const auto *eye = cam->GetPosition();
-                constexpr double angle = std::numbers::pi / 180.;
-                const auto yaw = std::atan2(direction[1], direction[0]) - delta.x() * .2 * angle;
-                const auto pitch = std::clamp(std::asin(std::clamp(direction[2], -1., 1.)) - delta.y() * .2 * angle,
-                                              -89. * angle, 89. * angle);
-                const auto distance = cam->GetDistance();
-                cam->SetFocalPoint(eye[0] + distance * std::cos(yaw) * std::cos(pitch),
-                                   eye[1] + distance * std::sin(yaw) * std::cos(pitch),
-                                   eye[2] + distance * std::sin(pitch));
-                cam->SetViewUp(0., 0., 1.);
+                CameraGestures::lookAround(s.renderer->GetActiveCamera(), delta);
                 s.renderer->ResetCameraClippingRange();
                 s.press = mouse->position();
                 s.render();
