@@ -2523,9 +2523,9 @@ namespace morphopt::ui
         const auto params = node["params"].toObject();
         const auto type = params["type"].toString();
         Scene scene;
-        if (type == "mesh_surface")
+        if (node["kind"] == "surface")
         {
-            scene = meshScene(QDir(baseDirectory).absoluteFilePath(params["path_stl"].toString()), {}, 0.);
+            scene.layers.append(boundarySurface(params, baseDirectory, 0));
         }
         else
         {

@@ -174,7 +174,16 @@ namespace
         surface->save(path);
         auto restored = BspSurface::initialize_cylinder("boundary", true, 4., 16., 1.);
         restored->reinitialize(path);
+        auto imported = BspSurface::initialize_from_file("imported", false, path, 1.3);
         fs::remove(path);
+        imported->reinitialize();
+        if (imported->m_is_updatable || imported->m_rows != surface->m_rows ||
+            imported->m_columns != surface->m_columns || imported->m_degree != surface->m_degree ||
+            !imported->m_initial_controls.equal(surface->m_controls))
+        {
+            throw std::runtime_error("Imported BSP must use the archived control net as the new fairness reference");
+        }
+        check_shell(*imported, 3.);
         if (!surface->m_initial_controls.equal(original) || !restored->m_initial_controls.equal(original) ||
             !restored->m_controls.equal(surface->m_controls))
         {

@@ -1,4 +1,5 @@
 #include "utils/bsp_solid.h"
+#include "utils/bsp_archive.h"
 
 #include "utils/gmsh.h"
 #include "utils/validation.h"
@@ -137,18 +138,7 @@ namespace morphopt::detail
                         std::vector<std::array<double, 3>> &p_nodes, std::vector<std::array<int32_t, 3>> &p_faces)
     {
         require(std::isfinite(p_mesh_size) && p_mesh_size > 0, "Invalid BSP mesh size");
-        require(p_degree > 0 && p_rows > p_degree && p_columns > p_degree, "Invalid B-spline dimensions");
-        // Match the clamped and periodic knots stored by BspSurface::save.
-        std::vector<double> axial(p_rows + p_degree + 1), angular(p_columns + 2 * p_degree + 1);
-        for (int i = -p_degree; i <= p_rows; ++i)
-        {
-            axial[i + p_degree] = std::clamp(double(i) / (p_rows - p_degree), 0., 1.);
-        }
-        for (int j = -p_degree; j <= p_columns + p_degree; ++j)
-        {
-            angular[j + p_degree] = double(j) / p_columns;
-        }
-
+        const auto [axial, angular] = uniform_bsp_knots(p_rows, p_columns, p_degree);
         const gmsh::Session session;
         const int solid = add_bsp_solid(p_controls, p_rows, p_columns, p_degree, axial, angular);
         call(gmshModelMeshSetOutwardOrientation, solid);

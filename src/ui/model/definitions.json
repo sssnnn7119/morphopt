@@ -307,6 +307,24 @@
             ],
             "class": "CPGEOSurface"
         },
+        "bsp_file": {
+            "label": ["B-spline surface from file", "从文件读取 B 样条曲面"],
+            "fields": [
+                {"key": "file", "type": "file", "default": "", "label": ["Initial surface", "初始曲面"], "filter": "B-spline (*.npz *.NPZ)"},
+                {"key": "is_updatable", "type": "bool", "default": true, "label": ["Include in shape updates", "参与形状更新"]},
+                {"key": "seed_size", "type": "float", "default": 1.4, "label": ["Surface sampling spacing", "曲面采样间距"], "minimum": 0.0001}
+            ],
+            "class": "BspSurface"
+        },
+        "cpgeo_file": {
+            "label": ["CPGEO surface from file", "从文件读取 CPGEO 曲面"],
+            "fields": [
+                {"key": "file", "type": "file", "default": "", "label": ["Initial surface", "初始曲面"], "filter": "CPGEO (*.cpgeo *.CPGEO)"},
+                {"key": "is_updatable", "type": "bool", "default": true, "label": ["Include in shape updates", "参与形状更新"]},
+                {"key": "seed_size", "type": "float", "default": 1.4, "label": ["Surface sampling spacing", "曲面采样间距"], "minimum": 0.0001}
+            ],
+            "class": "CPGEOSurface"
+        },
         "mesh_surface": {
             "label": ["Mesh surface", "网格曲面"],
             "fields": [
@@ -562,6 +580,7 @@
                 {"key": "N", "type": "float", "default": 10.0, "label": ["N", "Arruda-Boyce N"]},
                 {"key": "alpha", "type": "vecN", "default": [2.0], "label": ["alpha", "Ogden alpha"]},
                 {"key": "simp_ratio_min", "type": "float", "default": 1e-07, "label": ["Minimum material stiffness ratio", "最小材料刚度比例"], "help": ["Lower stiffness ratio simp_ratio_min. The actual ratio is simp_ratio_min + (1 − simp_ratio_min) × RAMP(sigmoid(design field)).", "材料刚度比例下限 simp_ratio_min；实际比例为 simp_ratio_min + (1 − simp_ratio_min) × RAMP(sigmoid(设计场))。"]},
+                {"key": "file", "type": "file", "default": "", "label": ["Field file", "初始场文件"], "filter": "SIMP (*.npz *.NPZ)", "help": ["Load control values, bounds, grid size and degree from a saved SIMP field.", "从 SIMP 场文件读取控制值、设计域、网格尺寸和次数。"]},
                 {"key": "bounding_box", "type": "vec6", "default": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "label": ["Design bounds", "设计域边界框"], "components": [["X minimum", "X 最小值"], ["X maximum", "X 最大值"], ["Y minimum", "Y 最小值"], ["Y maximum", "Y 最大值"], ["Z minimum", "Z 最小值"], ["Z maximum", "Z 最大值"]], "help": ["Field bounding box [xmin,xmax,ymin,ymax,zmin,zmax].", "设计域边界框 [xmin, xmax, ymin, ymax, zmin, zmax]。"]},
                 {"key": "simp_field_resolution", "type": "float", "default": 0.5, "label": ["Field resolution", "密度场分辨率"], "help": ["Density-field resolution.", "密度场分辨率。"]},
                 {"key": "degree", "type": "int", "default": 2, "label": ["B-spline degree", "B 样条次数"], "help": ["Polynomial degree of the B-spline basis for the density design field.", "密度设计场 B 样条基函数的多项式次数 degree。"]},
@@ -788,7 +807,7 @@
             "keys": ["Box", "Wedge", "Cylinder", "Sphere", "Cone", "Torus", "StepImport", "Fuse", "Cut", "Intersect", "Translate", "Rotate", "Dilate", "Mirror"]
         },
         "surface": {
-            "keys": ["bsp_cylinder", "cpgeo_cylinder", "cpgeo_sphere", "mesh_surface"]
+            "keys": ["bsp_cylinder", "cpgeo_cylinder", "cpgeo_sphere", "bsp_file", "cpgeo_file", "mesh_surface"]
         },
         "fea_component": {
             "keys": ["Pressure", "ConcentratedForce", "ConcentratedMoment", "Bodyforce", "SpringToGround", "SpringBetweenRPs", "SphericalJoint", "SingleDoFJoint", "PenaltyDoF", "BoundaryCondition", "BoundaryConditionRP", "Couple", "ReferencePoint", "Contact", "ContactSelf"]

@@ -37,6 +37,27 @@ namespace morphopt::ui
 
     namespace
     {
+        // Keep shared parameters when either the material law or the field source changes.
+        QJsonObject materialSettings(const QJsonObject &current, const QString &model, bool fromFile)
+        {
+            const auto type = current["type"].toString();
+            auto params = defaults("material", type, model, fromFile);
+            for (const auto &key : params.keys())
+            {
+                if (current.contains(key))
+                {
+                    params[key] = current[key];
+                }
+            }
+            if (params.value("mu").isArray() && model != "Ogden")
+            {
+                params["mu"] = params.value("mu").toArray().at(0).toDouble(.482);
+            }
+            params["type"] = type;
+            params["material_model"] = model;
+            return params;
+        }
+
         // The task format accepts a scalar for a single Ogden term.
         QJsonArray sequence(const QJsonValue &value)
         {
@@ -188,7 +209,7 @@ namespace morphopt::ui
         {
             descriptions = {descriptions.at(2), descriptions.at(0), descriptions.at(1)};
         }
-        const auto selected = defaults(family, type, object["material_model"].toString());
+        const auto selected = defaults(family, type, object["material_model"].toString(), object.contains("file"));
         auto extra = object.keys();
         for (const auto &key : {"type", "operation_type", "operation_id", "data"})
         {
@@ -198,6 +219,26 @@ namespace morphopt::ui
         {
             auto key = f["key"].toString();
             extra.removeAll(key);
+            if (type == "SIMP_BSPFieldMaterials" && key == "file")
+            {
+                auto *source = new QComboBox;
+                source->setObjectName("initial_field");
+                source->addItems({t("Uniform", "均匀初值"), t("From file", "从文件读取")});
+                source->setCurrentIndex(object.contains("file"));
+                form->addRow(t("Initial field", "初始场"), source);
+                connect(source, &QComboBox::currentIndexChanged, this,
+                        [this, path](int index)
+                        {
+                            const auto current = get(m_document, path).toObject();
+                            auto params = materialSettings(current, current["material_model"].toString(), index == 1);
+                            if (index == 0)
+                            {
+                                const auto id = get(m_document, path.section('/', 0, -2))["name"].toString();
+                                params = assignSimpPart(params, params["part_name"].toString(), id);
+                            }
+                            change(path, params, true);
+                        });
+            }
             if (family == "material" && !selected.contains(key))
             {
                 continue;
@@ -271,10 +312,6 @@ namespace morphopt::ui
                 continue;
             }
             auto info = f.toObject();
-            if (key == "material_model")
-            {
-                info["familyType"] = type;
-            }
             if (object["material_model"] == "Ogden" && (key == "mu" || key == "alpha"))
             {
                 info["type"] = "vecN";
@@ -369,13 +406,13 @@ namespace morphopt::ui
             text->setBuddy(line);
             auto update = [this, path, key](const QString &next)
             {
+                if (get(m_document, path) == next)
+                {
+                    return;
+                }
                 if (key != "mesh_file")
                 {
                     change(path, next);
-                    return;
-                }
-                if (get(m_document, path) == next)
-                {
                     return;
                 }
                 auto params = path.section('/', 0, -2);
@@ -386,7 +423,7 @@ namespace morphopt::ui
                 data["exterior_surface"] = "";
                 change(params, data, true);
             };
-            if (key == "mesh_file")
+            if (key == "mesh_file" || info.contains("filter"))
             {
                 connect(line, &QLineEdit::editingFinished, this, [line, update] { update(line->text()); });
             }
@@ -395,7 +432,8 @@ namespace morphopt::ui
                 connect(line, &QLineEdit::textEdited, this, update);
             }
             bar->addWidget(line, 1);
-            const QString filter = key == "path_stl"              ? "STL (*.stl *.STL)"
+            const QString filter = info.contains("filter")        ? info["filter"].toString()
+                                   : key == "path_stl"            ? "STL (*.stl *.STL)"
                                    : key == "mesh_file"           ? "Abaqus (*.inp *.INP)"
                                    : path.contains("/variables/") ? "Python (*.py)"
                                                                   : "STEP (*.step *.stp *.STEP *.STP)";
@@ -711,22 +749,8 @@ namespace morphopt::ui
                         else if (key == "material_model")
                         {
                             const auto target = path.section('/', 0, -2);
-                            auto material = get(m_document, target).toObject();
-                            auto updated = defaults("material", info["familyType"].toString(), next.toString());
-                            for (const auto &id : updated.keys())
-                            {
-                                if (material.contains(id))
-                                {
-                                    updated[id] = material[id];
-                                }
-                            }
-                            if (updated.value("mu").isArray() && next != "Ogden")
-                            {
-                                updated["mu"] = updated.value("mu").toArray().at(0).toDouble(.482);
-                            }
-                            updated["type"] = info["familyType"];
-                            updated["material_model"] = next;
-                            change(target, updated, true);
+                            const auto material = get(m_document, target).toObject();
+                            change(target, materialSettings(material, next.toString(), material.contains("file")), true);
                         }
                         else if (key == "inp_part_name")
                         {

@@ -1,4 +1,5 @@
 #include "definition.h"
+#include "initial_design.h"
 
 #include <QDir>
 #include <QFile>
@@ -79,8 +80,12 @@ namespace morphopt::ui::definition
         return parts;
     }
 
-    bool hasEndCaps(const QJsonObject &params)
+    bool hasEndCaps(const QJsonObject &params, const QString &base)
     {
+        if (params["type"] == "cpgeo_file" || params["type"] == "bsp_file")
+        {
+            return initialDesign(params, base).hasCaps;
+        }
         return params["type"] == "bsp_cylinder" ||
                (params["type"] == "cpgeo_cylinder" && params["fix_end_caps"].toBool(true));
     }
@@ -205,7 +210,7 @@ namespace morphopt::ui::definition
                 const auto &surface = surfaces.at(i).params;
                 sets.surfaces << prefix + "All";
                 sets.nodes << prefix + "All";
-                if (hasEndCaps(surface))
+                if (hasEndCaps(surface, base))
                 {
                     sets.nodes << prefix + "Bottom" << prefix + "Head";
                 }
@@ -410,7 +415,7 @@ namespace morphopt::ui::definition
         return type.isEmpty() ? group : group[type].toObject();
     }
 
-    QJsonObject defaults(const QString &family, const QString &type, const QString &model)
+    QJsonObject defaults(const QString &family, const QString &type, const QString &model, bool fromFile)
     {
         const auto fields = spec(family, type)["fields"].toArray();
         const auto models = spec("material_parameters", {});
@@ -423,6 +428,13 @@ namespace morphopt::ui::definition
         for (const QJsonValue field : fields)
         {
             const QString key = field["key"].toString();
+            if (type == "SIMP_BSPFieldMaterials" &&
+                (fromFile ? key == "bounding_box" || key == "simp_field_resolution" || key == "degree" ||
+                                key == "initial_ratio"
+                          : key == "file"))
+            {
+                continue;
+            }
             if (family == "material" && !selected.contains(key))
             {
                 bool coefficient = key == "mumax" || key == "kappamax";

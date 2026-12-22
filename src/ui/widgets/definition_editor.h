@@ -37,7 +37,7 @@ namespace morphopt::ui
         const QByteArray &sourceOrder() const { return m_sourceOrder; }
         QJsonObject document() const { return m_document; }
         void replacePart(int index, const QJsonObject &part);
-        void setBaseDirectory(const QString &directory);
+        void setBaseDirectory(const QString &directory, const QJsonObject &savedDocument = {});
         void setLanguage(bool chinese);
         void setDevice(const QString &device);
         void attachPreview(Viewport *view);

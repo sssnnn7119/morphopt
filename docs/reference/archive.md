@@ -22,7 +22,7 @@
 | 路径 | 数据 |
 | --- | --- |
 | `scripts/MAIN_SCRIPT_FOR_RESTART.morph` | 文件任务的有效定义，续算使用该副本 |
-| `scripts/morphopt_assets/` | 任务直接引用的 Python、INP、STL 和 STEP 资产 |
+| `scripts/morphopt_assets/` | 任务直接引用的 Python、INP、STL、STEP 文件及 CPGEO 曲面、BSP 曲面和 SIMP 材料场初始文件 |
 | `scripts/native_task.txt` | C++ 编译任务的标签，续算使用对应算例程序 |
 | `log/history_record.csv` | 每次完整迭代一行，末行决定默认续算起点 |
 | `log/morphopt.log`、`log/torchfea.log` | 优化与有限元求解日志 |

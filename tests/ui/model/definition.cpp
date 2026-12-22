@@ -370,6 +370,30 @@ int main(int argc, char **argv)
             auto *card = scroll->widget()->findChild<QGroupBox *>(body);
             check(card && scroll->widget()->findChild<QGroupBox *>(materials + "/children/1"),
                   "The material page must display both cards");
+            auto *initial = card->findChild<QComboBox *>("initial_field");
+            check(initial && initial->currentIndex() == 0 && !card->findChild<QLineEdit *>("file"),
+                  "SIMP defaults to a uniform field");
+            initial->setCurrentIndex(1);
+            card = scroll->widget()->findChild<QGroupBox *>(body);
+            const auto loaded = get(editor.document(), body + "/params").toObject();
+            check(loaded.contains("file") && !loaded.contains("bounding_box") && !loaded.contains("degree") &&
+                      !loaded.contains("initial_ratio") && !loaded.contains("simp_field_resolution") &&
+                      card->findChild<QLineEdit *>("file") && !editor.issues().empty(),
+                  "File initialization must require a field and hide its archived grid parameters");
+            QTemporaryFile badField(QDir::tempPath() + "/bad-field-XXXXXX.npz");
+            check(badField.open(), "Creating invalid field fixture");
+            badField.write("invalid");
+            badField.close();
+            auto *field = card->findChild<QLineEdit *>("file");
+            field->setText(badField.fileName());
+            field->editingFinished();
+            check(std::ranges::any_of(editor.diagnostics(), [&](const auto &issue) { return issue.first == body; }),
+                  "An invalid SIMP archive must be reported at its material");
+            card->findChild<QComboBox *>("initial_field")->setCurrentIndex(0);
+            card = scroll->widget()->findChild<QGroupBox *>(body);
+            check(!get(editor.document(), body + "/params").toObject().contains("file") &&
+                      get(editor.document(), body + "/params/initial_ratio").isDouble(),
+                  "Returning to a uniform field must restore the grid editor");
             auto *part = card->findChild<QComboBox *>("part_name");
             check(part && part->findData("tube") >= 0, "Missing SIMP part choice");
             part->setCurrentIndex(part->findData("tube"));

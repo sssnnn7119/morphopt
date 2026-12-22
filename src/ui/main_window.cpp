@@ -1000,16 +1000,9 @@ namespace morphopt::ui
         {
             const auto folder = QFileInfo(path).absolutePath();
             const bool temporary = m_base.startsWith(m_inputs.path() + "/");
-            auto doc = m_editor->document();
-            if (portable || temporary)
-            {
-                doc = exportTask(path, doc, m_base, m_editor->sourceOrder(), m_editor->orderedSteps());
-            }
-            else
-            {
-                doc = relocate(doc, m_base, folder);
-                writeJson(path, doc, m_editor->sourceOrder(), m_editor->orderedSteps());
-            }
+            const auto scope = portable || temporary ? AssetScope::All : AssetScope::InitialDesign;
+            const auto doc = exportTask(path, m_editor->document(), m_base, m_editor->sourceOrder(),
+                                        m_editor->orderedSteps(), scope);
             m_path = path;
             m_base = folder;
             if ((portable || temporary) && doc != m_editor->document())
@@ -1019,7 +1012,7 @@ namespace morphopt::ui
             }
             else
             {
-                m_editor->setBaseDirectory(folder);
+                m_editor->setBaseDirectory(folder, doc);
                 m_editor->markSaved();
             }
             updateStatus();

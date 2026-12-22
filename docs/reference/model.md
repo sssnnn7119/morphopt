@@ -42,12 +42,25 @@
 | --- | --- | --- |
 | [cpgeo_cylinder](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `r0`、`length`、`seed_size`、`init_location`、`fix_end_caps`、`perturbation_L` | 初始半径、轴向长度、采样间距、底面中心、端盖固定开关与扰动波长 |
 | [cpgeo_sphere](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `r0`、`seed_size`、`init_location` | 半径、采样间距、球心 |
+| [cpgeo_file](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `file`、`seed_size`、`is_updatable` | 从 `.cpgeo` 读取控制网与约束，依据固定控制点识别圆柱端盖 |
+| [bsp_file](../../src/include/shapeopt/surfaces/bsp_surface.h) | `file`、`seed_size`、`is_updatable` | 从曲面 `.npz` 读取控制网及次数，轴向采用均匀夹持节点，周向采用均匀周期节点 |
 | [bsp_cylinder](../../src/include/shapeopt/surfaces/bsp_surface.h) | `r0`、`length`、`seed_size`、`init_location`、`degree`、`perturbation_L` | 周向周期、轴向夹持的 B 样条圆柱，默认次数为 3 |
 | [mesh_surface](../../src/include/shapeopt/surfaces/mesh_surface.h) | `path_stl` | 固定的 STL 三角面 |
 
 BSP 圆柱的 `seed_size` 指定控制点间距，部件的 `fea_seed_size` 指定有限元网格尺寸。剖分前，周期 B 样条侧壁与两个平面端盖缝合成闭合实体。端盖节点集包含端面内部和轮廓上的节点。侧壁节点通过参数坐标与控制网关联，端盖保持固定。
 
 CPGEO 与 BSP 的 `is_updatable` 默认 `true`，固定 STL 取 `false`。圆柱的 `perturbation_L` 默认 −1。BSP 的周向旋转阶数和轴向周期数参与控制网计数，具体规则见[对称与关联](updaters.md#对称与关联)。
+
+[文件初始化](../guide/model.md#已有设计的复用)沿用存档中的控制网。`seed_size` 为正数，默认 1.4。下例为读取内腔曲面的 `surface.params`。
+
+```json
+{
+  "type": "cpgeo_file",
+  "file": "morphopt_assets/Surface-1_iter-1.cpgeo",
+  "seed_size": 1.0,
+  "is_updatable": true
+}
+```
 
 ## CAD 特征
 
@@ -78,7 +91,12 @@ CPGEO 与 BSP 的 `is_updatable` 默认 `true`，固定 STL 取 `false`。圆柱
 
 [HomogeneousMaterial](../../src/include/optcore/modelparams/materials/homogeneous_material.h) 使用均匀参数，`elementname` 默认为空，覆盖整个部件。`sensitivity` 控制本构参数的灵敏度计算，默认 `false`。
 
-[SIMP_BSPFieldMaterials](../../src/include/simp/simpmaterial.h) 在 `bounding_box = [xmin, xmax, ymin, ymax, zmin, zmax]` 内构建控制场。`simp_field_resolution` 和 `degree` 分别指定控制网尺度与次数。`initial_ratio` 是初始场值。给定插值场值 $x$，令 $r = 1/(1+e^{-x})$，材料比例为
+[SIMP_BSPFieldMaterials](../../src/include/simp/simpmaterial.h) 支持两种控制场初始化方式。两者均由当前任务指定部件、单元集、本构模型、密度和惩罚参数。
+
+- 采用**均匀初值**时，省略 `params.file`，在 `bounding_box = [xmin, xmax, ymin, ymax, zmin, zmax]` 内构建控制场。`simp_field_resolution` 和 `degree` 分别指定控制网尺度与次数，`initial_ratio` 指定控制点初值。
+- 采用**文件初值**时，用 `params.file` 替代上述四个字段，例如 `"file": "morphopt_assets/simp_material_iter_1.npz"`。SIMP 存档的 `bounding_box`、`bsp_size`、`degree` 和 `cps` 分别给出包围盒、各轴控制点数、次数和控制点场值。
+
+给定插值场值 $x$，令 $r = 1/(1+e^{-x})$，材料比例为
 
 $$
 r_{min} + (1-r_{min}) r / (1+p(1-r)).

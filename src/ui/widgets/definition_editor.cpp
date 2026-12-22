@@ -4,6 +4,7 @@
 #include "visualization/viewport.h"
 #include "visualization/scene.h"
 #include "../model/definition.h"
+#include "../model/initial_design.h"
 
 #include <QApplication>
 #include <limits>
@@ -382,24 +383,31 @@ namespace morphopt::ui
         auto document = put(m_document, path, part);
         if (typeName(part).endsWith("BoundaryPart"))
         {
-            document = syncBoundarySets(document, path);
+            document = syncBoundarySets(document, path, {}, m_base);
         }
         commit(document, t("Convert CAD part", "转换 CAD 部件"), path);
     }
 
-    void DefinitionEditor::setBaseDirectory(const QString &directory)
+    void DefinitionEditor::setBaseDirectory(const QString &directory, const QJsonObject &savedDocument)
     {
-        if (m_base == directory)
+        if (m_base != directory)
+        {
+            for (auto &revision : m_history)
+            {
+                revision.document = relocate(revision.document, m_base, directory);
+            }
+            m_saved = relocate(m_saved, m_base, directory);
+            m_base = directory;
+        }
+        else if (savedDocument.isEmpty() || savedDocument == m_document)
         {
             return;
         }
-        for (auto &revision : m_history)
+        if (!savedDocument.isEmpty())
         {
-            revision.document = relocate(revision.document, m_base, directory);
+            m_history[m_cursor].document = savedDocument;
         }
         m_document = m_history.at(m_cursor).document;
-        m_saved = relocate(m_saved, m_base, directory);
-        m_base = directory;
         refresh();
         emit issuesChanged();
     }
@@ -694,9 +702,13 @@ namespace morphopt::ui
             }
         }
         document = put(document, path, value);
-        if (path.endsWith("/params/fix_end_caps"))
+        // Keep existing references while the replacement file is missing or invalid.
+        const auto params = path.endsWith("/params/file") ? get(document, path.section('/', 0, -2)).toObject()
+                                                           : QJsonObject{};
+        if (path.endsWith("/params/fix_end_caps") ||
+            (params["type"] == "cpgeo_file" && initialDesign(params, m_base).error.isEmpty()))
         {
-            document = syncBoundarySets(document, path.section('/', 0, -5));
+            document = syncBoundarySets(document, path.section('/', 0, -5), {}, m_base);
         }
         commit(document, path, m_path, redraw);
     }
@@ -1167,7 +1179,10 @@ namespace morphopt::ui
         if (changed)
         {
             params["elementname"] = "";
-            params["bounding_box"] = defaults("material", "SIMP_BSPFieldMaterials").value("bounding_box");
+            if (!params.contains("file"))
+            {
+                params["bounding_box"] = defaults("material", "SIMP_BSPFieldMaterials").value("bounding_box");
+            }
         }
         for (const QJsonValue item : get(m_document, section(m_document, "geometry") + "/children").toArray())
         {
@@ -1180,6 +1195,10 @@ namespace morphopt::ui
             if (elements.size() == 1)
             {
                 params["elementname"] = elements.first();
+            }
+            if (params.contains("file"))
+            {
+                break;
             }
             const auto bounds = m_preview ? m_preview->designBounds(part, m_base) : partBounds(part, m_base);
             if (!bounds.isEmpty())
@@ -1281,7 +1300,7 @@ namespace morphopt::ui
         auto document = put(m_document, target, items);
         if (kind == "surface")
         {
-            document = remapSurfaces(document, m_path);
+            document = remapSurfaces(document, m_path, -1, -1, m_base);
         }
         if (!spec(kind, type)["amplitudes"].toArray().empty())
         {
@@ -1416,7 +1435,7 @@ namespace morphopt::ui
                     }
                 }
             }
-            document = remapSurfaces(document, parent, surface);
+            document = remapSurfaces(document, parent, surface, -1, m_base);
         }
         else if (kind == "part" || kind == "material" || kind == "instance" || kind == "fea_component")
         {
@@ -1489,7 +1508,7 @@ namespace morphopt::ui
         auto document = put(m_document, parent, entries);
         if (kind == "surface")
         {
-            document = remapSurfaces(document, parent.section('/', 0, -2));
+            document = remapSurfaces(document, parent.section('/', 0, -2), -1, -1, m_base);
         }
         if (kind == "fea_component")
         {
@@ -1563,7 +1582,7 @@ namespace morphopt::ui
         if (value["kind"] == "surface")
         {
             const auto first = m_tree->currentItem()->data(0, Qt::UserRole + 1).toString().section('_', -1).toInt();
-            document = remapSurfaces(document, parent.section('/', 0, -2), first, first + delta);
+            document = remapSurfaces(document, parent.section('/', 0, -2), first, first + delta, m_base);
         }
         commit(document, t("Reorder", "调整顺序"), child(parent, QString::number(to)));
     }

@@ -31,8 +31,15 @@ namespace morphopt::ui
         QList<DefinitionAsset> assets;
     };
 
-    /// Collect the same files and references for the asset browser and portable export.
-    TaskBundle collectAssets(const QJsonObject &document, const QString &base, const QString &destination = {});
+    enum class AssetScope
+    {
+        InitialDesign,
+        All
+    };
+
+    /// Collect linked files for the asset browser, normal saves or portable exports.
+    TaskBundle collectAssets(const QJsonObject &document, const QString &base, const QString &destination = {},
+                             AssetScope scope = AssetScope::All);
     /// Keep input field order, numeric types and load case order in the editable task.
     QByteArray taskSource(const QJsonObject &document, const QByteArray &original = {}, const QStringList &steps = {},
                           const QString &previewDirectory = {});
@@ -41,7 +48,8 @@ namespace morphopt::ui
     /// Write JSON transactionally so a failed save leaves the old task intact.
     void writeJson(const QString &path, const QJsonObject &document, const QByteArray &original = {},
                    const QStringList &steps = {});
-    /// Save a portable task and copy referenced external files without overwriting unrelated data.
+    /// Copy the selected assets alongside the task without overwriting unrelated files.
     QJsonObject exportTask(const QString &path, const QJsonObject &document, const QString &base,
-                           const QByteArray &original = {}, const QStringList &steps = {});
+                           const QByteArray &original = {}, const QStringList &steps = {},
+                           AssetScope scope = AssetScope::All);
 }

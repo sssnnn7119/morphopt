@@ -1,6 +1,7 @@
 #pragma once
 
 #include "optcore/modelparams/materials/base_material.h"
+#include "utils/simp_field.h"
 
 #include <array>
 
@@ -44,6 +45,21 @@ namespace morphopt
         SIMP_BSPFieldMaterials(std::string p_name, std::string p_part_name, MaterialModels::MaterialParameters p_model,
                                double p_density, double p_simp_ratio_min, std::array<double, 6> p_bounding_box,
                                double p_simp_field_resolution, int p_degree, double p_initial_ratio,
+                               double p_voidpenalfactor, int p_materialpenalty, std::string p_elementname);
+
+        /// Initialize the field from a saved SIMP archive, retaining the current material law.
+        ///
+        /// @param[in] p_name Registered material name.
+        /// @param[in] p_part_name Target part name.
+        /// @param[in] p_model Full-density elastic moduli.
+        /// @param[in] p_density Mass per unit volume.
+        /// @param[in] p_simp_ratio_min Minimum relative stiffness.
+        /// @param[in] p_initial_field NPZ file containing the grid, degree, bounds and control logits.
+        /// @param[in] p_voidpenalfactor Maximum skew penalty in voids.
+        /// @param[in] p_materialpenalty RAMP interpolation coefficient.
+        /// @param[in] p_elementname Target block registration name.
+        SIMP_BSPFieldMaterials(std::string p_name, std::string p_part_name, MaterialModels::MaterialParameters p_model,
+                               double p_density, double p_simp_ratio_min, const std::filesystem::path &p_initial_field,
                                double p_voidpenalfactor, int p_materialpenalty, std::string p_elementname);
 
         /// Restore the previous control grid on the first resumed step.
@@ -106,6 +122,10 @@ namespace morphopt
         [[nodiscard]] at::Tensor density_grid() const;
 
     private:
+        SIMP_BSPFieldMaterials(std::string p_name, std::string p_part_name, MaterialModels::MaterialParameters p_model,
+                               double p_density, double p_simp_ratio_min, const detail::SimpField &p_field,
+                               double p_voidpenalfactor, int p_materialpenalty, std::string p_elementname);
+
         const double m_simp_ratio_min;  ///< Relative stiffness floor.
         const int m_degree;             ///< Spline degree.
         const double m_voidpenalfactor; ///< Maximum void penalty.
@@ -113,6 +133,9 @@ namespace morphopt
         at::Tensor m_cps;               ///< Current control logits.
         mutable Samples m_samples;      ///< Reference samples for the current mesh.
         bool m_initialized = false;     ///< Only the first step may read a disk checkpoint.
+
+        /// Validate material interpolation independently of the initial field source.
+        void validate_interpolation() const;
 
         /// Build a local basis for each query point.
         ///

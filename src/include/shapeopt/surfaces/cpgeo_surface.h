@@ -34,6 +34,18 @@ namespace morphopt
             this->m_generators.push_back(p_constraint.m_transform);
         }
 
+        /// Load a native CPGEO surface, including its reference knots, fixed points and symmetry.
+        ///
+        /// @param[in] p_name Part-local name in surface order.
+        /// @param[in] p_updatable Include control points in shape updates.
+        /// @param[in] p_path Initial surface file written by save().
+        /// @param[in] p_seed_size Target spacing for boundary sampling and subsequent reconstruction.
+        /// @return Closed surface with the imported model as its initial design.
+        [[nodiscard]] static std::unique_ptr<CPGEOSurface> initialize_from_file(const std::string &p_name,
+                                                                                bool p_updatable,
+                                                                                const std::filesystem::path &p_path,
+                                                                                double p_seed_size);
+
         /// Define a spherical control surface without end caps.
         ///
         /// @param[in] p_name Part-local name in surface order.

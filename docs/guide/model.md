@@ -40,6 +40,20 @@
 
 任务中的长度、压力、模量和密度采用一致单位制。例如长度按 mm、力按 N、时间按 s 时，压力和模量单位为 MPa，密度单位为 t/mm³。参考点转角采用弧度。
 
+## 已有设计的复用
+
+新任务可将已有曲面或材料场作为初始设计。在模型树的 **几何** 中添加 CPGEO 或 BSP 文件曲面，或在 **材料** 中为 SIMP 选择初始场文件。下表中的路径相对于原任务的[结果目录](../reference/archive.md#文件索引)。
+
+| 初始设计 | 文件 |
+| --- | --- |
+| CPGEO 曲面 | `log/geometry/<部件名>/Surface-i_iter-N.cpgeo` |
+| BSP 曲面 | `log/geometry/<部件名>/Surface-i_iter-N.npz` |
+| SIMP 材料场 | `log/materials/<材料名>/simp_material_iter_N.npz` |
+
+`i` 为从 0 开始的曲面序号，`N` 为迭代步号。以弯曲驱动器为例，`log/geometry/actuator/Surface-1_iter-1.cpgeo` 是第 1 步更新后的内腔，原任务在第 2 步求解时使用该几何。新任务从第 1 步开始记录历史。保留原任务的更新器状态和迭代编号时，可使用[分支续算](results.md#分支续算)。
+
+桌面程序保存或另存任务时，将初始设计文件复制到 `.morph` 同级的 `morphopt_assets/`，并将相对路径写入 `params.file`。迁移任务时，需一并复制该目录及任务引用的其他外部文件。
+
 ## 工况数值
 
 `loads` 负责定义载荷的作用对象，`steps.params.step_values` 按工况名给出参数。两个工况共用同一个 `pressure_1`。

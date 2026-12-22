@@ -1,5 +1,6 @@
 #include "definition_editor.h"
 #include "../model/definition.h"
+#include "../model/initial_design.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -572,7 +573,7 @@ namespace morphopt::ui
             if (obj.contains("kind") && obj.contains("params"))
             {
                 owner = path;
-                const auto params = obj["params"];
+                const auto params = obj["params"].toObject();
                 const auto kind = obj["kind"].toString();
                 if (kind == "material")
                 {
@@ -614,7 +615,7 @@ namespace morphopt::ui
                     const auto value = params[key];
                     const int size =
                         field["type"].toString().startsWith("vec") ? field["type"].toString().mid(3).toInt() : 0;
-                    if (size)
+                    if (size && !(key == "bounding_box" && params.contains("file")))
                     {
                         const auto array = value.toArray();
                         if (array.size() != size ||
@@ -637,6 +638,9 @@ namespace morphopt::ui
                         {owner, t("Select an element block for SIMP material %1", "请为 SIMP 材料 %1 选择单元集")
                                     .arg(get(m_document, owner)["name"].toString())});
                 }
+            }
+            if (obj["type"] == "SIMP_BSPFieldMaterials" && !obj.contains("file"))
+            {
                 const auto box = obj["bounding_box"].toArray();
                 const auto spacing = obj["simp_field_resolution"].toDouble();
                 const auto degree = obj["degree"].toInt();
@@ -666,6 +670,15 @@ namespace morphopt::ui
                     !QFileInfo(QDir(m_base), field.toString()).isFile())
                 {
                     errors.append({owner, t("Missing asset · ", "缺少资产 · ") + field.toString()});
+                }
+                else if (key == "file" && (obj["type"] == "SIMP_BSPFieldMaterials" || obj["type"] == "bsp_file" ||
+                                           obj["type"] == "cpgeo_file"))
+                {
+                    const auto &initial = initialDesign(obj, m_base);
+                    if (!initial.error.isEmpty())
+                    {
+                        errors.append({owner, t("Invalid initial design · ", "初始解读取失败 · ") + initial.error});
+                    }
                 }
                 if (field.isString())
                 {

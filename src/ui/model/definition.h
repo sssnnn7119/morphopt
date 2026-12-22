@@ -14,7 +14,7 @@ namespace morphopt::ui::definition
     QJsonObject put(QJsonObject document, const QString &path, const QJsonValue &value);
     QString section(const QJsonObject &document, const QString &kind);
     QJsonObject spec(const QString &family, const QString &type);
-    QJsonObject defaults(const QString &family, const QString &type, const QString &model = {});
+    QJsonObject defaults(const QString &family, const QString &type, const QString &model = {}, bool fromFile = false);
     QString typeName(const QJsonObject &node);
     QStringList surfaceTypes(const QJsonObject &part);
     QJsonValue distanceMatrix(const QJsonValue &value, int count);
@@ -38,7 +38,7 @@ namespace morphopt::ui::definition
         QJsonObject params;
         QList<QJsonArray> poses;
     };
-    bool hasEndCaps(const QJsonObject &params);
+    bool hasEndCaps(const QJsonObject &params, const QString &base = {});
     /// Resolve a follower's geometry and end sets from the same source as the preview.
     QList<BoundarySurface> boundarySurfaces(const QJsonObject &part, const QJsonArray &updates);
     struct PartSets
@@ -77,9 +77,11 @@ namespace morphopt::ui::definition
     QJsonArray loadDefaults(const QString &type, QJsonArray values = {});
     QJsonObject amplitudes(const QJsonObject &document);
     /// Reconcile loads with the sets registered by a boundary part after a geometry edit.
-    QJsonObject syncBoundarySets(QJsonObject document, const QString &partPath, const QList<int> &oldToNew = {});
+    QJsonObject syncBoundarySets(QJsonObject document, const QString &partPath, const QList<int> &oldToNew = {},
+                                 const QString &base = {});
     /// Update indexed symmetry rules, distance matrices and set references after a surface edit.
-    QJsonObject remapSurfaces(QJsonObject document, const QString &partPath, int from = -1, int to = -1);
+    QJsonObject remapSurfaces(QJsonObject document, const QString &partPath, int from = -1, int to = -1,
+                              const QString &base = {});
     QJsonObject removeComponentReferences(QJsonObject document, const QJsonObject &item);
     QJsonObject rename(const QJsonObject &document, const QString &family, const QString &before, const QString &after);
     struct CaseReferences

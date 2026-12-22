@@ -91,6 +91,44 @@ int main(int argc, char **argv)
           "Expected one asset per unique name and content");
     check(bundle.assets.last().references == QStringList{"inline"} && bundle.assets.last().source.isEmpty(),
           "Lost the source of an embedded Python objective");
+    // A normal save captures initial surfaces and fields while retaining inline code and linked mesh paths.
+    check(root.mkpath("saved") && root.mkpath("copy"), "Cannot prepare the save directories");
+    for (const auto &name : {"a/initial.cpgeo", "a/initial.npz", "b/initial.npz"})
+    {
+        QFile file(root.filePath(name));
+        check(file.open(QIODevice::WriteOnly) && file.write(name) > 0, "Cannot prepare initial designs");
+    }
+    const auto design = QJsonDocument::fromJson(R"({
+        "root":{"kind":"problem","children":[
+            {"kind":"part","name":"body","params":{},"children":[
+                {"kind":"instance","name":"body-1","params":{}},
+                {"kind":"surface","params":{"type":"cpgeo_file","file":"a/initial.cpgeo"}},
+                {"kind":"surface","params":{"type":"bsp_file","file":"a/initial.npz"}},
+                {"kind":"surface","params":{"type":"mesh_surface","path_stl":"b/part.stl"}}]},
+            {"kind":"material","name":"density","params":{"type":"SIMP_BSPFieldMaterials","file":"b/initial.npz"}},
+            {"variables":{"inline":{"type":"python","source":"def evaluate(states): return 0"}}}
+        ]}})")
+                            .object();
+    const auto savedDesign =
+        exportTask(root.filePath("saved/design.morph"), design, temp.path(), {}, {}, AssetScope::InitialDesign);
+    const auto files = collectAssets(savedDesign, root.filePath("saved"));
+    check(files.assets.at(0).references == QStringList{"body/surface_0"} &&
+              files.assets.at(1).references == QStringList{"body/surface_1"} &&
+              files.assets.at(3).references == QStringList{"density"},
+          "Missing initial design references");
+    const auto nodes = savedDesign["root"]["children"].toArray();
+    check(nodes.at(0)["children"].toArray().at(3)["params"]["path_stl"] == "../b/part.stl" &&
+              nodes.at(2)["variables"]["inline"]["source"].isString(),
+          "Normal save changed the storage policy for other assets");
+    check(root.rename("a", "originals") && root.remove("b/initial.npz"), "Cannot detach original design files");
+    const auto copy = root.filePath("copy/design.morph");
+    check(exportTask(copy, savedDesign, root.filePath("saved"), {}, {}, AssetScope::InitialDesign) == savedDesign,
+          "Save As changed initial design filenames");
+    check(root.rename("saved", "old"), "Cannot detach the first save");
+    const auto reopened = collectAssets(readTask(copy).document, root.filePath("copy"));
+    check(reopened.assets.at(0).content == "a/initial.cpgeo" && reopened.assets.at(1).content == "a/initial.npz" &&
+              reopened.assets.at(3).content == "b/initial.npz",
+          "Reopened task lost an initial design or reused the wrong NPZ");
     const auto source = QByteArray(
         R"({"label":"task","root":{"kind":"problem","params":{"s":1.0,"step_values":{"B":{},"A":{}}},"children":[]}})");
     auto task = QJsonDocument::fromJson(source).object();

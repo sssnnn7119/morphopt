@@ -32,9 +32,8 @@ namespace morphopt
           m_bounding_box(p_bounding_box), m_simp_ratio_min(p_simp_ratio_min), m_degree(p_degree),
           m_voidpenalfactor(p_voidpenalfactor), m_materialpenalty(p_materialpenalty)
     {
-        detail::require(p_degree > 0 && p_simp_field_resolution > 0 && p_simp_ratio_min >= 0 && p_simp_ratio_min <= 1 &&
-                            p_materialpenalty >= 0 && p_voidpenalfactor >= 0,
-                        "Invalid SIMP interpolation parameters");
+        this->validate_interpolation();
+        detail::require(p_degree > 0 && p_simp_field_resolution > 0, "Invalid SIMP interpolation parameters");
         for (int axis = 0; axis < 3; ++axis)
         {
             const auto extent = p_bounding_box[2 * axis + 1] - p_bounding_box[2 * axis];
@@ -44,16 +43,48 @@ namespace morphopt
         this->m_cps = at::full(this->m_bsp_size, p_initial_ratio, at::kDouble).flatten();
     }
 
+    SIMP_BSPFieldMaterials::SIMP_BSPFieldMaterials(std::string p_name, std::string p_part_name,
+                                                   MaterialModels::MaterialParameters p_model, double p_density,
+                                                   double p_simp_ratio_min,
+                                                   const std::filesystem::path &p_initial_field,
+                                                   double p_voidpenalfactor, int p_materialpenalty,
+                                                   std::string p_elementname)
+        : SIMP_BSPFieldMaterials(std::move(p_name), std::move(p_part_name), std::move(p_model), p_density,
+                                 p_simp_ratio_min, detail::read_simp_field(p_initial_field), p_voidpenalfactor,
+                                 p_materialpenalty, std::move(p_elementname))
+    {
+    }
+
+    SIMP_BSPFieldMaterials::SIMP_BSPFieldMaterials(std::string p_name, std::string p_part_name,
+                                                   MaterialModels::MaterialParameters p_model, double p_density,
+                                                   double p_simp_ratio_min, const detail::SimpField &p_field,
+                                                   double p_voidpenalfactor, int p_materialpenalty,
+                                                   std::string p_elementname)
+        : BaseMaterial(std::move(p_name), std::move(p_part_name), std::move(p_model), p_density,
+                       std::move(p_elementname)),
+          m_bounding_box(p_field.m_bounds), m_bsp_size(p_field.m_size), m_simp_ratio_min(p_simp_ratio_min),
+          m_degree(p_field.m_degree), m_voidpenalfactor(p_voidpenalfactor), m_materialpenalty(p_materialpenalty),
+          m_cps(at::tensor(p_field.m_controls, at::kDouble))
+    {
+        this->validate_interpolation();
+    }
+
+    void SIMP_BSPFieldMaterials::validate_interpolation() const
+    {
+        detail::require(m_simp_ratio_min >= 0 && m_simp_ratio_min <= 1 && m_materialpenalty >= 0 &&
+                            m_voidpenalfactor >= 0,
+                        "Invalid SIMP interpolation parameters");
+    }
+
     void SIMP_BSPFieldMaterials::reinitialize(const std::filesystem::path &p_folder, int p_step)
     {
         if (!this->m_initialized && p_step > 1)
         {
-            const auto archive = load_npz(archive_path(p_folder, p_step - 1));
-            detail::require(archive.at("bsp_size").equal(at::tensor(this->m_bsp_size, at::kLong)) &&
-                                archive.at("degree").item<int64_t>() == this->m_degree &&
-                                archive.at("bounding_box").equal(at::tensor(this->m_bounding_box, at::kDouble)),
+            const auto checkpoint = detail::read_simp_field(archive_path(p_folder, p_step - 1));
+            detail::require(checkpoint.m_size == this->m_bsp_size && checkpoint.m_degree == this->m_degree &&
+                                checkpoint.m_bounds == this->m_bounding_box,
                             "SIMP checkpoint grid differs from the configured field");
-            this->set_parameters(archive.at("cps").to(at::kDouble));
+            this->m_cps = at::tensor(checkpoint.m_controls, at::kDouble);
         }
         this->m_initialized = true;
     }

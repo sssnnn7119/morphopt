@@ -221,7 +221,7 @@ namespace morphopt::ui::definition
                 QStringList optional;
                 if (kind == "material")
                 {
-                    schema = defaults(kind, type, raw["material_model"].toString());
+                    schema = defaults(kind, type, raw["material_model"].toString(), raw.contains("file"));
                     schema["type"] = type;
                     // Saved editor definitions may include coefficients from the other material laws.
                     for (const QJsonValue field : spec(kind, type)["fields"].toArray())

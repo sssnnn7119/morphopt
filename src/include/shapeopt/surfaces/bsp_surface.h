@@ -55,6 +55,18 @@ namespace morphopt
         at::Tensor m_controls;         ///< CPU double control points with shape [rows * columns, 3].
         at::Tensor m_initial_controls; ///< Projected initial positions for fairness compensation.
 
+        /// Read a clamped, circumferentially periodic control net from an NPZ archive.
+        ///
+        /// @param[in] p_name Part-local name in surface order.
+        /// @param[in] p_updatable Include control points in shape updates.
+        /// @param[in] p_path Initial surface file written by save().
+        /// @param[in] p_seed_size Sampling spacing. The archive determines the control grid and degree.
+        /// @return Capped surface with the imported net as its initial design.
+        [[nodiscard]] static std::unique_ptr<BspSurface> initialize_from_file(const std::string &p_name,
+                                                                              bool p_updatable,
+                                                                              const std::filesystem::path &p_path,
+                                                                              double p_seed_size);
+
         /// Construct a cylindrical control net with an optional radial perturbation.
         ///
         /// @param[in] p_name Surface registration name.

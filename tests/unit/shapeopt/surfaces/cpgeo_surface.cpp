@@ -5,6 +5,7 @@
 #include <ATen/ATen.h>
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <random>
 #include <set>
 
@@ -93,6 +94,18 @@ int main()
         }
         // Save the accepted model while the equilibrium still holds the previous coordinates.
         sphere.save(file);
+        auto imported = CPGEOSurface::initialize_from_file("surface_0", false, file, 1.);
+        if (symmetric)
+        {
+            imported->add_constraint(CPGEOMirrorConstraint("xz", -2.));
+        }
+        imported->reinitialize();
+        if (imported->m_is_updatable || imported->has_caps() || imported->m_rebuilt ||
+            !at::allclose(imported->control_points(), moved) ||
+            !std::ranges::equal(imported->reference_nodes(), sphere.reference_nodes()))
+        {
+            throw std::runtime_error("Imported CPGEO must retain the knots and the accepted controls");
+        }
         sphere.reinitialize();
         if (sphere.m_rebuilt || !at::allclose(sphere.control_points(), moved) ||
             sphere.m_evaluated != sphere.evaluate(sphere.reference_nodes()))
@@ -114,6 +127,32 @@ int main()
             !at::allclose(restored->control_points(), moved))
         {
             throw std::runtime_error("Sphere checkpoint lost the updated design");
+        }
+    }
+
+    // A file-backed task still needs the cylinder's fixed end selections before meshing.
+    auto cylinder = CPGEOSurface::initialize_cylinder("surface_0", true, 4., 10., 1.5, {1., 2., 0.}, -1., true);
+    cylinder->reinitialize();
+    cylinder->save(file);
+    auto model = definition;
+    model["children"][0]["params"] = {{"type", "cpgeo_file"}, {"file", file.string()}, {"seed_size", 1.5}};
+    const auto part = TaskParser::parse_part(model);
+    const auto &boundary = dynamic_cast<const BoundaryPart &>(*part);
+    auto &imported = dynamic_cast<CPGEOSurface &>(*boundary.m_surfaceinterfaces.at(0));
+    fs::remove(file);
+    if (!boundary.m_node_sets.contains("surface_0_Bottom") || !boundary.m_node_sets.contains("surface_0_Head") ||
+        !std::ranges::equal(imported.fixed_indices(), cylinder->fixed_indices()))
+    {
+        throw std::runtime_error("Imported cylinder lost its fixed end selections");
+    }
+    imported.reinitialize();
+    imported.m_volume_ids.resize(imported.m_nodes.size());
+    std::iota(imported.m_volume_ids.begin(), imported.m_volume_ids.end(), int64_t{0});
+    for (const auto &cap : imported.cap_nodes())
+    {
+        if (cap.size() < 3)
+        {
+            throw std::runtime_error("Imported cylinder cap does not provide enough coupling nodes");
         }
     }
 }

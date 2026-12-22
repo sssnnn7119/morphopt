@@ -1,5 +1,6 @@
 #include "scene.h"
 #include "../model/definition.h"
+#include "../model/initial_design.h"
 
 #include <QDir>
 #include <QFile>
@@ -139,46 +140,76 @@ namespace morphopt::ui
             return reader->GetOutput();
         }
 
-        Layer boundarySurface(const QJsonObject &params, const QString &directory, int index)
-        {
-            Layer layer;
-            layer.name = "surface_" + QString::number(index);
-            const auto type = params["type"].toString();
-            const auto point = vector(params["init_location"]);
-            const double radius = params["r0"].toDouble();
-            if (type == "mesh_surface")
-            {
-                layer.mesh = readPoly(QDir(directory).absoluteFilePath(params["path_stl"].toString()));
-            }
-            else if (radius > 0 && type == "cpgeo_sphere")
-            {
-                layer.mesh = ball(point, radius);
-            }
-            else if (radius > 0 && type.endsWith("_cylinder") && params["length"].toDouble() > 0.)
-            {
-                vtkNew<vtkCylinderSource> cylinder;
-                const double length = params["length"].toDouble();
-                cylinder->SetRadius(radius);
-                cylinder->SetHeight(length);
-                cylinder->SetResolution(64);
-                cylinder->Update();
-                layer.mesh = transformed(cylinder->GetOutput(), point + QVector3D(0., 0., length * .5),
-                                         QVector3D(std::numbers::pi * .5, 0., 0.));
-                if (definition::hasEndCaps(params))
-                {
-                    for (vtkIdType i = 0; i < layer.mesh->GetNumberOfCells(); ++i)
-                    {
-                        double bounds[6];
-                        layer.mesh->GetCellBounds(i, bounds);
-                        const auto cap = bounds[5] - bounds[4] <= length * 1e-6;
-                        layer.cellNames.append(
-                            layer.name + (cap ? (bounds[4] > point.z() + length * .5 ? "_Head" : "_Bottom") : "_All"));
-                    }
-                }
-            }
-            return layer;
-        }
+    }
 
+    Layer boundarySurface(const QJsonObject &params, const QString &directory, int index)
+    {
+        Layer layer;
+        layer.name = "surface_" + QString::number(index);
+        const auto type = params["type"].toString();
+        const auto point = vector(params["init_location"]);
+        const double radius = params["r0"].toDouble();
+        if (type == "mesh_surface")
+        {
+            layer.mesh = readPoly(QDir(directory).absoluteFilePath(params["path_stl"].toString()));
+        }
+        else if (type == "cpgeo_file" || type == "bsp_file")
+        {
+            const auto &data = definition::initialDesign(params, directory);
+            if (!data.error.isEmpty())
+            {
+                return layer;
+            }
+            vtkNew<vtkPoints> points;
+            points->SetDataTypeToDouble();
+            for (const auto &vertex : data.vertices)
+            {
+                points->InsertNextPoint(vertex.data());
+            }
+            vtkNew<vtkCellArray> cells;
+            for (const auto &face : data.triangles)
+            {
+                const vtkIdType ids[]{face[0], face[1], face[2]};
+                cells->InsertNextCell(3, ids);
+            }
+            layer.mesh = Mesh::New();
+            layer.mesh->SetPoints(points);
+            layer.mesh->SetPolys(cells);
+        }
+        else if (radius > 0 && type == "cpgeo_sphere")
+        {
+            layer.mesh = ball(point, radius);
+        }
+        else if (radius > 0 && type.endsWith("_cylinder") && params["length"].toDouble() > 0.)
+        {
+            vtkNew<vtkCylinderSource> cylinder;
+            const double length = params["length"].toDouble();
+            cylinder->SetRadius(radius);
+            cylinder->SetHeight(length);
+            cylinder->SetResolution(64);
+            cylinder->Update();
+            layer.mesh = transformed(cylinder->GetOutput(), point + QVector3D(0., 0., length * .5),
+                                     QVector3D(std::numbers::pi * .5, 0., 0.));
+        }
+        if (layer.mesh && definition::hasEndCaps(params, directory))
+        {
+            const auto *extent = layer.mesh->GetBounds();
+            const auto tolerance = (extent[5] - extent[4]) * 1e-6;
+            for (vtkIdType i = 0; i < layer.mesh->GetNumberOfCells(); ++i)
+            {
+                double bounds[6];
+                layer.mesh->GetCellBounds(i, bounds);
+                const auto suffix = bounds[5] <= extent[4] + tolerance   ? "_Bottom"
+                                    : bounds[4] >= extent[5] - tolerance ? "_Head"
+                                                                         : "_All";
+                layer.cellNames.append(layer.name + suffix);
+            }
+        }
+        return layer;
+    }
+
+    namespace
+    {
         QList<Layer> localGeometry(const QJsonObject &part, const QJsonArray &updates, const QString &base,
                                    const QMap<QString, Layer> &previews)
         {
@@ -833,7 +864,8 @@ namespace morphopt::ui
             for (const auto &material : materials)
             {
                 const auto params = material["params"].toObject();
-                const auto bounds = params["bounding_box"].toArray();
+                const auto bounds = params.contains("file") ? definition::initialDesign(params, baseDirectory).bounds
+                                                            : params["bounding_box"].toArray();
                 if (params["part_name"] != name || bounds.size() != 6)
                 {
                     continue;

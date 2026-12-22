@@ -25,6 +25,7 @@ set(archive_sources
     src/kernel/utils/gmsh.cpp
     src/kernel/utils/npz_reader.cpp
     src/kernel/utils/platform.cpp
+    src/kernel/utils/simp_field.cpp
     src/kernel/utils/validation.cpp)
 list(TRANSFORM archive_sources PREPEND "${PROJECT_SOURCE_DIR}/")
 add_library(morphopt_archive STATIC ${archive_sources})

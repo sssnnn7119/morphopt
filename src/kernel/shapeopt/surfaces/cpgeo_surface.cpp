@@ -1,6 +1,7 @@
 #include "shapeopt/surfaces/cpgeo_surface.h"
 
 #include "shapeopt/surfaces/base_constraints.h"
+#include "utils/cpgeo_caps.h"
 #include "utils/gmsh.h"
 #include "utils/validation.h"
 
@@ -41,6 +42,18 @@ namespace morphopt
                             "Invalid control mesh array");
             return {p_values.data_ptr<T>(), static_cast<size_t>(p_values.numel())};
         }
+    }
+
+    std::unique_ptr<CPGEOSurface> CPGEOSurface::initialize_from_file(const std::string &p_name, bool p_updatable,
+                                                                     const std::filesystem::path &p_path,
+                                                                     double p_seed_size)
+    {
+        detail::require(p_seed_size > 0, "CPGEO sampling spacing must be positive");
+        auto surface = std::unique_ptr<CPGEOSurface>(new CPGEOSurface(p_name, p_updatable, p_seed_size));
+        surface->m_model.emplace(cpgeo::api::CPGEO::load(p_path));
+        surface->m_snapshot = surface->m_model->snapshot();
+        surface->m_disks = detail::cpgeo_caps(*surface->m_snapshot);
+        return surface;
     }
 
     std::unique_ptr<CPGEOSurface> CPGEOSurface::initialize_sphere(const std::string &p_name, bool p_updatable,
@@ -200,31 +213,46 @@ namespace morphopt
 
     void CPGEOSurface::reinitialize(const std::filesystem::path &p_checkpoint, double)
     {
-        // Restored meshes use the same support-area criterion as subsequent iterations.
-        this->m_rebuilt = !this->m_model && p_checkpoint.empty();
-        if (!this->m_model)
+        // Only generated initial meshes need fitting. File inputs already contain the fitted design.
+        const bool initial = this->m_nodes.empty() && p_checkpoint.empty();
+        this->m_rebuilt = initial && !this->m_model;
+        if (initial)
         {
-            if (p_checkpoint.empty())
+            cpgeo::api::SurfaceOptions options;
+            auto &group = options.m_constraints;
+            group.m_spacing = this->m_init_size;
+            for (const auto &generator : this->m_generators)
             {
-                cpgeo::api::SurfaceOptions options;
-                auto &group = options.m_constraints;
-                detail::require(!this->m_initial.m_vertices.empty(),
-                                "Initial control mesh already consumed: " + this->m_name);
+                group.add_generator(generator);
+            }
+            if (!this->m_model)
+            {
                 options.m_influence_count = std::min(options.m_influence_count, this->m_initial.m_vertices.size() - 1);
                 group.m_fixed_control_indices = std::move(this->m_fixed);
-                group.m_spacing = this->m_init_size;
-                for (const auto &generator : this->m_generators)
-                {
-                    group.add_generator(generator);
-                }
                 this->m_model.emplace(
                     cpgeo::api::MeshView{cpgeo_data(this->m_initial.m_vertices), cpgeo_data(this->m_initial.m_faces)},
                     options);
+                this->m_initial = {};
             }
-            else
+            else if (!this->m_generators.empty())
             {
-                this->m_model.emplace(cpgeo::api::CPGEO::load(p_checkpoint));
+                // Reapplying a stored group would stitch the symmetry seams a second time.
+                const auto &saved = *this->m_snapshot->m_options.m_constraints;
+                if (saved.m_generator_count)
+                {
+                    detail::require(std::ranges::equal(group.m_generators,
+                                                       std::span(saved.m_generators, 12 * saved.m_generator_count)),
+                                    "CPGEO symmetry differs from the group in the initial file: " + this->m_name);
+                }
+                else
+                {
+                    this->m_model->symmetry_apply(group);
+                }
             }
+        }
+        else if (this->m_nodes.empty())
+        {
+            this->m_model.emplace(cpgeo::api::CPGEO::load(p_checkpoint));
             this->m_initial = {};
             this->m_fixed = {};
         }
@@ -235,8 +263,11 @@ namespace morphopt
         };
         if (!this->m_rebuilt)
         {
-            // Reuse the current knots and positions when the support areas remain balanced.
             refresh();
+        }
+        if (!initial)
+        {
+            // Restored meshes use the same support-area criterion as subsequent iterations.
             const auto &mesh = this->m_snapshot->m_control_mesh;
             std::vector<Point> centers(mesh.m_triangle_count);
             std::vector<double> support(this->m_evaluated.size());

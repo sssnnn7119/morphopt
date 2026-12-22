@@ -77,7 +77,7 @@ namespace morphopt::ui::definition
         return result;
     }
 
-    QJsonObject remapSurfaces(QJsonObject document, const QString &partPath, int from, int to)
+    QJsonObject remapSurfaces(QJsonObject document, const QString &partPath, int from, int to, const QString &base)
     {
         const auto part = get(document, partPath);
         const auto children = part["children"].toArray();
@@ -191,14 +191,15 @@ namespace morphopt::ui::definition
             // An appended surface must never inherit a dangling reference to its index.
             oldToNew.append(-1);
         }
-        return syncBoundarySets(document, partPath, oldToNew);
+        return syncBoundarySets(document, partPath, oldToNew, base);
     }
 
-    QJsonObject syncBoundarySets(QJsonObject document, const QString &partPath, const QList<int> &oldToNew)
+    QJsonObject syncBoundarySets(QJsonObject document, const QString &partPath, const QList<int> &oldToNew,
+                                 const QString &base)
     {
         const auto part = get(document, partPath).toObject();
         const auto updates = get(document, section(document, "updater") + "/params/geometry").toArray();
-        const auto sets = partSets(part, {}, 0, updates);
+        const auto sets = partSets(part, base, 0, updates);
         QSet<QString> instances;
         for (const QJsonValue item : part["children"].toArray())
         {

@@ -49,6 +49,9 @@ namespace morphopt::ui
         QStringList errors;
     };
 
+    /// Build a single surface in its local coordinates for either asset or assembly preview.
+    Layer boundarySurface(const QJsonObject &params, const QString &directory, int index);
+
     /// Local design domain before instance placement, excluding loads and material overlays.
     QJsonArray partBounds(const QJsonObject &part, const QString &baseDirectory,
                           const QMap<QString, Layer> &previews = {});

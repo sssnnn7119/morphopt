@@ -47,7 +47,6 @@
 #include <numeric>
 #include <set>
 #include <string_view>
-#include <tuple>
 #include <typeinfo>
 
 namespace morphopt
@@ -142,10 +141,12 @@ namespace morphopt
         std::set<std::string> kinds{"geometry", "loads", "steps", "materials", "solver", "updater", "objective"};
         auto nodes = Json::object();
         History history;
-        const auto file = [&](const std::string &p_name)
+        const auto resolve = [&](Json &params, Json &saved, const char *key)
         {
-            const auto path = (m_directory / p_name).lexically_normal();
-            return std::tuple{path.string(), history.add_asset(path, path)};
+            const auto path = (m_directory / text(params, key)).lexically_normal();
+            require(fs::is_regular_file(path), "Missing asset: " + path.string());
+            params[key] = path.string();
+            saved[key] = history.add_asset(path, path);
         };
         for (auto &archive : children)
         {
@@ -177,6 +178,19 @@ namespace morphopt
                     saved["file"] = history.add_asset(filename, text(variable, "source"));
                 }
             }
+            if (kind == "materials")
+            {
+                auto &runtime = nodes[kind] = archive;
+                auto &materials = runtime.at("children");
+                for (std::size_t i = 0; i < materials.size(); ++i)
+                {
+                    auto &params = materials.at(i).at("params");
+                    if (params.contains("file"))
+                    {
+                        resolve(params, archive.at("children").at(i).at("params"), "file");
+                    }
+                }
+            }
             if (kind != "geometry")
             {
                 continue;
@@ -189,8 +203,7 @@ namespace morphopt
                 auto &copy = archive.at("children").at(i);
                 if (part.at("params").at("type") == "INPPart")
                 {
-                    std::tie(part.at("params").at("mesh_file"), copy.at("params").at("mesh_file")) =
-                        file(text(part.at("params"), "mesh_file"));
+                    resolve(part.at("params"), copy.at("params"), "mesh_file");
                 }
                 auto &features = part.at("children");
                 for (std::size_t j = 0; j < features.size(); ++j)
@@ -198,16 +211,23 @@ namespace morphopt
                     auto &child = features.at(j);
                     auto &params = child.at("params");
                     auto &saved = copy.at("children").at(j).at("params");
-                    if (child.at("kind") == "surface" && params.at("type") == "mesh_surface")
+                    if (child.at("kind") == "surface")
                     {
-                        std::tie(params.at("path_stl"), saved.at("path_stl")) = file(text(params, "path_stl"));
+                        if (params.at("type") == "mesh_surface")
+                        {
+                            resolve(params, saved, "path_stl");
+                        }
+                        else if (params.at("type") == "bsp_file" || params.at("type") == "cpgeo_file")
+                        {
+                            resolve(params, saved, "file");
+                        }
                     }
                     else if (child.at("kind") == "cad_operation" && params.at("operation_type") == "StepImport")
                     {
                         saved.erase("filename");
                         if (params.contains("file"))
                         {
-                            std::tie(params.at("file"), saved.at("file")) = file(text(params, "file"));
+                            resolve(params, saved, "file");
                         }
                         else
                         {
@@ -288,14 +308,22 @@ namespace morphopt
             }
             else if (type == "SIMP_BSPFieldMaterials")
             {
+                const auto add_field = [&](const auto &...initial)
+                {
+                    params.m_materials.add_material(std::make_shared<SIMP_BSPFieldMaterials>(
+                        name, part, parse_material(settings), density, positive(settings, "simp_ratio_min"), initial...,
+                        settings.value("voidpenalfactor", 0.), settings.at("materialpenalty").get<int>(),
+                        text(settings, "elementname")));
+                };
+                if (settings.contains("file"))
+                {
+                    add_field(fs::path(text(settings, "file")));
+                    continue;
+                }
                 const auto &bounds = settings.at("bounding_box");
                 require(bounds.is_array() && bounds.size() == 6, "Expected six bounding box coordinates");
-                params.m_materials.add_material(std::make_shared<SIMP_BSPFieldMaterials>(
-                    name, part, parse_material(settings), density, positive(settings, "simp_ratio_min"),
-                    bounds.get<std::array<double, 6>>(), positive(settings, "simp_field_resolution"),
-                    count(settings, "degree"), settings.at("initial_ratio").get<double>(),
-                    settings.value("voidpenalfactor", 0.), settings.at("materialpenalty").get<int>(),
-                    text(settings, "elementname")));
+                add_field(bounds.get<std::array<double, 6>>(), positive(settings, "simp_field_resolution"),
+                          count(settings, "degree"), settings.at("initial_ratio").get<double>());
             }
             else
             {
@@ -460,9 +488,19 @@ namespace morphopt
             require(!p_params.value("is_updatable", false), "STL surfaces are fixed");
             return MeshSurface::initialize_from_stl_file(name, text(p_params, "path_stl"));
         }
+        const bool active = p_params.value("is_updatable", true);
+        if (surface == "cpgeo_file" || surface == "bsp_file")
+        {
+            const auto path = fs::path(text(p_params, "file"));
+            const auto spacing = p_params.value("seed_size", 1.4);
+            if (surface == "cpgeo_file")
+            {
+                return CPGEOSurface::initialize_from_file(name, active, path, spacing);
+            }
+            return BspSurface::initialize_from_file(name, active, path, spacing);
+        }
         require(surface == "cpgeo_cylinder" || surface == "cpgeo_sphere" || surface == "bsp_cylinder",
                 "Unsupported surface: " + surface);
-        const bool active = p_params.value("is_updatable", true);
         const auto radius = positive(p_params, "r0"), size = positive(p_params, "seed_size");
         const auto location = xyz(p_params, "init_location");
         if (surface == "cpgeo_sphere")

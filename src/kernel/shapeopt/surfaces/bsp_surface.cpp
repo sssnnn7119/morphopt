@@ -1,6 +1,7 @@
 #include "shapeopt/surfaces/bsp_surface.h"
 
 #include "shapeopt/surfaces/base_constraints.h"
+#include "utils/bsp_archive.h"
 #include "utils/bsp_solid.h"
 #include "utils/npz.h"
 #include "utils/validation.h"
@@ -15,6 +16,20 @@
 
 namespace morphopt
 {
+    std::unique_ptr<BspSurface> BspSurface::initialize_from_file(const std::string &p_name, bool p_updatable,
+                                                                 const std::filesystem::path &p_path,
+                                                                 double p_seed_size)
+    {
+        detail::require(p_seed_size > 0, "BSP sampling spacing must be positive");
+        const auto net = detail::read_bsp_archive(p_path);
+        auto surface = std::unique_ptr<BspSurface>(new BspSurface(p_name, p_updatable, p_seed_size));
+        surface->m_rows = net.m_rows;
+        surface->m_columns = net.m_columns;
+        surface->m_degree = net.m_degree;
+        surface->m_controls = at::tensor(net.m_controls, at::kDouble).view({-1, 3});
+        return surface;
+    }
+
     std::unique_ptr<BspSurface> BspSurface::initialize_cylinder(const std::string &p_name, bool p_updatable,
                                                                 double p_r0, double p_length, double p_seed_size,
                                                                 int p_num_u_ratio, int p_num_v_ratio, int p_degree,
@@ -105,7 +120,6 @@ namespace morphopt
     {
         if (!this->m_initial_controls.defined())
         {
-            const int rows = this->m_rows, columns = this->m_columns;
             this->m_initial_controls = this->project(this->m_controls);
             if (p_checkpoint.empty())
             {
@@ -113,13 +127,11 @@ namespace morphopt
             }
             else
             {
-                const auto state = load_npz(p_checkpoint);
-                const auto &controls = state.at("control_points");
-                detail::require(controls.sizes() == this->m_controls.sizes() &&
-                                    state.at("degree").item<int>() == this->m_degree &&
-                                    state.at("size").equal(at::tensor({rows, columns}, at::kLong)),
+                const auto restored = initialize_from_file(m_name, m_is_updatable, p_checkpoint, m_init_size);
+                detail::require(restored->m_rows == m_rows && restored->m_columns == m_columns &&
+                                    restored->m_degree == m_degree,
                                 "Mismatched BSP control net");
-                this->m_controls = controls.to(at::kDouble);
+                this->m_controls = std::move(restored->m_controls);
             }
         }
         const auto controls = m_controls.contiguous();
@@ -152,14 +164,13 @@ namespace morphopt
     {
         const auto degree = this->m_degree;
         const auto rows = this->m_rows, columns = this->m_columns;
-        const auto axial = at::arange(-degree, rows + 1, at::kDouble) / (rows - degree);
-        const auto angular = at::arange(-degree, columns + degree + 1, at::kDouble) / columns;
+        const auto [axial, angular] = detail::uniform_bsp_knots(rows, columns, degree);
         save_npz(p_path,
                  {{"control_points", this->m_controls},
                   {"size", at::tensor({rows, columns}, at::kLong)},
                   {"degree", at::tensor({degree}, at::kLong)},
-                  {"knots_0", axial.clamp(0, 1)},
-                  {"knots_1", angular}},
+                  {"knots_0", at::tensor(axial, at::kDouble)},
+                  {"knots_1", at::tensor(angular, at::kDouble)}},
                  {{"basis_types", {"BasisClamped", "BasisCircular"}}});
     }
 

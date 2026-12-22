@@ -29,9 +29,11 @@ namespace morphopt::ui
             if (value.isArray())
             {
                 auto array = value.toArray();
+                int surface = 0;
                 for (qsizetype i = 0; i < array.size(); ++i)
                 {
-                    array[i] = visitFiles(array.at(i), convert, extract, {}, owner, part);
+                    const auto index = array.at(i)["kind"] == "surface" ? QString::number(surface++) : QString();
+                    array[i] = visitFiles(array.at(i), convert, extract, index, owner, part);
                 }
                 return array;
             }
@@ -47,6 +49,10 @@ namespace morphopt::ui
                 {
                     part = object.value("name").toString();
                 }
+                else if (object.value("kind") == "surface")
+                {
+                    part += "/surface_" + key;
+                }
             }
             const auto add = [&](const QString &name, const QByteArray &content = {})
             {
@@ -59,9 +65,9 @@ namespace morphopt::ui
                 {
                     reference = part + "/" + object.value("operation_id").toString(reference);
                 }
-                else if (object.contains("path_stl"))
+                else if (owner.value("kind") == "surface")
                 {
-                    reference = part + "/" + reference;
+                    reference = part;
                 }
                 return convert(name, content, reference, owner);
             };
@@ -287,9 +293,11 @@ namespace morphopt::ui
         }
     }
 
-    TaskBundle collectAssets(const QJsonObject &document, const QString &base, const QString &destination)
+    TaskBundle collectAssets(const QJsonObject &document, const QString &base, const QString &destination,
+                             AssetScope scope)
     {
         const auto directory = assetDirectory(base);
+        const auto targetDirectory = assetDirectory(destination);
         TaskBundle bundle;
         QHash<QString, qsizetype> entries;
         const auto add = [&](QString name, QByteArray content, const QString &reference, const QJsonObject &node)
@@ -298,6 +306,12 @@ namespace morphopt::ui
             if (content.isNull())
             {
                 source = QDir::cleanPath(directory.absoluteFilePath(name));
+                // Normal saves own initial designs. Existing mesh and script links remain relative.
+                if (scope == AssetScope::InitialDesign &&
+                    !((node["kind"] == "surface" || node["kind"] == "material") && node["params"]["file"].isString()))
+                {
+                    return targetDirectory.relativeFilePath(source);
+                }
                 QFile asset(source);
                 if (!asset.open(QIODevice::ReadOnly))
                 {
@@ -358,15 +372,15 @@ namespace morphopt::ui
                 }
             }
         };
-        bundle.document = visitFiles(document, add, true).toObject();
+        bundle.document = visitFiles(document, add, scope == AssetScope::All).toObject();
         return bundle;
     }
 
     QJsonObject exportTask(const QString &path, const QJsonObject &document, const QString &base,
-                           const QByteArray &original, const QStringList &steps)
+                           const QByteArray &original, const QStringList &steps, AssetScope scope)
     {
         const auto folder = QFileInfo(path).absoluteDir();
-        const auto bundle = collectAssets(document, base, folder.absolutePath());
+        const auto bundle = collectAssets(document, base, folder.absolutePath(), scope);
         if (!bundle.assets.isEmpty() && !folder.mkpath("morphopt_assets"))
         {
             throw std::runtime_error("Cannot create asset directory");
