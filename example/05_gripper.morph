@@ -401,8 +401,7 @@
               "step_name": "close",
               "component": "ux"
             }
-          ],
-          "jacobian_needed": []
+          ]
         },
         "children": []
       },

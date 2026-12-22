@@ -117,7 +117,7 @@ morphopt::ObjectiveFunction objective({"load_case_1"}, std::move(function));
 | `maximize` | $-wu$ |
 | `minimize` | $wu$ |
 
-`metrics_terms` 记录参考点位移或转角，适用于内置目标和 Python 目标。可选 `name` 指定唯一名称，留空时按顺序从 `0` 编号。历史数据先记录这些观测值，再按引用顺序生成 `objective_0`、`objective_1` 等指标。每次引用记录变量代入表达式前的值，内置项已包含自身的权重和优化方向。`-a + b`、`(-a) + b` 和 `sqrt(a^2 + b^2)` 的两项指标均依次为 `a` 和 `b`。观测值只参与历史记录。`jacobian_needed` 指定内置目标额外需要的载荷雅可比，Python 变量使用各自的 `loads`。
+`metrics_terms` 记录参考点位移或转角，适用于内置目标和 Python 目标。可选 `name` 指定唯一名称，留空时按顺序从 `0` 编号。历史数据先记录这些观测值，再按引用顺序生成 `objective_0`、`objective_1` 等指标。每次引用记录变量代入表达式前的值，内置项已包含自身的权重和优化方向。`-a + b`、`(-a) + b` 和 `sqrt(a^2 + b^2)` 的两项指标均依次为 `a` 和 `b`。观测值只参与历史记录。工作空间目标根据输入通道自动请求载荷雅可比。Python 变量通过各自的 `loads` 指定参数列。目标函数按工况合并请求并去重。
 
 ## 工作空间
 

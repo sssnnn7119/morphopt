@@ -291,13 +291,6 @@ namespace morphopt::ui
             {
                 invalid(objectivePath, "weight");
             }
-            for (const QJsonValue load : objective["jacobian_needed"].toArray())
-            {
-                if (!channels.contains(load.toString()))
-                {
-                    invalid(objectivePath, "jacobian_needed");
-                }
-            }
         }
         for (const QString group : {"geometry", "materials"})
         {

@@ -306,11 +306,6 @@ namespace morphopt::ui::definition
             }
             return kept;
         };
-        const auto jacobian = obj + "/jacobian_needed";
-        if (get(document, jacobian).isArray())
-        {
-            document = put(document, jacobian, filter(get(document, jacobian).toArray()));
-        }
         auto variables = obj + "/objective_function/variables";
         for (const auto &name : get(document, variables).toObject().keys())
         {

@@ -227,8 +227,7 @@
               "step_name": "load_case_1",
               "component": "uz"
             }
-          ],
-          "jacobian_needed": []
+          ]
         },
         "children": []
       },

@@ -241,6 +241,9 @@ int main(int argc, char **argv)
             check(add && add->actions().size() == 3, "Missing objective choices");
             add->actions().first()->trigger();
             auto *expression = scroll->widget()->findChild<QLineEdit *>("expression");
+            check(!scroll->widget()->findChild<QToolButton *>("jacobian_needed") &&
+                      scroll->widget()->findChild<QToolButton *>("loads"),
+                  "Only the Python variable should offer Jacobian selection");
             check(expression && expression->text() == "objective + term_0", "Default sum of mixed objectives");
             const auto terms = scroll->widget()->findChildren<QPushButton *>("insertObjectiveTerm");
             const auto operators = scroll->widget()->findChildren<QPushButton *>("insertObjectiveOperator");

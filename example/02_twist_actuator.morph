@@ -220,8 +220,7 @@
               "target": 0.0
             }
           ],
-          "metrics_terms": [],
-          "jacobian_needed": []
+          "metrics_terms": []
         },
         "children": []
       },

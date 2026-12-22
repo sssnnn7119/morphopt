@@ -662,7 +662,7 @@ namespace morphopt::ui::definition
             {"case", {"step", "step_name", "steps", "case_names", "task_step_list"}},
             {"fea_component",
              {"rp_name", "rp_name1", "rp_name2", "reference_point", "reference_point_name", "obj_name", "loads",
-              "parameters", "jacobian_needed"}}};
+              "parameters"}}};
         const auto keys = refs.value(family);
         const auto rewrite = [&](const auto &self, QJsonValue value, const QString &key,
                                  const QString &group) -> QJsonValue

@@ -317,7 +317,7 @@ namespace morphopt::ui::definition
             load("ConcentratedForce", "tip_force", {{"rp_name", "RP_tip"}});
         }
 
-        QJsonArray terms, metrics, needed;
+        QJsonArray terms, metrics;
         QJsonObject steps;
         bool contact = false, positive = false;
         for (int g = 0; g < goals.size(); ++g)
@@ -345,10 +345,6 @@ namespace morphopt::ui::definition
                         {
                             const auto name = "pressure_" + QString::number(i + 1);
                             entries.append(QJsonArray{name, 0});
-                            if (!needed.contains(name))
-                            {
-                                needed.append(name);
-                            }
                         }
                     }
                     if (entries.empty() || seen.contains(channel.toInt()))
@@ -489,7 +485,7 @@ namespace morphopt::ui::definition
             sectionWith("steps", "Load steps", {{"step_values", steps}}),
             sectionWith("materials", "Materials", {}, materials),
             sectionWith("objective", "Objective Function",
-                        {{"objective_terms", terms}, {"metrics_terms", metrics}, {"jacobian_needed", needed}}),
+                        {{"objective_terms", terms}, {"metrics_terms", metrics}}),
             node("solver", "Solver"),
             sectionWith("updater", "Updater", updater)};
         QJsonObject result{{"label", label}, {"result_folder", folder}, {"quickstart", options}, {"root", root}};

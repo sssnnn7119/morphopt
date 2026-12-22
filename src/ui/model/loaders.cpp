@@ -237,7 +237,7 @@ namespace morphopt::ui::definition
                 if (kind == "objective")
                 {
                     schema = {};
-                    optional << "objective_function" << "objective_terms" << "metrics_terms" << "jacobian_needed";
+                    optional << "objective_function" << "objective_terms" << "metrics_terms";
                 }
                 if (type == "StepImport")
                 {

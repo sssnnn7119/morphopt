@@ -954,10 +954,6 @@ namespace morphopt
                 loads.push_back(p_load);
             }
         };
-        for (const auto &load : p_settings.value("jacobian_needed", std::vector<std::string>{}))
-        {
-            request(load);
-        }
         constexpr std::array<std::string_view, 6> components{"ux", "uy", "uz", "rx", "ry", "rz"};
         auto displacement = [&](const Json &p_term) -> std::unique_ptr<Displacement>
         {

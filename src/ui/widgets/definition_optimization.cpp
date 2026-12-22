@@ -34,12 +34,11 @@ namespace morphopt::ui
     void DefinitionEditor::chooseLoads(QFormLayout *form, const QString &path, bool steps)
     {
         const auto current = get(m_document, path).toArray();
-        const bool jacobian = path.endsWith("/jacobian_needed");
         auto *select = new QToolButton;
         select->setProperty("menuButton", true);
         select->setPopupMode(QToolButton::InstantPopup);
         select->setFixedHeight(30);
-        select->setObjectName(steps ? "steps" : jacobian ? "jacobian_needed" : "loads");
+        select->setObjectName(steps ? "steps" : "loads");
         auto *menu = new QMenu(select);
         select->setMenu(menu);
         const auto update = [this, select, path]
@@ -95,11 +94,6 @@ namespace morphopt::ui
             const auto loads = amplitudes(m_document);
             for (const auto &name : loads.keys())
             {
-                if (jacobian)
-                {
-                    option(name, name);
-                    continue;
-                }
                 const auto parameters = loads[name].toArray();
                 for (int i = 0; i < parameters.size(); ++i)
                 {
@@ -109,10 +103,7 @@ namespace morphopt::ui
         }
         update();
         select->setEnabled(!menu->isEmpty());
-        form->addRow(jacobian ? t("Jacobian needed", "需要计算 Jacobian 的载荷")
-                     : steps  ? t("Load cases", "工况")
-                              : t("Jacobian columns", "雅可比矩阵列"),
-                     select);
+        form->addRow(steps ? t("Load cases", "工况") : t("Jacobian columns", "雅可比矩阵列"), select);
     }
 
     void DefinitionEditor::solver(const QString &path)
@@ -566,12 +557,6 @@ namespace morphopt::ui
             const auto current = expression->text().trimmed();
             return put(doc, target + "/expression", current.isEmpty() ? name : current + " + " + name);
         };
-        if (!data["objective_terms"].toArray().isEmpty())
-        {
-            auto *jacobian = new QFormLayout;
-            m_form->addLayout(jacobian);
-            chooseLoads(jacobian, path + "/jacobian_needed", false);
-        }
         for (bool metric : {false, true})
         {
             auto *page = m_form;
