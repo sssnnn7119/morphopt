@@ -261,7 +261,7 @@ run_dir=outputs/03_bending_actuator/03_bending_actuator_TYYYYMMDD_HHMMSS
 
 ### 构建原生命令行程序
 
-准备 Git、CMake 3.24 及以上版本、C 编译器、支持 `std::format` 的 C++20 编译器和可重入版 Qhull 的开发文件。下面的 POSIX shell 命令使用当前 Python 环境中的 PyTorch 2.9.1。Windows 请在 x64 MSVC 开发环境中使用 Ninja，Apple Silicon 请构建 arm64 版本。
+准备 Git、CMake 3.24 及以上版本、C 编译器和支持 `std::format` 的 C++20 编译器。下面的 POSIX shell 命令使用当前 Python 环境中的 PyTorch 2.9.1。Windows 请在 x64 MSVC 开发环境中使用 Ninja，Apple Silicon 请构建 arm64 版本。
 
 ```sh
 git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
@@ -307,7 +307,7 @@ python scripts/ci/desktop.py
 
 构建时会从 [imageio-ffmpeg 安装包](https://pypi.org/project/imageio-ffmpeg/0.6.0/) 中复制 FFmpeg 可执行文件到 `bin/`。也可用 `-DMORPHOPT_FFMPEG_EXECUTABLE=/path/to/ffmpeg` 指定提供 libx264、palettegen 和 paletteuse 的独立 FFmpeg，或把该程序放入桌面 SDK 的 `bin/` 目录。运行时桌面程序直接调用 FFmpeg，无需 Python。
 
-只构建桌面版时，指定 CPGEO 2.1.8 SDK 的安装前缀和 Gmsh 4.15.2 SDK 的安装前缀。安装时会将两个库放入桌面程序目录。该配置跳过优化内核、TorchFEA、LibTorch 和 Qhull。
+只构建桌面版时，指定 CPGEO 2.1.8 SDK 的安装前缀和 Gmsh 4.15.2 SDK 的安装前缀。安装时会将两个库放入桌面程序目录。该配置跳过优化内核、TorchFEA 和 LibTorch。
 
 ```sh
 cmake -G Ninja -S . -B build-ui -DCMAKE_BUILD_TYPE=Release \

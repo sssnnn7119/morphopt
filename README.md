@@ -261,7 +261,7 @@ For a compiled task, use `./build/bending_cpp resume "$run_dir" --device cpu --i
 
 ### Build the native CLI
 
-Use Git, CMake 3.24 or newer, a C compiler, a C++20 compiler with `std::format` and the reentrant Qhull development files. The following POSIX commands use PyTorch 2.9.1 from your active Python environment. On Windows, use Ninja in an x64 MSVC developer shell. On Apple Silicon, build for arm64.
+Use Git, CMake 3.24 or newer, a C compiler and a C++20 compiler with `std::format`. The following POSIX commands use PyTorch 2.9.1 from your active Python environment. On Windows, use Ninja in an x64 MSVC developer shell. On Apple Silicon, build for arm64.
 
 ```sh
 git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
@@ -307,7 +307,7 @@ The script detects the host platform, builds and tests the desktop in `build/des
 
 The build copies the FFmpeg executable from the [imageio-ffmpeg wheel](https://pypi.org/project/imageio-ffmpeg/0.6.0/) into `bin/`. You can also supply a standalone FFmpeg with libx264, palettegen and paletteuse via `-DMORPHOPT_FFMPEG_EXECUTABLE=/path/to/ffmpeg` or place it in the desktop SDK's `bin/` directory. The desktop runs FFmpeg directly without Python.
 
-For the desktop alone, point CMake to the CPGEO 2.1.8 SDK prefix and the Gmsh 4.15.2 SDK prefix. Installation places the native libraries alongside the desktop. The optimizer, TorchFEA, LibTorch and Qhull are omitted.
+For the desktop alone, point CMake to the CPGEO 2.1.8 SDK prefix and the Gmsh 4.15.2 SDK prefix. Installation places the native libraries alongside the desktop. The optimizer, TorchFEA and LibTorch are omitted.
 
 ```sh
 cmake -G Ninja -S . -B build-ui -DCMAKE_BUILD_TYPE=Release \

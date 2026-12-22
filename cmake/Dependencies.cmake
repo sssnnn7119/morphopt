@@ -7,8 +7,6 @@ if(NOT MORPHOPT_BUILD_KERNEL)
 endif()
 
 find_package(Threads REQUIRED)
-find_path(MORPHOPT_QHULL_INCLUDE libqhull_r/qhull_ra.h REQUIRED)
-find_library(MORPHOPT_QHULL NAMES qhullstatic_r qhull_r REQUIRED)
 
 if(LIBTORCH_ROOT)
     list(PREPEND CMAKE_PREFIX_PATH "${LIBTORCH_ROOT}")
