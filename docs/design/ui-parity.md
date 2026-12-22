@@ -30,7 +30,7 @@
 ## 迁移边界
 
 - **原生任务解析器**（`src/kernel/optcore/task_parser.cpp`）不接受旧版自定义 `BasePart` 或 `brep_surface`。CAD 仍可导入和导出 STEP，转为边界部件后得到固定 STL 壳体，无法保留可更新曲面和旧集合元数据。
-- **原生目标项**支持参考点位移、转角和工作空间，指标支持参考点位移和转角。旧版 `custom_loss`、`custom` 的正文保留在原条目中，模型树标记迁移位置。当前可将自定义计算写为 Python 目标变量回调，目标变量与原生目标项可共同参与加减表达式。
+- **原生目标项**支持参考点位移、转角和工作空间，指标支持参考点位移和转角。旧版 `custom_loss`、`custom` 的正文保留在原条目中，模型树标记迁移位置。当前可将自定义计算写为 Python 目标变量回调，目标变量与原生目标项可共同参与含四则运算、乘方和数学函数的表达式。
 - **Python 编辑器**没有全局辅助变量和函数编辑页、类继承及方法重写入口，参数框也不解析旧辅助表达式。工况改名同步修改内嵌脚本中完全匹配的字符串字面量。外部文件和动态拼接的工况名需要单独核对。
 - **材料和工况页**采用平铺卡片。SIMP 自动计算范围，偏置约束随厚度调整。普通节点提供三个位移自由度，参考点另有三个转动自由度。
 - **只读源码页**显示任务 JSON。导出的 Python 脚本启动原生任务，外部脚本也可单独运行。界面续算依赖原生重启任务。线程设备保存在本机，工况分组随任务保存。
@@ -125,7 +125,7 @@
 | `model/strategies.py` | `model/definitions.json`、`widgets/definition_optimization_updater.cpp` | 对应 | 固定、灵敏度、自适应三种更新策略，按目标类型筛选 |
 | `application/updaters.py` | `model/definition.cpp`、`model/definition_references.cpp`、`widgets/definition_optimization_updater.cpp` | 对应 | 切换部件、矩阵维数、曲面重排和约束适配 |
 | `widgets/updater_editor.py` | `widgets/definition_optimization_updater.cpp`、`widgets/definition_fields.cpp` | 调整 | 分区编辑、独立优化器、矩阵弹窗，偏置约束随部件调整 |
-| `widgets/objective_editor.py` | `widgets/definition_optimization.cpp`、`widgets/definition_optimization_python.cpp` | 调整 | 原生目标、指标和 Python 变量可组合加减表达式，旧类方法式目标需迁移 |
+| `widgets/objective_editor.py` | `widgets/definition_optimization.cpp`、`widgets/definition_optimization_python.cpp` | 调整 | 原生目标和 Python 变量可组合为数学表达式，观测指标单独记录，旧类方法式目标需迁移 |
 | `widgets/workspace_objective.py` | `widgets/definition_optimization_workspace.cpp`、`model/definition.cpp`、`widgets/definition_editor_validation.cpp` | 对应 | 四类工作空间共用输入和工况校验。切换参考点保留手调幅值及已清空的引用，改变输入、阶数或维度时重新采样 |
 
 ## Python 扩展与任务导出

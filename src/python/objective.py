@@ -1,13 +1,12 @@
-"""Evaluate a trusted .morph objective in a separate process."""
+"""Evaluate Python variables and their local derivatives for the C++ objective."""
 
 import ast
 import gc
 import inspect
 import json
-import math
 import os
 import sys
-from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 
@@ -62,154 +61,101 @@ def model_field(definition, path):
 
 
 def evaluate(request, codes, directory):
-    """Differentiate a mixed objective on the archived equilibrium.
+    """Return each Python scalar and its partials at the current equilibrium.
 
     Args:
-        request (dict): Model, selected states, variables and signed terms.
+        request (dict): Model path, field paths, selected columns and tensor keys.
         codes (dict): Compiled custom functions.
-        directory (Path): Private exchange directory for this call.
+        directory (Path): Private directory shared with the calling process.
 
-    Returns:
-        None. Writes named values and a flat float64 derivative for the design and bound model fields.
+    The C++ caller owns the expression, design mapping and equilibrium adjoint.
     """
     import numpy as np
     import torch
     import torchfea
 
     torch.set_default_dtype(torch.float64)
-    functions = {}
-    for name, code in codes.items():
-        scope = {"__name__": name}
-        exec(code, scope)  # noqa: S102 - explicitly trusted task callback, executed only by the child
-        functions[name] = scope[request["python"][name]["function"]]
-
     model = torchfea.FEAController.load_model(request["model"], devices=["cpu"])
-    results = [torchfea.StaticResult.load(path) for path in request["results"]]
-    analyzer = torchfea.StaticSensitivityAnalyzer(model.definition, results)
-    with np.load(directory / "design.npz") as data:
-        coordinates = torch.from_numpy(data["design"])
-    fields = [model_field(model.definition, path) for path in request["fields"]]
-    design = torch.cat(
-        [coordinates, *(getattr(owner, key).flatten() for owner, key in fields)]
-    )
-    variables = {"geometry": {}, "feamodel": {}, "materials": {}}
-    values = {}
+    if model.definition.get_model_hash() != request["model_hash"]:
+        raise ValueError("Python callback model differs from the solved model")
 
-    def bind(definition, leaf):
-        """Bind independent direct inputs and physical fields on the same adjoint leaf.
+    # Use the same input indices as the caller. Model fields need no second copy on disk.
+    inputs = {}
+    for index, path in enumerate(request["fields"]):
+        owner, key = model_field(model.definition, path)
+        inputs[str(index)] = getattr(owner, key).requires_grad_()
+    with np.load(directory / "inputs.npz") as data:
+        for key, array in data.items():
+            inputs[key] = torch.from_numpy(array).requires_grad_()
 
-        Args:
-            definition (torchfea.AssemblyDefinition): Temporary assembly.
-            leaf (torch.Tensor): Original coordinates followed by assembly fields.
+    design = {"geometry": {}, "feamodel": {}, "materials": {}}
+    for name, key in request["blocks"].items():
+        group, component = name.split("/", 1)
+        design.setdefault(group, {})[component] = inputs[key]
 
-        Returns:
-            None. Retains shaped views only for this evaluation.
-        """
-        offset = 0
-        for name, shape in request["blocks"]:
-            group, component = name.split("/", 1)
-            count = math.prod(shape)
-            variables.setdefault(group, {})[component] = leaf.narrow(
-                0, offset, count
-            ).view(shape)
-            offset += count
-        for path in request["fields"]:
-            owner, key = model_field(definition, path)
-            original = getattr(owner, key)
-            setattr(
-                owner, key, leaf.narrow(0, offset, original.numel()).view_as(original)
-            )
-            offset += original.numel()
-        if offset != leaf.numel():
-            raise ValueError("Inconsistent design layout")
+    assembly = None
 
-    # Share each requested derivative across callbacks on the same equilibrium.
-    offsets = {}
-    for spec in request["python"].values():
-        for step in spec["steps"]:
-            for load, selected in spec["loads"].items():
-                block = offsets.setdefault(step, {}).setdefault(load, {})
-                for index in selected:
-                    block.setdefault(index, len(block))
-    columns = {
-        step: {load: list(block) for load, block in loads.items()}
-        for step, loads in offsets.items()
-    }
+    def apply(step):
+        """Prepare the shared assembly only when a callback requests it."""
+        nonlocal assembly
+        if assembly is None:
+            assembly = model.initialize()
+            assembly.prepare()
+        assembly.apply(None, model.solver.get_step(step))
+        return assembly
 
-    def selected_state(step, state, loads):
-        """Expose a callback's requested derivatives at their original task indices.
-
-        Args:
-            step (str): Selected equilibrium.
-            state: TorchFEA state containing compact Jacobian blocks.
-            loads (dict): Task columns requested by this callback.
-
-        Returns:
-            A state with zeroes in unrequested columns of the selected loads.
-        """
+    def selected_state(step, loads):
+        """Restore original column indices and hide loads outside this callback."""
+        state = request["states"][step]
         blocks = {}
         for load, selected in loads.items():
-            compact = state.jacobian[load]
-            positions = offsets[step][load]
-            width = request["widths"][step][load]
-            if len(selected) == width and list(positions) == list(range(width)):
+            layout = state["jacobian"][load]
+            compact = inputs[layout["key"]]
+            if len(selected) == layout["width"]:
                 blocks[load] = compact
-            else:
-                block = compact.new_zeros((compact.shape[0], width))
-                block[:, selected] = compact[:, [positions[i] for i in selected]]
-                blocks[load] = block
-        return replace(state, jacobian=blocks)
-
-    def objective(states):
-        """Combine signed responses on the same computation graph.
-
-        Args:
-            states (dict): Equilibrium states indexed by load case.
-
-        Returns:
-            torch.Tensor: Scalar objective before differentiation.
-        """
-        terms = {}
-        for name, spec in request["python"].items():
-            fn = functions[name]
-            selected = {
-                key: selected_state(key, states[key], spec["loads"])
-                for key in spec["steps"]
-            }
-            value = (
-                fn(selected, design=variables)
-                if "design" in inspect.signature(fn).parameters
-                else fn(selected)
-            )
-            if not (
-                isinstance(value, torch.Tensor)
-                and value.ndim == 0
-                and value.requires_grad
-                and value.isfinite().item()
-            ):
-                raise ValueError("Expected a finite differentiable scalar: " + name)
-            terms[name] = value
-        for name, (step, reference, component) in request["displacements"].items():
-            state = states[step]
-            assembly = state.apply()
-            begin, _ = assembly.get_rgc_slice(reference)
-            terms[name] = assembly.gc_to_rgc(state.gc)[begin + component]
-        values.update({key: term.item() for key, term in terms.items()})
-        return sum(sign * terms[name] for sign, name in request["terms"])
-
-    # The displacement-only API requires a dependency on a solved GC. The general
-    # API also accepts objectives depending exclusively on the design.
-    if columns or not any(name in request["displacements"] for _, name in request["terms"]):
-        gradient = analyzer.get_jacobian_sensitivity(
-            request["steps"], columns, design, bind, objective
+                continue
+            positions = [layout["indices"].index(i) for i in selected]
+            block = compact.new_zeros((compact.shape[0], layout["width"]))
+            block[:, selected] = compact[:, positions]
+            blocks[load] = block
+        return torchfea.StaticSensitivityState(
+            partial(apply, step), inputs[state["gc"]], blocks
         )
-    else:
-        gradient = analyzer.get_sensitivity(request["steps"], design, bind, objective)
+
+    values = {}
+    partials = {}
+    for name, code in codes.items():
+        spec = request["python"][name]
+        scope = {"__name__": name}
+        exec(code, scope)  # noqa: S102 - explicitly trusted task callback, executed only by the child
+        fn = scope[spec["function"]]
+        states = {step: selected_state(step, spec["loads"]) for step in spec["steps"]}
+        value = (
+            fn(states, design=design)
+            if "design" in inspect.signature(fn).parameters
+            else fn(states)
+        )
+        if not (
+            isinstance(value, torch.Tensor)
+            and value.ndim == 0
+            and value.requires_grad
+            and value.isfinite().item()
+        ):
+            raise ValueError("Expected a finite differentiable scalar: " + name)
+        values[name] = {"value": value.item(), "partials": {}}
+        if name.startswith("#"):
+            continue  # Observations have no contribution to the objective gradient.
+        derivatives = torch.autograd.grad(
+            value, tuple(inputs.values()), allow_unused=True, retain_graph=True
+        )
+        for index, derivative in zip(inputs, derivatives):
+            if derivative is not None:
+                key = str(len(partials))
+                values[name]["partials"][index] = key
+                partials[key] = derivative.detach().cpu().double().contiguous().numpy()
+
     (directory / "values.json").write_text(json.dumps(values, allow_nan=False))
-    np.savez(
-        directory / "gradient.npz",
-        gradient=gradient.detach().cpu().double().contiguous().numpy(),
-    )
+    np.savez(directory / "partials.npz", **partials)
 
 
 def serve(folder, request_fd, reply_fd):

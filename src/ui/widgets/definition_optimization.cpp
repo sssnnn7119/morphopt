@@ -25,7 +25,6 @@
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QWidgetAction>
-#include <QRegularExpression>
 #include <QVBoxLayout>
 
 namespace morphopt::ui
@@ -459,51 +458,104 @@ namespace morphopt::ui
         const auto sum = keys.join(" + ");
         auto *expression = new QLineEdit(data["objective_function"]["expression"].toString(sum));
         expression->setObjectName("expression");
-        expression->setPlaceholderText(t("Add an objective below", "请在下方添加目标"));
+        expression->setPlaceholderText(t("Enter an expression", "输入目标表达式"));
         auto *row = new QHBoxLayout;
         row->addWidget(new QLabel(t("Expression", "目标表达式")));
         row->addWidget(expression, 1);
         auto *reset = button(t("Sum all", "全部相加"), [expression, sum] { expression->setText(sum); });
+        reset->setObjectName("sumObjectives");
         reset->setEnabled(!keys.isEmpty());
         row->addWidget(reset);
         m_form->addLayout(row);
-        auto *tools = new QGridLayout;
-        for (int i = 0; i < keys.size(); ++i)
+
+        auto *tools = new QFormLayout;
+        tools->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        tools->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        const auto addGroup =
+            [&](const QString &title, const QString &id, const QStringList &items, int columns, auto apply)
         {
-            const auto name = keys.at(i);
-            int column = 0;
-            for (const QString &sign : {"", "+", "-"})
+            auto *label = new QLabel(title);
+            label->setProperty("textRole", "sectionHeading");
+            if (items.isEmpty())
             {
-                auto *insert = button(
-                    sign.isEmpty() ? name : sign + " " + name,
-                    [expression, name, sign]
-                    {
-                        const auto start =
-                            expression->hasSelectedText() ? expression->selectionStart() : expression->cursorPosition();
-                        const auto left = expression->text().left(start).trimmed();
-                        const auto right = expression->text().mid(start + expression->selectedText().size()).trimmed();
-                        const bool beforeName = !right.isEmpty() && !right.startsWith('+') && !right.startsWith('-');
-                        const bool afterName = !left.isEmpty() && !left.endsWith('+') && !left.endsWith('-');
-                        if (!sign.isEmpty() && !left.isEmpty() && !afterName)
-                        {
-                            expression->setSelection(left.size() - 1,
-                                                     start - left.size() + 1 + expression->selectedText().size());
-                        }
-                        const auto prefix = afterName ? (sign == "-" ? " - " : " + ") : sign;
-                        expression->insert(prefix + name + (beforeName ? " + " : ""));
-                        expression->setFocus();
-                    });
-                insert->setObjectName("insertObjectiveTerm");
-                tools->addWidget(insert, i, column++);
+                auto *empty = new QLabel(t("Add an objective below", "请在下方添加目标"));
+                empty->setProperty("textRole", "muted");
+                tools->addRow(label, empty);
+                return;
             }
-        }
+            auto *grid = new QGridLayout;
+            grid->setSpacing(4);
+            tools->addRow(label, grid);
+            columns = std::min<int>(columns, items.size());
+            for (int column = 0; column < columns; ++column)
+            {
+                grid->setColumnStretch(column, 1);
+            }
+            for (int i = 0; i < items.size(); ++i)
+            {
+                const auto token = items.at(i);
+                auto *insert = button(token,
+                                      [expression, token, apply]
+                                      {
+                                          apply(token);
+                                          expression->setFocus();
+                                      });
+                insert->setObjectName(id);
+                insert->setFocusPolicy(Qt::TabFocus);
+                grid->addWidget(insert, i / columns, i % columns);
+            }
+        };
+        addGroup(t("Variables", "变量"), "insertObjectiveTerm", keys, 3,
+                 [expression](const QString &name) { expression->insert(name); });
+
+        const auto insertOperator = [expression](const QString &op)
+        {
+            const auto text = expression->text();
+            const auto selected = expression->selectedText();
+            const int cursor = expression->cursorPosition();
+            if (op == "(" || op == ")")
+            {
+                if (!selected.isEmpty())
+                {
+                    expression->insert("(" + selected + ")");
+                }
+                else if (op == ")" && cursor < text.size() && text.at(cursor) == ')')
+                {
+                    expression->cursorForward(false);
+                }
+                else
+                {
+                    expression->insert(op);
+                }
+                return;
+            }
+            const int start = selected.isEmpty() ? cursor : expression->selectionStart();
+            const auto end = start + selected.size();
+            const auto left = text.left(start).trimmed();
+            const bool unary = (op == "+" || op == "-") && (left.isEmpty() || QString("(+-*/^").contains(left.back()));
+            const auto before = !unary && start > 0 && !text.at(start - 1).isSpace() ? " " : "";
+            const auto after = !unary && (end == text.size() || !text.at(end).isSpace()) ? " " : "";
+            expression->insert(before + op + after);
+        };
+        addGroup(t("Operators", "运算符"), "insertObjectiveOperator", {"+", "-", "*", "/", "^", "(", ")"}, 7,
+                 insertOperator);
+
+        const QStringList functions{"abs", "sqrt", "exp", "log", "sin", "cos", "tan"};
+        addGroup(t("Functions", "数学函数"), "insertObjectiveFunction", functions, functions.size(),
+                 [expression](const QString &name)
+                 {
+                     const auto selected = expression->selectedText();
+                     expression->insert(name + "(" + selected + ")");
+                     if (selected.isEmpty())
+                     {
+                         expression->cursorBackward(false);
+                     }
+                 });
         m_form->addLayout(tools);
         auto *hint =
-            new QLabel(t("Click to insert a term or replace the selection. Use each name at least once. "
-                         "Supported forms include a, +a, -a, a + b, a - b and a + a - b. "
-                         "Use a Python script for other differentiable operations.",
-                         "点击上方目标项可在光标处插入或替换选中内容。每个名称至少引用一次，可重复引用。"
-                         "支持 a、+a、-a、a + b、a - b、a + a - b 等加减组合。其他可微运算可在 Python 脚本中定义。"));
+            new QLabel(t("Click to insert at the cursor. Select text to add parentheses or apply a function. "
+                         "Use each variable at least once. Use ^ for powers.",
+                         "点击按钮在光标处插入，选中内容后可加括号或应用函数。每个变量至少使用一次，^ 表示乘方。"));
         hint->setProperty("textRole", "muted");
         hint->setWordWrap(true);
         m_form->addWidget(hint);
@@ -534,9 +586,8 @@ namespace morphopt::ui
             const auto entries = get(m_document, termPath).toArray();
             menu->setObjectName(metric ? "addMetric" : "addObjective");
             auto *hint = new QLabel(
-                metric ? t("Metrics are recorded before the automatic objective contributions. Blank names use the row "
-                           "index.",
-                           "自定义指标排在自动目标指标之前。名称留空时使用从 0 开始的序号。")
+                metric ? t("Custom metrics precede variable values in expression order. Blank names use the row index.",
+                           "先记录自定义指标，再按表达式中的引用顺序记录变量值。指标名称留空时从 0 开始编号。")
                        : t("Each built-in term includes its weight and optimization direction. Python scripts return a "
                            "differentiable scalar using the selected cases and Jacobian columns.",
                            "内置目标项已包含权重和优化方向。Python 脚本可使用所选工况和雅可比列，返回一个可微标量。"));
@@ -698,17 +749,12 @@ namespace morphopt::ui
                 automatic->setObjectName("objectiveMetrics");
                 automatic->setWordWrap(true);
                 page->addWidget(automatic);
-                const auto update = [this, automatic](const QString &text)
+                const auto update = [this, automatic, keys](const QString &text)
                 {
-                    static const QRegularExpression term(R"(([+-]?)\s*([A-Za-z_]\w*))");
                     QStringList items;
-                    auto matches = term.globalMatch(text);
-                    while (matches.hasNext())
+                    for (const auto &label : objectiveMetrics(text, keys))
                     {
-                        const auto match = matches.next();
-                        items << QString("objective_%1 = %2%3")
-                                     .arg(items.size())
-                                     .arg(match.captured(1), match.captured(2));
+                        items << QString("objective_%1 = %2").arg(items.size()).arg(label);
                     }
                     automatic->setText(items.isEmpty()
                                            ? QString()

@@ -50,6 +50,11 @@ if __name__ == "__main__":
     settings["objective_terms"] = [dict(response, direction="minimize", weight=2.0)]
     objective["expression"] = "+objective - term_0"
     check(task)
+    objective["variables"]["term_0"] = dict(
+        type="displacement", step="load_case_1", reference_point="RP_1", component="ry"
+    )
+    check(task, "Duplicate objective variable: term_0")
+    del objective["variables"]["term_0"]
     settings["metrics_terms"][0]["name"] = "objective_1"
     check(task, "Duplicate metric: objective_1")
     del settings["metrics_terms"], settings["objective_terms"]
@@ -85,6 +90,23 @@ if __name__ == "__main__":
     check(task)
     objective["expression"] = "objective - missing"
     check(task, "Unknown objective variable")
+    objective["expression"] = "sqrt(abs(objective * missing))"
+    check(task, "Unknown objective variable")
+    objective["expression"] = "1.25e-2"
+    check(task, "Unused objective variable")
+    for expression in (
+        "unknown(objective)",
+        "objective + sin()",
+        "log(objective, 2)",
+        "sqrt(1 + objective",
+        "objective ^",
+        "2objective",
+        "objective % 2",
+        "objective + 1.2e-",
+        "objective + 1.2.3",
+    ):
+        objective["expression"] = expression
+        check(task, "objective")
     objective["expression"] = "objective"
     solver = nodes["solver"]["params"]
     solver["task_step_list"] = [["load_case_1"], ["load_case_1"]]

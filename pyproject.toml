@@ -4,8 +4,8 @@ requires = [
     "cmake>=3.24",
     "ninja>=1.11",
     "torch==2.9.1",
-    "torchfea==2.0.5",
-    "cpgeo==2.1.8",
+    "torchfea>=2.0.5",
+    "cpgeo>=2.1.8",
     "gmsh==4.15.2",
     "imageio-ffmpeg==0.6.0",
 ]
@@ -24,8 +24,8 @@ classifiers = [
 ]
 dependencies = [
     "torch==2.9.1",
-    "torchfea==2.0.5",
-    "cpgeo==2.1.8",
+    "torchfea>=2.0.5",
+    "cpgeo>=2.1.8",
     "gmsh==4.15.2",
     "numpy>=2.0",
 ]

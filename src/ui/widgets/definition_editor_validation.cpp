@@ -182,17 +182,14 @@ namespace morphopt::ui
         if (!keys.isEmpty())
         {
             const auto expression = function["expression"].toString(keys.join(" + "));
-            static const QRegularExpression formula(R"(^\s*[+-]?\s*[A-Za-z_]\w*(?:\s*[+-]\s*[A-Za-z_]\w*)*\s*$)");
             static const QRegularExpression identifier(R"(^[A-Za-z_]\w*$)");
-            const auto terms = expression.split(QRegularExpression("[+\\s-]+"), Qt::SkipEmptyParts);
-            if (!formula.match(expression).hasMatch() ||
-                QSet<QString>(keys.begin(), keys.end()).size() != keys.size() ||
-                QSet<QString>(terms.begin(), terms.end()) != QSet<QString>(keys.begin(), keys.end()))
+            const auto terms = objectiveMetrics(expression, keys);
+            if (terms.isEmpty())
             {
                 errors.append(
                     {objectivePath,
-                     t("Use every objective name with + or - in the expression. Sum all restores the default.",
-                       "请在表达式中用加减号组合所有目标名称。点击“全部相加”可恢复默认表达式。")});
+                     t("Check the expression syntax and include every variable. Sum all restores the default.",
+                       "请检查表达式语法，并至少引用每个变量一次。点击“全部相加”可恢复默认表达式。")});
             }
             QSet<QString> names;
             for (int i = 0; i < terms.size(); ++i)

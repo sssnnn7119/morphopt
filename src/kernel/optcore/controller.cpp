@@ -1,6 +1,5 @@
 #include "optcore/controller.h"
 
-#include "optcore/python_variable.h"
 #include "optcore/task_parser.h"
 #include "postprocess/snapshots.h"
 #include "utils/logging.h"
@@ -128,7 +127,7 @@ namespace morphopt
             at::set_num_threads(4);
         }
 
-        PythonVariables::check(m_objfun);
+        m_objfun.check_callbacks();
         std::optional<History::RunLock> lock;
         bool prepared = false;
         if (!m_run_dir.empty())

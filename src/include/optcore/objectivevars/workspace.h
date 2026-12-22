@@ -1,6 +1,6 @@
 #pragma once
 
-#include "optcore/objfunc.h"
+#include "optcore/objectivevars/base.h"
 
 #include <array>
 #include <vector>
@@ -8,7 +8,7 @@
 namespace morphopt
 {
     /// Boundary integral of the task-space image of a two- or three-input actuation box.
-    class Workspace
+    class Workspace final : public ScalarVariable
     {
     public:
         /// Reference point coordinates included in the integral.
@@ -46,6 +46,12 @@ namespace morphopt
         Workspace(Kind p_kind, std::string p_reference_point, std::vector<Input> p_inputs,
                   std::vector<std::string> p_steps, int p_order);
 
+        double m_coefficient = 1.;   ///< Signed weight for the expression.
+        double m_normalization = 1.; ///< Positive scale of the workspace measure.
+
+        /// Apply the signed weight and normalization to the integrated measure.
+        [[nodiscard]] at::Tensor evaluate(const States &p_states, const DesignVariables &) const override;
+
         /// Read the load coordinates and signed integration weights.
         ///
         /// @return Edge or face samples in task order.
@@ -62,7 +68,7 @@ namespace morphopt
         ///
         /// @param[in] p_states Differentiable TorchFEA states by load case.
         /// @return Unsigned workspace measure on the adjoint graph.
-        [[nodiscard]] at::Tensor operator()(const ObjectiveFunction::States &p_states) const;
+        [[nodiscard]] at::Tensor operator()(const States &p_states) const;
 
     private:
         Kind m_kind;

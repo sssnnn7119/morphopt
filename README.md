@@ -15,7 +15,7 @@ MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlin
 | Optimize a boundary shape | [CPGEO](https://github.com/sssnnn7119/cpgeo) and periodic B-spline surfaces, symmetry, curvature, clearance and envelope constraints | [Shape updater](src/kernel/shapeopt/update_boundary_part.cpp) |
 | Optimize material distribution | SIMP with a B-spline density field, material interpolation and a volume fraction constraint | [SIMP](src/kernel/simp/) |
 | Compare load cases | Independent and sequential load cases, follower pressure, contact and self-contact, CPU and CUDA workers | [Solver](src/include/optcore/solver.h) |
-| Optimize a robot workspace | Load Jacobians and their design derivatives for planar, spatial, rotational and pose workspaces | [Workspace objectives](src/kernel/optcore/workspace.cpp) |
+| Optimize a robot workspace | Load Jacobians and their design derivatives for planar, spatial, rotational and pose workspaces | [Workspace objectives](src/kernel/optcore/objectivevars/workspace.cpp) |
 | Define a custom objective | Combine built-in responses with a Python variable or write a differentiable C++ objective | [Python variable](example/03_bending_actuator_python.morph) · [C++ example](example/03_bending_actuator.cpp) |
 
 ## Quick start

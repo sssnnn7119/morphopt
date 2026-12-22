@@ -9,31 +9,52 @@
 
 namespace morphopt
 {
-    at::Tensor Displacement::operator()(
-        const std::map<std::string, torchfea::api::StaticSensitivityState> &p_states) const
-    {
-        const auto &state = p_states.at(this->m_step);
-        const auto &assembly = state.apply();
-        const auto begin = assembly.get_rgc_slice(this->m_reference_point).first;
-        return to_aten(assembly.gc_to_rgc(state.get_gc())).select(0, begin + this->m_component);
-    }
-
     ObjectiveFunction::ObjectiveFunction(std::vector<std::string> p_steps, Function p_function,
                                          std::vector<std::string> p_loads)
-        : m_expression("C++"), m_steps(std::move(p_steps)), m_loads(std::move(p_loads)),
-          m_function(std::move(p_function))
+        : m_expression(std::move(p_function)), m_steps(std::move(p_steps)), m_loads(std::move(p_loads))
     {
-        detail::require(static_cast<bool>(m_function), "Missing C++ objective");
     }
 
-    ObjectiveFunction::ObjectiveFunction(std::vector<std::string> p_steps,
-                                         std::map<std::string, PythonVariable> p_python,
-                                         std::map<std::string, Displacement> p_displacements,
-                                         std::vector<std::pair<char, std::string>> p_terms)
-        : m_python(std::move(p_python)), m_displacements(std::move(p_displacements)), m_steps(std::move(p_steps)),
-          m_terms(std::move(p_terms))
+    ObjectiveFunction::ObjectiveFunction(std::vector<std::string> p_steps, Variables p_variables,
+                                         std::string p_expression)
+        : m_variables(std::move(p_variables)), m_steps(std::move(p_steps))
     {
-        detail::require(!m_python.empty() && !m_terms.empty(), "Incomplete Python objective");
+        detail::require(!m_variables.empty(), "Missing objective variables");
+        std::vector<std::string> names;
+        for (const auto &[name, variable] : m_variables)
+        {
+            detail::require(variable != nullptr, "Unbound objective variable: " + name);
+            names.push_back(name);
+        }
+        m_expression = Expression(p_expression, names);
+    }
+
+    ObjectiveVariable::Bindings ObjectiveFunction::bind_variables()
+    {
+        ObjectiveVariable::Bindings bindings;
+        for (const auto &[name, variable] : m_variables)
+        {
+            variable->bind(name, bindings);
+        }
+        for (const auto &[name, observation] : m_observations)
+        {
+            // History labels can match expression identifiers without shadowing them.
+            observation->bind("#" + name, bindings);
+            bindings.m_observations.push_back(name);
+        }
+        if (!bindings.m_request.empty() && !m_python)
+        {
+            m_python = std::make_unique<PythonVariable::Session>();
+        }
+        return bindings;
+    }
+
+    void ObjectiveFunction::check_callbacks()
+    {
+        if (const auto bindings = bind_variables(); !bindings.m_request.empty())
+        {
+            m_python->run(bindings.m_request);
+        }
     }
 
     void ObjectiveFunction::validate(const FEAParams &p_fea) const
@@ -46,19 +67,13 @@ namespace morphopt
             require(p_fea.m_work_conditions.contains(step), "Unknown objective step: " + step);
             require(steps.insert(step).second, "Repeated objective step: " + step);
         }
-        for (const auto &[name, callback] : m_python)
+        for (const auto &[name, variable] : m_variables)
         {
-            for (const auto &[load, index] : callback.m_loads)
-            {
-                for (const auto &step : callback.m_steps)
-                {
-                    require(p_fea.has_interface(load) && p_fea.interface(load).m_parameter_count > 0,
-                            "Invalid load parameter: " + load);
-                    const auto parameters = p_fea.m_work_conditions.at(step).get_load_parameters(load);
-                    require(index < static_cast<std::size_t>(load_parameter_values(parameters).numel()),
-                            "Invalid load parameter: " + load);
-                }
-            }
+            variable->validate(p_fea);
+        }
+        for (const auto &[name, observation] : m_observations)
+        {
+            observation->validate(p_fea);
         }
         for (const auto &load : m_loads)
         {
@@ -68,116 +83,73 @@ namespace morphopt
         }
     }
 
+    void ObjectiveFunction::record(const Result &p_result)
+    {
+        m_value = p_result.m_value.item<double>();
+        m_metrics = Json::object();
+        for (const auto &[name, value] : p_result.m_measurements)
+        {
+            m_metrics[name] = value;
+        }
+        if (p_result.m_contributions.empty())
+        {
+            m_metrics["objective_0"] = m_value;
+        }
+        for (std::size_t i = 0; i < p_result.m_contributions.size(); ++i)
+        {
+            m_metrics["objective_" + std::to_string(i)] = p_result.m_contributions[i];
+        }
+    }
+
     DesignVariables ObjectiveFunction::design_gradient(const torchfea::api::AssemblyDefinitionView &p_definition,
                                                        const std::vector<torchfea::api::StaticResult> &p_results,
                                                        const DesignVariables &p_design, const ApplyDesign &p_apply,
                                                        const std::filesystem::path &p_folder, int p_step)
     {
-        detail::require(!p_design.is_empty(), "No active design variables");
-        std::vector<at::Tensor> blocks;
-        for (const auto &item : p_design)
+        auto bindings = bind_variables();
+        const auto columns = bindings.jacobian_columns(p_results, m_steps, m_loads);
+        const ObjectiveVariable::DesignLayout layout{p_design};
+        torchfea::api::StaticSensitivityAnalyzer analyzer(p_definition);
+        for (const auto &result : p_results)
         {
-            const auto &value = item.value();
-            detail::require(value.is_floating_point() && value.numel() > 0, "Invalid design block: " + item.key());
-            blocks.push_back(value.detach().cpu().to(at::kDouble).flatten());
+            analyzer.add_result(result);
         }
-        auto design = at::cat(blocks);
-        detail::require(design.isfinite().all().item<bool>(), "Nonfinite design");
-        // TorchFEA owns one flat leaf. Every component receives a differentiable
-        // view on it, including when several assembly fields depend on the same block.
-        auto unpack = [&](const at::Tensor &vector)
+
+        DesignVariables bound;
+        Function function;
+        auto bind = [&](torchfea::api::AssemblyDefinition &model, const torchfea::api::Tensor &leaf)
         {
-            DesignVariables views;
-            int64_t offset = 0;
-            for (const auto &item : p_design)
+            bound = layout.unpack(to_aten(leaf));
+            model.assign(p_apply(model.clone(), bound));
+            Expression::Batch batch;
+            if (!bindings.m_request.empty())
             {
-                const auto &value = item.value();
-                views.insert(item.key(), vector.narrow(0, offset, value.numel()).view_as(value).to(value.options()));
-                offset += value.numel();
+                batch = m_python->bind(bindings, model, p_folder / ("femodel_" + std::to_string(p_step) + ".tfea"));
             }
-            return views;
+            function =
+                m_expression.bind(std::move(bindings.m_scalars), std::move(bindings.m_observations), std::move(batch));
         };
-        std::vector<double> contributions;
-        this->m_metrics = Json::object();
-        at::Tensor gradient;
-        this->m_value = 0.;
-        if (m_function)
+        Result result;
+        auto objective = [&](std::span<const torchfea::api::StaticSensitivityState> equilibria)
         {
-            torchfea::api::StaticSensitivityAnalyzer analyzer(p_definition);
-            for (const auto &result : p_results)
+            States states;
+            for (std::size_t i = 0; i < equilibria.size(); ++i)
             {
-                analyzer.add_result(result);
+                states.emplace(m_steps[i], equilibria[i]);
             }
-            DesignVariables bound;
-            auto bind = [&](torchfea::api::AssemblyDefinition &model, const torchfea::api::Tensor &leaf)
-            {
-                bound = unpack(to_aten(leaf));
-                // TorchFEA owns the callback target. Publish the completed design only after all mappings succeed.
-                model.assign(p_apply(model.clone(), bound));
-            };
-            auto objective = [&](std::span<const torchfea::api::StaticSensitivityState> equilibria)
-            {
-                States states;
-                for (std::size_t i = 0; i < equilibria.size(); ++i)
-                {
-                    states.emplace(this->m_steps[i], equilibria[i]);
-                }
-                auto result = this->m_function(states, bound);
-                detail::require(result.m_value.defined() && result.m_value.is_floating_point() &&
-                                    result.m_value.numel() == 1,
-                                "Objective must return a floating scalar");
-                this->m_value = result.m_value.item<double>();
-                contributions = std::move(result.m_contributions);
-                for (const auto &[name, value] : result.m_measurements)
-                {
-                    this->m_metrics[name] = value;
-                }
-                return to_torchfea(result.m_value);
-            };
-            // This adjoint supports direct design terms even when no load Jacobians are requested.
-            gradient =
-                to_aten(analyzer.get_jacobian_sensitivity(m_steps, m_loads, to_torchfea(design), bind, objective));
-        }
-        if (!m_python.empty())
-        {
-            if (!m_python_worker)
-            {
-                m_python_worker = std::make_unique<PythonVariables>();
-            }
-            auto variables = unpack(design.requires_grad_(true));
-            const auto model = p_apply(p_definition.clone(), variables);
-            detail::require(model.get_model_hash() == p_definition.get_model_hash(),
-                            "Design mapping changed the solved model");
-            auto result = m_python_worker->evaluate(*this, p_folder, p_step, model, p_results, variables, design);
-            gradient = gradient.defined() ? gradient + result.m_gradient : std::move(result.m_gradient);
-            contributions.resize(m_terms.size());
-            for (std::size_t i = 0; i < m_terms.size(); ++i)
-            {
-                const auto &[op, name] = m_terms[i];
-                if (m_python.contains(name) || m_displacements.contains(name))
-                {
-                    const auto value = result.m_values.at(name);
-                    contributions[i] = op == '-' ? -value : value;
-                    this->m_value += contributions[i];
-                }
-            }
-            for (const auto &name : m_metric_names)
-            {
-                m_metrics[name] = result.m_values.at("#" + name);
-            }
-        }
-        detail::require(std::isfinite(m_value) && gradient.sizes() == design.sizes() &&
+            result = function(states, bound);
+            const auto &value = result.m_value;
+            detail::require(value.defined() && value.is_floating_point() && value.numel() == 1,
+                            "Objective must return a floating scalar");
+            return to_torchfea(value);
+        };
+        const auto gradient = to_aten(
+            analyzer.get_jacobian_column_sensitivity(m_steps, columns, to_torchfea(layout.m_flat), bind, objective));
+        detail::require(std::isfinite(result.m_value.item<double>()) && gradient.sizes() == layout.m_flat.sizes() &&
                             gradient.scalar_type() == at::kDouble && gradient.isfinite().all().item<bool>(),
                         "Invalid objective or design gradient");
-        if (contributions.empty())
-        {
-            contributions.push_back(this->m_value);
-        }
-        for (std::size_t i = 0; i < contributions.size(); ++i)
-        {
-            this->m_metrics["objective_" + std::to_string(i)] = contributions[i];
-        }
-        return unpack(gradient);
+        record(result);
+        return layout.unpack(gradient);
     }
 
     DesignVariables ObjectiveFunction::sensitivity_analysis(const Params &p_params,

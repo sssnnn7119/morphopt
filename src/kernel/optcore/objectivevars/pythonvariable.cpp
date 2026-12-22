@@ -1,12 +1,11 @@
-#include "optcore/python_variable.h"
+#include "optcore/objectivevars/pythonvariable.h"
 
 #include "objective_script.h"
-#include "optcore/objfunc.h"
 #include "utils/npz.h"
 #include "utils/tensor.h"
 #include "utils/validation.h"
 
-#include <torch/csrc/autograd/autograd.h>
+#include <ATen/ATen.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -94,7 +93,41 @@ namespace morphopt
         };
     }
 
-    PythonVariables::PythonVariables()
+    void PythonVariable::validate(const FEAParams &p_fea) const
+    {
+        for (const auto &[load, index] : m_loads)
+        {
+            detail::require(p_fea.has_interface(load) && p_fea.interface(load).m_parameter_count > 0,
+                            "Invalid load parameter: " + load);
+            for (const auto &step : m_steps)
+            {
+                const auto parameters = p_fea.m_work_conditions.at(step).get_load_parameters(load);
+                detail::require(index < static_cast<std::size_t>(load_parameter_values(parameters).numel()),
+                                "Invalid load parameter: " + load);
+            }
+        }
+    }
+
+    void PythonVariable::bind(const std::string &p_name, Bindings &p_bindings) const
+    {
+        auto &spec = p_bindings.m_request["python"][p_name];
+        spec = {{"source", m_source}, {"function", m_function}, {"steps", m_steps}, {"loads", Json::object()}};
+        for (const auto &[load, index] : m_loads)
+        {
+            spec["loads"][load].push_back(index);
+        }
+        for (const auto &step : m_steps)
+        {
+            auto &jacobian = p_bindings.m_request["states"][step]["jacobian"];
+            for (const auto &[load, index] : m_loads)
+            {
+                jacobian[load] = Json::object();
+                p_bindings.m_columns[step][load].m_indices.insert(static_cast<int64_t>(index));
+            }
+        }
+    }
+
+    PythonVariable::Session::Session()
     {
 #ifdef _WIN32
         std::random_device random;
@@ -108,14 +141,14 @@ namespace morphopt
 #endif
     }
 
-    PythonVariables::~PythonVariables()
+    PythonVariable::Session::~Session()
     {
         stop();
         std::error_code error;
         fs::remove_all(m_folder, error);
     }
 
-    void PythonVariables::start()
+    void PythonVariable::Session::start()
     {
         // Launch a file instead of passing arbitrary Python text through the Windows command line.
         const auto script = m_folder / "objective.py";
@@ -210,7 +243,7 @@ namespace morphopt
 #endif
     }
 
-    int PythonVariables::stop() noexcept
+    int PythonVariable::Session::stop() noexcept
     {
         if (!m_child)
         {
@@ -240,22 +273,10 @@ namespace morphopt
 #endif
     }
 
-    void PythonVariables::run(const ObjectiveFunction &p_objective, Json p_request)
+    void PythonVariable::Session::run(const Json &p_request)
     {
-        for (const auto &[name, variable] : p_objective.m_python)
-        {
-            auto &spec = p_request["python"][name];
-            spec = {{"source", variable.m_source},
-                    {"function", variable.m_function},
-                    {"steps", variable.m_steps},
-                    {"loads", Json::object()}};
-            for (const auto &[load, index] : variable.m_loads)
-            {
-                spec["loads"][load].push_back(index);
-            }
-        }
         fs::remove(m_folder / "values.json");
-        fs::remove(m_folder / "gradient.npz");
+        fs::remove(m_folder / "partials.npz");
         std::ofstream stream(m_folder / "request.json");
         stream << p_request.dump();
         stream.close();
@@ -315,74 +336,22 @@ namespace morphopt
         throw std::runtime_error("Python objective failed: " + message);
     }
 
-    void PythonVariables::check(const ObjectiveFunction &p_objective)
+    /// Keep field paths and tensors in identical order for the Python-to-design vector-Jacobian product.
+    static void collect_fields(const torchfea::api::AssemblyDefinition &assembly, Json &paths,
+                               std::vector<at::Tensor> &outputs)
     {
-        if (!p_objective.m_python.empty())
-        {
-            PythonVariables{}.run(p_objective);
-        }
-    }
-
-    PythonVariables::Result PythonVariables::evaluate(const ObjectiveFunction &p_objective, const fs::path &p_folder,
-                                                      int p_step, const torchfea::api::AssemblyDefinition &p_model,
-                                                      const std::vector<torchfea::api::StaticResult> &p_results,
-                                                      const DesignVariables &p_design, const at::Tensor &p_leaf)
-    {
-        const auto number = std::to_string(p_step);
-        Json request = {{"model", p_folder / ("femodel_" + number + ".tfea")},
-                        {"fields", Json::array()},
-                        {"steps", p_objective.m_steps},
-                        {"widths", Json::object()},
-                        {"displacements", Json::object()}};
-        for (const auto &step : p_objective.m_steps)
-        {
-            request["results"].emplace_back(p_folder / ("result_" + step + "_iter_" + number + ".tres"));
-        }
-        for (const auto &result : p_results)
-        {
-            const auto condition = result.get_work_condition();
-            const auto step = condition.get_name();
-            for (std::size_t i = 0; i < condition.get_load_count(); ++i)
-            {
-                const auto load = condition.get_load_name(i);
-                const auto parameters = condition.get_load_parameters(load);
-                request["widths"][step][load] = load_parameter_values(parameters).numel();
-            }
-        }
-        for (const auto &[op, name] : p_objective.m_terms)
-        {
-            if (p_objective.m_python.contains(name) || p_objective.m_displacements.contains(name))
-            {
-                request["terms"].push_back({op == '-' ? -1 : 1, name});
-            }
-        }
-        for (const auto &[name, variable] : p_objective.m_displacements)
-        {
-            request["displacements"][name] = {variable.m_step, variable.m_reference_point, variable.m_component};
-        }
-        // Python differentiates the objective with respect to the design (direct terms)
-        // and assembly fields (equilibrium terms). Keep the whole parameterization graph here.
-        for (const auto &item : p_design)
-        {
-            const auto slash = item.key().find('/');
-            detail::require(slash != std::string::npos && slash > 0 && slash + 1 < item.key().size(),
-                            "Expected collection/component design key");
-            request["blocks"].push_back({item.key(), item.value().sizes().vec()});
-        }
-        save_npz(m_folder / "design.npz", {{"design", p_leaf.detach()}});
-        std::vector<at::Tensor> outputs{p_leaf};
         auto field = [&](const torchfea::api::Tensor &value, const Json &path)
         {
             if (value.requires_grad())
             {
-                request["fields"].push_back(path);
+                paths.push_back(path);
                 outputs.push_back(to_aten(value));
             }
         };
-        for (std::size_t i = 0; i < p_model.get_part_count(); ++i)
+        for (std::size_t i = 0; i < assembly.get_part_count(); ++i)
         {
-            const auto name = p_model.get_part_name(i);
-            const auto part = p_model.get_part(name);
+            const auto name = assembly.get_part_name(i);
+            const auto part = assembly.get_part(name);
             field(part.get_nodes(), {"nodes", name});
             for (std::size_t j = 0; j < part.get_element_count(); ++j)
             {
@@ -451,7 +420,7 @@ namespace morphopt
                     }
                     else
                     {
-                        throw std::invalid_argument("Unsupported Python adjoint material: " + type);
+                        throw std::invalid_argument("Unsupported Python callback material: " + type);
                     }
                 }
                 for (std::size_t k = 0; k < element.get_energy_count(); ++k)
@@ -465,29 +434,82 @@ namespace morphopt
                 }
             }
         }
-        for (std::size_t i = 0; i < p_model.get_reference_point_count(); ++i)
+        for (std::size_t i = 0; i < assembly.get_reference_point_count(); ++i)
         {
-            const auto name = p_model.get_reference_point_name(i);
-            field(p_model.get_reference_point(name).get_node(), {"reference_point", name});
+            const auto name = assembly.get_reference_point_name(i);
+            field(assembly.get_reference_point(name).get_node(), {"reference_point", name});
         }
-        run(p_objective, std::move(request));
-        auto values = Json::parse(std::ifstream(m_folder / "values.json")).get<std::map<std::string, double>>();
-        const auto gradient = load_npz(m_folder / "gradient.npz").at("gradient");
-        int64_t expected = 0;
-        for (const auto &output : outputs)
+    }
+
+    Expression::Batch PythonVariable::Session::bind(const Bindings &p_bindings,
+                                                    const torchfea::api::AssemblyDefinition &p_model,
+                                                    const fs::path &p_path)
+    {
+        auto request = p_bindings.m_request;
+        request["model"] = p_path;
+        request["model_hash"] = p_model.get_model_hash();
+        std::vector<at::Tensor> fields;
+        request["fields"] = Json::array();
+        collect_fields(p_model, request["fields"], fields);
+
+        // Each shared block uses the union of columns requested by all callbacks and native variables.
+        for (auto &[step, state] : request["states"].items())
         {
-            expected += output.numel();
+            for (auto &[load, layout] : state["jacobian"].items())
+            {
+                const auto &block = p_bindings.m_columns.at(step).at(load);
+                layout = {{"indices", block.m_indices}, {"width", block.m_width}};
+            }
         }
-        detail::require(gradient.dim() == 1 && gradient.numel() == expected && gradient.scalar_type() == at::kDouble &&
-                            gradient.isfinite().all().item<bool>(),
-                        "Invalid Python adjoint response");
-        std::vector<at::Tensor> derivatives;
-        int64_t offset = 0;
-        for (const auto &output : outputs)
+
+        return [this, request = std::move(request), fields = std::move(fields)](const States &states,
+                                                                                const DesignVariables &design)
         {
-            derivatives.push_back(gradient.narrow(0, offset, output.numel()).view_as(output));
-            offset += output.numel();
-        }
-        return {std::move(values), torch::autograd::grad(outputs, {p_leaf}, derivatives).front()};
+            // Model fields already exist in the archive. Send only the remaining graph inputs.
+            Json task = request;
+            auto inputs = fields;
+            Arrays arrays;
+            auto add = [&](const at::Tensor &tensor)
+            {
+                const auto key = std::to_string(inputs.size());
+                arrays.emplace(key, tensor.detach().cpu().to(at::kDouble));
+                inputs.push_back(tensor);
+                return key;
+            };
+            for (const auto &item : design)
+            {
+                task["blocks"][item.key()] = add(item.value());
+            }
+            for (auto &[step, data] : task["states"].items())
+            {
+                const auto &state = states.at(step);
+                data["gc"] = add(to_aten(state.get_gc()));
+                for (auto &[load, block] : data["jacobian"].items())
+                {
+                    block["key"] = add(to_aten(state.get_jacobian(load)));
+                }
+            }
+            save_npz(m_folder / "inputs.npz", arrays);
+            run(task);
+
+            const auto response = Json::parse(std::ifstream(m_folder / "values.json"));
+            const auto partials = load_npz(m_folder / "partials.npz");
+            Expression::Values values;
+            for (const auto &[name, scalar] : response.items())
+            {
+                auto value = at::scalar_tensor(scalar.at("value").get<double>(), at::kDouble);
+                // Each difference is zero at the evaluation point and has identity derivative.
+                // Thus the native expression applies its chain rule to this scalar exactly once.
+                for (const auto &[index, key] : scalar.at("partials").items())
+                {
+                    const auto &x = inputs.at(std::stoull(index));
+                    const auto &partial = partials.at(key.get<std::string>());
+                    detail::require(partial.sizes() == x.sizes(), "Invalid Python partial for " + name);
+                    value = value + ((x - x.detach()) * partial.to(x)).sum().cpu().to(at::kDouble);
+                }
+                values.emplace(name, std::move(value));
+            }
+            return values;
+        };
     }
 }

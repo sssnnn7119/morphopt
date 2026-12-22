@@ -4,7 +4,6 @@
 
 #include <QMessageBox>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QSet>
 
 namespace morphopt::ui
@@ -91,19 +90,30 @@ namespace morphopt::ui
                     const auto key = path.section('/', -1);
                     const auto id = native ? "term_" + key : key;
                     auto text = get(next, expression).toString();
-                    text.remove(QRegularExpression("(?:[+-]\\s*)?\\b" + QRegularExpression::escape(id) + "\\b"));
-                    text = text.trimmed();
-                    if (text.startsWith('+'))
+                    const auto names = objectiveNames(get(next, objective + "/params"));
+                    auto references = objectiveMetrics(text, names);
+                    if (names.size() == 1)
                     {
-                        text = text.mid(1).trimmed();
+                        text.clear();
+                    }
+                    else if (text == references.join(" + "))
+                    {
+                        // Keep the editor's default sum in the original insertion order.
+                        references.removeAll(id);
+                        text = references.join(" + ");
+                    }
+                    else
+                    {
+                        // Preserve custom expressions and flag each missing operand.
+                        replaceObjectiveReference(text, id, "?");
                     }
                     if (native)
                     {
                         const auto count = get(next, path.section('/', 0, -2)).toArray().size();
                         for (int i = key.toInt() + 1; i < count; ++i)
                         {
-                            text.replace(QRegularExpression(QString(R"(\bterm_%1\b)").arg(i)),
-                                         "term_" + QString::number(i - 1));
+                            replaceObjectiveReference(text, "term_" + QString::number(i),
+                                                      "term_" + QString::number(i - 1));
                         }
                     }
                     next = put(next, expression, text);

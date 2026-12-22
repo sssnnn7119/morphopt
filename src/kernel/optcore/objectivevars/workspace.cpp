@@ -1,4 +1,4 @@
-#include "optcore/workspace.h"
+#include "optcore/objectivevars/workspace.h"
 
 #include "utils/tensor.h"
 #include "utils/validation.h"
@@ -150,7 +150,12 @@ namespace morphopt
         return (integrand * at::tensor(weights, p_motion.options())).sum().abs() / divisor;
     }
 
-    at::Tensor Workspace::operator()(const ObjectiveFunction::States &p_states) const
+    at::Tensor Workspace::evaluate(const States &p_states, const DesignVariables &) const
+    {
+        return m_coefficient * (*this)(p_states) / m_normalization;
+    }
+
+    at::Tensor Workspace::operator()(const States &p_states) const
     {
         std::vector<int64_t> axes;
         switch (this->m_kind)

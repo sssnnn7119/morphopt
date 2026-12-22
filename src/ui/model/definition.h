@@ -29,6 +29,10 @@ namespace morphopt::ui::definition
     inline const QStringList displacementComponents{"ux", "uy", "uz", "rx", "ry", "rz"};
     /// Names available in an objective expression, in default summation order.
     QStringList objectiveNames(const QJsonValue &params);
+    /// Preview automatic metrics from variable references in the editor's text.
+    QStringList objectiveMetrics(const QString &expression, const QStringList &names);
+    /// Rename or clear only variable references, leaving function calls and numbers intact.
+    void replaceObjectiveReference(QString &expression, const QString &before, const QString &after);
     struct BoundarySurface
     {
         QJsonObject params;

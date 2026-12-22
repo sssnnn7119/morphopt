@@ -43,12 +43,12 @@
 | --- | --- |
 | `iteration` | 已完成的迭代步号 |
 | `objective` | 当前平衡状态下的物理目标值 |
-| `metrics` | JSON 对象，含命名指标和 `objective_0` 等目标贡献 |
+| `metrics` | JSON 对象，含命名指标和 `objective_0` 等目标指标 |
 | `time` | JSON 对象，`init`、`fea`、`sens`、`update` 分别记录模型准备、静力求解、灵敏度和更新耗时，单位为秒 |
 | `num_elements`、`num_nodes` | 当前模型的单元数与节点数 |
 | `optimizers` | 各更新器提供的历史数据，字段随更新器和策略而定 |
 
-以下片段接收 Python 启动器返回的 `run_dir`，读取每步的目标值、第一项目标贡献和求解时间。先用 CSV 解析器处理引号和逗号，再解码嵌套 JSON。
+以下片段接收 Python 启动器返回的 `run_dir`，读取每步的目标值、第一项目标指标和求解时间。先用 CSV 解析器处理引号和逗号，再解码嵌套 JSON。
 
 ```python
 import csv

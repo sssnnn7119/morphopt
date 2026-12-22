@@ -16,7 +16,9 @@
 #include "optcore/modelparams/parts/box_part.h"
 #include "optcore/modelparams/parts/cad_part.h"
 #include "optcore/modelparams/parts/inp_part.h"
-#include "optcore/workspace.h"
+#include "optcore/objectivevars/displacement.h"
+#include "optcore/objectivevars/pythonvariable.h"
+#include "optcore/objectivevars/workspace.h"
 #include "shapeopt/objectivefuncs/boundarys.h"
 #include "shapeopt/objectivefuncs/distancesurface.h"
 #include "shapeopt/objectivefuncs/shapederivative.h"
@@ -922,79 +924,20 @@ namespace morphopt
         return update;
     }
 
-    std::vector<std::pair<char, std::string>> TaskParser::parse_terms(const std::string &p_expression,
-                                                                      const Json &p_variables)
-    {
-        std::vector<std::pair<char, std::string>> terms;
-        std::size_t pos = p_expression.find_first_not_of(" \t\r\n");
-        char op = '+';
-        if (pos != std::string::npos && (p_expression[pos] == '-' || p_expression[pos] == '+'))
-        {
-            op = p_expression[pos++];
-        }
-        std::set<std::string> used;
-        while (true)
-        {
-            pos = p_expression.find_first_not_of(" \t\r\n", pos);
-            require(pos != std::string::npos &&
-                        (std::isalpha(static_cast<unsigned char>(p_expression[pos])) || p_expression[pos] == '_'),
-                    "Expected variable in expression: " + p_expression);
-            const auto begin = pos++;
-            while (pos < p_expression.size() &&
-                   (std::isalnum(static_cast<unsigned char>(p_expression[pos])) || p_expression[pos] == '_'))
-            {
-                ++pos;
-            }
-            const auto name = p_expression.substr(begin, pos - begin);
-            require(p_variables.contains(name), "Unknown objective variable: " + name);
-            used.insert(name);
-            terms.emplace_back(op, name);
-            pos = p_expression.find_first_not_of(" \t\r\n", pos);
-            if (pos == std::string::npos)
-            {
-                break;
-            }
-            op = p_expression[pos++];
-            require(op == '+' || op == '-', "Only scalar + and - are implemented");
-        }
-
-        for (const auto &[name, variable] : p_variables.items())
-        {
-            require(used.contains(name), "Unused objective variable: " + name);
-        }
-        return terms;
-    }
-
     ObjectiveFunction TaskParser::parse_objective(const Json &p_settings, const FEAParams &p_fea)
     {
-        using Scalar = std::function<at::Tensor(const ObjectiveFunction::States &)>;
         const auto definition = p_settings.value("objective_function", Json::object());
         const auto variables = definition.value("variables", Json::object());
         const auto native = p_settings.value("objective_terms", Json::array());
         require(variables.is_object() && native.is_array(), "Invalid objective declaration");
-        Json symbols = Json::object();
+        ObjectiveFunction::Variables responses;
         std::string sum;
-        auto declare = [&](const std::string &name)
+        auto add_variable = [&](const std::string &name, std::unique_ptr<ObjectiveVariable> variable)
         {
-            require(!symbols.contains(name), "Duplicate objective variable: " + name);
-            symbols[name] = true;
+            require(responses.emplace(name, std::move(variable)).second, "Duplicate objective variable: " + name);
             sum += (sum.empty() ? "" : " + ") + name;
         };
-        for (std::size_t i = 0; i < native.size(); ++i)
-        {
-            declare("term_" + std::to_string(i));
-        }
-        for (const auto &[name, variable] : variables.items())
-        {
-            declare(name);
-        }
-        require(!symbols.empty(), "Missing objective variables");
-        const auto expression = definition.value("expression", sum);
-        auto terms = parse_terms(expression, symbols);
-        std::map<std::string, Scalar> functions;
         std::vector<std::string> steps;
-        std::map<std::string, Displacement> displacements;
-        std::map<std::string, PythonVariable> python;
         const auto append_step = [&steps, &p_fea](const std::string &p_name)
         {
             require(p_fea.m_work_conditions.contains(p_name), "Unknown objective step: " + p_name);
@@ -1003,62 +946,6 @@ namespace morphopt
                 steps.push_back(p_name);
             }
         };
-        for (const auto &[name, variable] : variables.items())
-        {
-            const auto type = text(variable, "type");
-            if (type == "displacement")
-            {
-                const std::array<std::string, 6> components{"ux", "uy", "uz", "rx", "ry", "rz"};
-                const auto component = std::ranges::find(components, text(variable, "component"));
-                require(component != components.end(), "Invalid component: " + name);
-                const auto step = text(variable, "step");
-                const auto point = text(variable, "reference_point");
-                require(p_fea.has_interface<ReferencePoint>(point), "Unknown reference point: " + point);
-                append_step(step);
-                displacements.emplace(name,
-                                      Displacement{step, point, static_cast<int>(component - components.begin())});
-            }
-            else if (type == "python")
-            {
-                PythonVariable callback;
-                callback.m_function = text(variable, "function");
-                callback.m_source = text(variable, "source");
-                callback.m_steps = variable.at("steps").get<std::vector<std::string>>();
-                std::set<std::string> seen_steps;
-                require(!callback.m_steps.empty(), "Expected distinct steps: " + name);
-                for (const auto &step : callback.m_steps)
-                {
-                    require(seen_steps.insert(step).second, "Expected distinct steps: " + name);
-                    append_step(step);
-                }
-                std::set<std::pair<std::string, std::size_t>> seen_loads;
-                const auto &parameters = variable.at("loads");
-                require(parameters.is_array(), "Expected loads array: " + name);
-                for (const auto &pair : parameters)
-                {
-                    require(pair.is_array() && pair.size() == 2 && pair.at(0).is_string() &&
-                                pair.at(1).is_number_integer(),
-                            "Expected [load, index] in " + name);
-                    const auto load = pair.at(0).get<std::string>();
-                    require(pair.at(1) >= 0, "Invalid load parameter: " + load);
-                    const auto index = pair.at(1).get<std::size_t>();
-                    require(seen_loads.emplace(load, index).second, "Repeated load parameter: " + load);
-                    callback.m_loads.emplace_back(load, index);
-                }
-                python.emplace(name, std::move(callback));
-            }
-            else
-            {
-                throw std::invalid_argument("Unsupported variable type: " + type);
-            }
-        }
-        if (python.empty())
-        {
-            functions.insert(displacements.begin(), displacements.end());
-            displacements.clear();
-        }
-        std::vector<std::pair<std::string, Displacement>> measurements;
-        std::set<std::string> names;
         std::vector<std::string> loads;
         auto request = [&](const std::string &p_load)
         {
@@ -1071,19 +958,19 @@ namespace morphopt
         {
             request(load);
         }
-        auto displacement = [&](const Json &p_term) -> std::optional<Displacement>
+        constexpr std::array<std::string_view, 6> components{"ux", "uy", "uz", "rx", "ry", "rz"};
+        auto displacement = [&](const Json &p_term) -> std::unique_ptr<Displacement>
         {
             const auto step = p_term.value("step_name", "");
             const auto point = p_term.value("reference_point_name", "");
-            const std::array<std::string_view, 6> components{"ux", "uy", "uz", "rx", "ry", "rz"};
             const auto name = p_term.value("component", "");
             const auto component = std::ranges::find(components, name);
             if (!p_fea.m_work_conditions.contains(step) || !p_fea.has_interface<ReferencePoint>(point) ||
                 component == components.end())
             {
-                return std::nullopt;
+                return nullptr;
             }
-            return Displacement{step, point, static_cast<int>(component - components.begin())};
+            return std::make_unique<Displacement>(step, point, static_cast<int>(component - components.begin()));
         };
         bool positive_weight = !variables.empty();
         for (std::size_t i = 0; i < native.size(); ++i)
@@ -1096,20 +983,17 @@ namespace morphopt
             positive_weight |= weight > 0.;
             if (type == "displacement")
             {
-                const auto response = displacement(term);
-                require(response.has_value(), "Invalid displacement objective: " + term.dump());
+                auto response = displacement(term);
+                require(response != nullptr, "Invalid displacement objective: " + term.dump());
                 const auto direction = term.value("direction", "target");
                 require(direction == "target" || direction == "maximize" || direction == "minimize",
                         "Unknown displacement direction: " + direction);
-                const double target = direction == "target" ? term.value("target", 0.) : 0.;
-                const double coefficient = direction == "maximize" ? -weight : weight;
-                functions.emplace(symbol,
-                                  [response = *response, coefficient, target,
-                                   squared = direction == "target"](const ObjectiveFunction::States &p_states)
-                                  {
-                                      auto value = response(p_states);
-                                      return coefficient * (squared ? (value - target).square() : value);
-                                  });
+                response->m_coefficient = direction == "maximize" ? -weight : weight;
+                if (direction == "target")
+                {
+                    response->m_target = term.value("target", 0.);
+                }
+                add_variable(symbol, std::move(response));
             }
             else if (type == "workspace")
             {
@@ -1151,26 +1035,74 @@ namespace morphopt
                 const int order = term.contains("gauss_order") ? count(term, "gauss_order") : 2;
                 const auto point = text(term, "reference_point_name");
                 require(p_fea.has_interface<ReferencePoint>(point), "Unknown reference point: " + point);
-                Workspace workspace(kinds.at(kind), point, std::move(inputs), std::move(steps), order);
-                functions.emplace(
-                    symbol, [workspace = std::move(workspace), weight, scale](const ObjectiveFunction::States &p_states)
-                    { return -weight * workspace(p_states) / scale; });
+                auto workspace =
+                    std::make_unique<Workspace>(kinds.at(kind), point, std::move(inputs), std::move(steps), order);
+                workspace->m_coefficient = -weight;
+                workspace->m_normalization = scale;
+                add_variable(symbol, std::move(workspace));
             }
             else
             {
                 throw std::invalid_argument("Unsupported objective term: " + type);
             }
         }
-        require(positive_weight, "Expected a positive objective weight");
-        for (std::size_t i = 0; i < terms.size(); ++i)
+        for (const auto &[name, variable] : variables.items())
         {
-            names.insert("objective_" + std::to_string(i));
+            const auto type = text(variable, "type");
+            if (type == "displacement")
+            {
+                const auto component = std::ranges::find(components, text(variable, "component"));
+                require(component != components.end(), "Invalid component: " + name);
+                const auto step = text(variable, "step");
+                const auto point = text(variable, "reference_point");
+                require(p_fea.has_interface<ReferencePoint>(point), "Unknown reference point: " + point);
+                append_step(step);
+                add_variable(name, std::make_unique<Displacement>(step, point,
+                                                                  static_cast<int>(component - components.begin())));
+            }
+            else if (type == "python")
+            {
+                auto callback = std::make_unique<PythonVariable>();
+                callback->m_function = text(variable, "function");
+                callback->m_source = text(variable, "source");
+                callback->m_steps = variable.at("steps").get<std::vector<std::string>>();
+                std::set<std::string> seen_steps;
+                require(!callback->m_steps.empty(), "Expected distinct steps: " + name);
+                for (const auto &step : callback->m_steps)
+                {
+                    require(seen_steps.insert(step).second, "Expected distinct steps: " + name);
+                    append_step(step);
+                }
+                std::set<std::pair<std::string, std::size_t>> seen_loads;
+                const auto &parameters = variable.at("loads");
+                require(parameters.is_array(), "Expected loads array: " + name);
+                for (const auto &pair : parameters)
+                {
+                    require(pair.is_array() && pair.size() == 2 && pair.at(0).is_string() &&
+                                pair.at(1).is_number_integer(),
+                            "Expected [load, index] in " + name);
+                    const auto load = pair.at(0).get<std::string>();
+                    require(pair.at(1) >= 0, "Invalid load parameter: " + load);
+                    const auto index = pair.at(1).get<std::size_t>();
+                    require(seen_loads.emplace(load, index).second, "Repeated load parameter: " + load);
+                    callback->m_loads.emplace_back(load, index);
+                }
+                add_variable(name, std::move(callback));
+            }
+            else
+            {
+                throw std::invalid_argument("Unsupported variable type: " + type);
+            }
         }
+        require(!responses.empty(), "Missing objective variables");
+        require(positive_weight, "Expected a positive objective weight");
+        ObjectiveFunction::Observations observations;
+        std::set<std::string> names;
         for (const auto &term : p_settings.value("metrics_terms", Json::array()))
         {
             require(text(term, "type") == "displacement", "Unsupported metric term");
             // Optional editor entries may still be missing their step, point or component.
-            const auto response = displacement(term);
+            auto response = displacement(term);
             if (!response)
             {
                 continue;
@@ -1178,64 +1110,24 @@ namespace morphopt
             auto name = term.value("name", "");
             if (name.empty())
             {
-                name = std::to_string(measurements.size());
+                name = std::to_string(observations.size());
             }
             require(names.insert(name).second, "Duplicate metric: " + name);
             append_step(response->m_step);
-            measurements.emplace_back(name, *response);
+            observations.emplace_back(name, std::move(response));
         }
         if (!native.empty())
         {
             steps = p_fea.m_steps;
         }
-        if (functions.empty())
+        ObjectiveFunction objective(std::move(steps), std::move(responses), definition.value("expression", sum));
+        for (std::size_t i = 0; i < objective.m_expression.m_references.size(); ++i)
         {
-            ObjectiveFunction objective(std::move(steps), std::move(python), std::move(displacements),
-                                        std::move(terms));
-            // The prefix keeps observations separate from named objective variables.
-            for (const auto &[name, response] : measurements)
-            {
-                objective.m_metric_names.push_back(name);
-                objective.m_displacements.emplace("#" + name, response);
-            }
-            objective.m_expression = expression;
-            return objective;
+            const auto key = "objective_" + std::to_string(i);
+            require(!names.contains(key), "Duplicate metric: " + key);
         }
-
-        // Each backend differentiates its own terms on the same equilibria. Keep
-        // expression positions intact for signed metrics, including repeated names.
-        auto function = [functions = std::move(functions), measurements = std::move(measurements),
-                         terms](const ObjectiveFunction::States &p_states, const DesignVariables &)
-        {
-            std::map<std::string, at::Tensor> values;
-            for (const auto &[name, evaluate] : functions)
-            {
-                values.emplace(name, evaluate(p_states));
-            }
-            at::Tensor total;
-            std::vector<double> contributions(terms.size());
-            for (std::size_t i = 0; i < terms.size(); ++i)
-            {
-                const auto &[op, name] = terms[i];
-                if (const auto it = values.find(name); it != values.end())
-                {
-                    const auto value = op == '-' ? -it->second : it->second;
-                    contributions[i] = value.item<double>();
-                    total = total.defined() ? total + value : value;
-                }
-            }
-            ObjectiveFunction::Result result(std::move(total), std::move(contributions));
-            for (const auto &[name, response] : measurements)
-            {
-                result.m_measurements.emplace_back(name, response(p_states).item<double>());
-            }
-            return result;
-        };
-        ObjectiveFunction objective(std::move(steps), std::move(function), std::move(loads));
-        objective.m_expression = expression;
-        objective.m_python = std::move(python);
-        objective.m_displacements = std::move(displacements);
-        objective.m_terms = std::move(terms);
+        objective.m_loads = std::move(loads);
+        objective.m_observations = std::move(observations);
         return objective;
     }
 

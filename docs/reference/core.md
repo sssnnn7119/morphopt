@@ -45,13 +45,13 @@ int main()
 | --- | --- | --- |
 | [Solver](../../src/include/optcore/solver.h) | `configure(fea)`、`set_devices(devices)`、`devices(main)` | 补齐工况序列，指定并解析线程设备 |
 | `Solver` | `solve(fe, fea, main)` | 返回含已收敛工况结果的有限元控制器 |
-| [Displacement](../../src/include/optcore/objfunc.h) | `operator()(states)` | 从指定工况读取参考点的一个分量 |
-| [Workspace](../../src/include/optcore/workspace.h) | `operator()(states)` | 汇总边界采样的响应与载荷雅可比，返回工作空间度量 |
+| [Displacement](../../src/include/optcore/objectivevars/displacement.h) | `operator()(states)` | 从指定工况读取参考点的一个分量 |
+| [Workspace](../../src/include/optcore/objectivevars/workspace.h) | `operator()(states)` | 汇总边界采样的响应与载荷雅可比，返回工作空间度量 |
 | [ObjectiveFunction](../../src/include/optcore/objfunc.h) | `validate(fea)`、`save(folder, step, steps)` | 校验目标依赖，保存模型与工况 |
 | `ObjectiveFunction` | `sensitivity_analysis(params, folder, step)` | 汇集设计变量，计算总导数并记录目标与指标 |
 | `ObjectiveFunction` | `design_gradient(definition, results, design, apply, folder, step)` | 接受显式设计映射，返回与输入设计布局一致的梯度 |
 
-原生目标回调接收 `ObjectiveFunction::States` 和 `DesignVariables`。`ObjectiveFunction::Result` 包含可微标量、按顺序记录的目标贡献与命名观测值。[C++ 目标函数定义](../design/cpp-migration.md#c-目标函数定义)给出完整注册示例。
+原生目标回调接收 `ObjectiveFunction::States` 和 `DesignVariables`。`ObjectiveFunction::Result` 包含可微标量、按顺序记录的目标指标与命名观测值。[C++ 目标函数定义](../design/cpp-migration.md#c-目标函数定义)给出完整注册示例。
 
 ## 设计更新
 

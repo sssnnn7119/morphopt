@@ -5,7 +5,7 @@
 #include "optcore/modelparams/fea/pressure.h"
 #include "optcore/modelparams/fea/reference_point.h"
 #include "optcore/modelparams/materials/homogeneous_material.h"
-#include "optcore/workspace.h"
+#include "optcore/objectivevars/workspace.h"
 #include "shapeopt/objectivefuncs/boundarys.h"
 #include "shapeopt/objectivefuncs/distancesurface.h"
 #include "shapeopt/objectivefuncs/shapederivative.h"
@@ -95,7 +95,7 @@ Controller define_task()
         [workspace = std::move(workspace)](const ObjectiveFunction::States &p_states, const DesignVariables &)
     { return -workspace(p_states); };
     ObjectiveFunction objective(std::move(steps), std::move(objective_function), pressures);
-    objective.m_expression = "workspace_pose(RP_tip)";
+    objective.m_expression.m_text = "workspace_pose(RP_tip)";
 
     // 7. Set the shape update strategy, iteration limit and maximum step length.
     auto strategy = make_unique<AdaptiveShapeUpdate>(

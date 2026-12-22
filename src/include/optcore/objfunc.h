@@ -1,8 +1,8 @@
 #pragma once
 
-#include "optcore/modelparams/params.h"
-#include "optcore/python_variable.h"
-#include "utils/json.h"
+#include "optcore/expression.h"
+#include "optcore/objectivevars/base.h"
+#include "optcore/objectivevars/pythonvariable.h"
 
 #include <filesystem>
 #include <map>
@@ -14,63 +14,22 @@
 
 namespace morphopt
 {
-
-    /// Input contract for an inline, differentiable scalar callback.
-    struct PythonVariable
-    {
-        std::string m_function;
-        std::string m_source;
-        std::vector<std::string> m_steps;
-        std::vector<std::pair<std::string, std::size_t>> m_loads;
-    };
-
-    /// Component selected from the six rigid-body reference point degrees of freedom.
-    struct Displacement
-    {
-        std::string m_step;
-        std::string m_reference_point;
-        int m_component;
-
-        /// Read one rigid-body response on the active TorchFEA graph.
-        ///
-        /// @param[in] p_states Equilibria keyed by load case.
-        /// @return Scalar translation or rotation.
-        at::Tensor operator()(const std::map<std::string, torchfea::api::StaticSensitivityState> &p_states) const;
-    };
-
     /// Scalar objective evaluated on differentiable design and equilibrium states.
     class ObjectiveFunction
     {
     public:
-        using States = std::map<std::string, torchfea::api::StaticSensitivityState>;
+        using States = ObjectiveVariable::States;
+        using Variables = std::map<std::string, std::unique_ptr<ObjectiveVariable>>;
+        using Observations = std::vector<std::pair<std::string, std::unique_ptr<ObjectiveVariable>>>;
 
-        /// A native callback may return just its scalar or also report signed contributions.
-        struct Result
-        {
-            at::Tensor m_value;                  ///< Differentiable scalar passed to the adjoint.
-            std::vector<double> m_contributions; ///< Optional history values in expression order.
-            std::vector<std::pair<std::string, double>> m_measurements; ///< Observations outside the loss.
+        using Result = Expression::Result;
+        using Function = Expression::Function;
 
-            /// Accept a plain tensor from a user-defined objective.
-            ///
-            /// @param[in] p_value Scalar tensor with its computation graph intact.
-            /// @param[in] p_contributions Optional signed terms for the history row.
-            Result(at::Tensor p_value, std::vector<double> p_contributions = {})
-                : m_value(std::move(p_value)), m_contributions(std::move(p_contributions))
-            {
-            }
-        };
-
-        using Function = std::function<Result(const States &, const DesignVariables &)>;
-
-        std::map<std::string, PythonVariable> m_python;      ///< Inline functions for the external adjoint.
-        std::map<std::string, Displacement> m_displacements; ///< Built-in responses sent to the Python process.
-        std::vector<std::string> m_metric_names;             ///< Observations returned by Python, in declaration order.
-        std::string m_expression;
+        Variables m_variables; ///< Scalars available to the expression, keyed by identifier.
+        Expression m_expression;
+        Observations m_observations; ///< History only.
         std::vector<std::string> m_steps;
         std::vector<std::string> m_loads; ///< Whole Jacobian blocks requested by native objectives.
-
-        std::vector<std::pair<char, std::string>> m_terms; ///< Signed terms sent to the Python process.
 
         std::optional<torchfea::api::FEAController> m_fe; ///< Live controller, empty before the first solve.
         double m_value = 0;                               ///< Current objective value.
@@ -83,15 +42,14 @@ namespace morphopt
         /// @param[in] p_loads Optional load Jacobians to compute for each step.
         ObjectiveFunction(std::vector<std::string> p_steps, Function p_function, std::vector<std::string> p_loads = {});
 
-        /// Define an expression that needs the external Python adjoint.
-        ///
-        /// @param[in] p_steps Required load cases.
-        /// @param[in] p_python Inline variables evaluated by the interpreter.
-        /// @param[in] p_displacements Built-in variables evaluated alongside the Python functions.
-        /// @param[in] p_terms Ordered signs and names from the expression.
-        ObjectiveFunction(std::vector<std::string> p_steps, std::map<std::string, PythonVariable> p_python,
-                          std::map<std::string, Displacement> p_displacements,
-                          std::vector<std::pair<char, std::string>> p_terms);
+        /// Compile an expression against its named variables.
+        /// @param[in] p_steps Required load cases in solver order.
+        /// @param[in] p_variables Scalar definitions owned by the objective.
+        /// @param[in] p_expression Arithmetic expression referencing the declared names.
+        ObjectiveFunction(std::vector<std::string> p_steps, Variables p_variables, std::string p_expression);
+
+        /// Compile external callbacks without executing user code or starting a solve.
+        void check_callbacks();
 
         /// Check objective dependencies against registered model components.
         ///
@@ -126,7 +84,12 @@ namespace morphopt
         void save(const std::filesystem::path &p_folder, int p_step, const std::vector<std::string> &p_steps);
 
     private:
-        Function m_function; ///< Required for every native objective, including parsed expressions.
-        std::unique_ptr<PythonVariables> m_python_worker; ///< Created only for the first mixed sensitivity.
+        /// Bind each variable once, including scalars referenced repeatedly by the expression.
+        [[nodiscard]] ObjectiveVariable::Bindings bind_variables();
+
+        /// Report observations first, followed by each expression operand in order.
+        void record(const Result &p_result);
+
+        std::unique_ptr<PythonVariable::Session> m_python;
     };
 }

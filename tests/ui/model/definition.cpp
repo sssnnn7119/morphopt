@@ -1,3 +1,4 @@
+#include "application/definitions.h"
 #include "model/definition.h"
 #include "model/loaders.h"
 #include "model/quickstart.h"
@@ -241,27 +242,95 @@ int main(int argc, char **argv)
             add->actions().first()->trigger();
             auto *expression = scroll->widget()->findChild<QLineEdit *>("expression");
             check(expression && expression->text() == "objective + term_0", "Default sum of mixed objectives");
-            const auto inserts = scroll->widget()->findChildren<QPushButton *>("insertObjectiveTerm");
-            check(inserts.size() == 6, "Missing insertable signed terms");
-            expression->selectAll();
-            for (const auto &term : {QString("- term_0"), QString("+ objective")})
+            const auto terms = scroll->widget()->findChildren<QPushButton *>("insertObjectiveTerm");
+            const auto operators = scroll->widget()->findChildren<QPushButton *>("insertObjectiveOperator");
+            const auto functions = scroll->widget()->findChildren<QPushButton *>("insertObjectiveFunction");
+            check(terms.size() == 2, "Expected one variable button per objective");
+            const auto insert = [](const QList<QPushButton *> &buttons, const QString &token)
             {
-                for (auto *insert : inserts)
-                {
-                    if (insert->text() == term)
-                    {
-                        insert->click();
-                    }
-                }
-            }
-            check(expression->text() == "-term_0 + objective", "Insertion did not replace the selected expression");
+                const auto it = std::find_if(buttons.cbegin(), buttons.cend(),
+                                             [&](auto *button) { return button->text() == token; });
+                check(it != buttons.cend(), "Missing expression button " + token);
+                (*it)->click();
+            };
+            expression->selectAll();
+            insert(operators, "(");
+            check(expression->text() == "(objective + term_0)", "Parentheses did not wrap the selection");
+            insert(operators, "*");
+            insert(functions, "sqrt");
+            check(expression->text() == "(objective + term_0) * sqrt()" &&
+                      expression->cursorPosition() == expression->text().size() - 1,
+                  "Expected the cursor inside the function");
+            insert(terms, "term_0");
+            insert(operators, ")");
+            insert(operators, "^");
+            expression->insert("2");
+            expression->setSelection(1, 9);
+            insert(functions, "abs");
+            check(expression->text() == "(abs(objective) + term_0) * sqrt(term_0) ^ 2" && editor.issues().isEmpty(),
+                  "Invalid expression built with the math buttons");
             auto *labels = scroll->widget()->findChild<QLabel *>("objectiveMetrics");
-            check(labels && labels->text().contains("objective_0 = -term_0") &&
-                      labels->text().contains("objective_1 = +objective"),
-                  "Signed automatic metrics");
+            check(labels && labels->text().contains("objective_0 = objective") &&
+                      labels->text().contains("objective_2 = term_0") && !labels->text().contains("sqrt"),
+                  "Automatic metrics should only list variable occurrences");
+            // Function availability is checked by the selected kernel, independently of the editor's buttons.
+            expression->setText("1.e-3 * term_0 + custom_fn (objective)");
+            const auto saved = config.filePath("expression.morph");
+            writeJson(saved, editor.document());
+            check(editor.issues().isEmpty() && labels->text().contains("objective_0 = term_0") &&
+                      labels->text().contains("objective_1 = objective") &&
+                      get(readTask(saved).document, params + "/objective_function/expression") == expression->text(),
+                  "The editor must preserve the expression and preview only variable references");
+            QString formula = "sin(sin) + 1.e-3 * e + sin";
+            check(objectiveMetrics(formula, {"sin", "e"}) == QStringList{"sin", "e", "sin"},
+                  "Function calls and exponents are not metrics");
+            replaceObjectiveReference(formula, "sin", "angle");
+            replaceObjectiveReference(formula, "e", "value");
+            check(formula == "sin(angle) + 1.e-3 * value + angle", "Rename changed a function or an exponent");
+            expression->setText("sqrt(objective + term_0");
+            check(!editor.issues().isEmpty() && labels->text().isEmpty(), "Missing parenthesis accepted");
+            auto *sum = scroll->widget()->findChild<QPushButton *>("sumObjectives");
+            check(sum, "Missing sum button");
+            sum->click();
+            check(expression->text() == objectiveNames(get(editor.document(), params)).join(" + "),
+                  "Sum did not restore the default expression");
+            expression->selectAll();
+            insert(terms, "objective");
+            insert(operators, "/");
+            insert(terms, "term_0");
+            expression->setSelection(expression->text().indexOf('/'), 1);
+            insert(operators, "-");
+            check(expression->text() == "objective - term_0", "Replacing an operator changed surrounding text");
+            expression->selectAll();
+            insert(operators, "-");
+            insert(terms, "term_0");
+            insert(operators, "+");
+            insert(terms, "objective");
+            check(expression->text() == "-term_0 + objective", "Unexpected spacing for unary and binary signs");
+            check(labels && labels->text().contains("objective_0 = term_0") &&
+                      labels->text().contains("objective_1 = objective"),
+                  "Unary and binary signs changed automatic metrics");
+            const auto metricLabels = labels->text();
+            expression->setText("(-term_0) + objective");
+            check(labels->text() == metricLabels, "Parentheses changed automatic metrics");
             const auto restored = importDocument(editor.document(), false).first;
             check(get(restored, params) == get(editor.document(), params), "Mixed objective import lost data");
             check(editor.issues().isEmpty(), "Valid mixed objective flagged");
+            expression->setText("objective - term_0");
+            auto *card = scroll->widget()->findChild<QGroupBox *>(params + "/objective_terms/0");
+            check(card, "Missing native objective card");
+            for (auto *button : card->findChildren<QToolButton *>())
+            {
+                if (button->text() == "删除")
+                {
+                    button->click();
+                    break;
+                }
+            }
+            check(get(editor.document(), params + "/objective_function/expression") == "objective - ?" &&
+                      !editor.issues().isEmpty(),
+                  "Removing an operand silently changed a custom difference");
+            editor.undo();
             editor.setDocument(put(editor.document(), params + "/metrics_terms/0/name", "objective_1"),
                                directory.absolutePath());
             check(!editor.issues().isEmpty(), "Duplicate automatic metric name accepted");

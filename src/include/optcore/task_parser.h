@@ -118,14 +118,6 @@ namespace morphopt
         /// @return Objective with its requested dependencies.
         static ObjectiveFunction parse_objective(const Json &p_definition, const FEAParams &p_fea);
 
-        /// Resolve the signed sum in declaration-independent expression order.
-        ///
-        /// @param[in] p_expression Scalar expression supplied by the task.
-        /// @param[in] p_variables Declared variables indexed by name.
-        /// @return Signed variable names, including repeated terms.
-        static std::vector<std::pair<char, std::string>> parse_terms(const std::string &p_expression,
-                                                                     const Json &p_variables);
-
         /// Read a nonempty string without converting numbers or nulls.
         ///
         /// @param[in] p_object Owning JSON object.

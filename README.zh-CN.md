@@ -15,7 +15,7 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 | 优化边界形状 | [CPGEO](https://github.com/sssnnn7119/cpgeo) 曲面与周期 B 样条曲面，对称、曲率、间距和包络约束 | [形状更新器](src/kernel/shapeopt/update_boundary_part.cpp) |
 | 优化材料分布 | 基于 B 样条密度场的 SIMP 拓扑优化、材料插值和体积分数约束 | [SIMP](src/kernel/simp/) |
 | 比较多个工况 | 独立工况与顺序加载、随动压力、接触与自接触、CPU 和 CUDA 多线程求解 | [求解器](src/include/optcore/solver.h) |
-| 优化机器人工作空间 | 利用载荷雅可比矩阵及其设计导数，优化平面、空间、旋转和位姿工作空间 | [工作空间目标](src/kernel/optcore/workspace.cpp) |
+| 优化机器人工作空间 | 利用载荷雅可比矩阵及其设计导数，优化平面、空间、旋转和位姿工作空间 | [工作空间目标](src/kernel/optcore/objectivevars/workspace.cpp) |
 | 自定义目标函数 | 将内置响应与 Python 变量组合，或直接用 C++ 编写可微目标函数 | [Python 变量](example/03_bending_actuator_python.morph) · [C++ 算例](example/03_bending_actuator.cpp) |
 
 ## 快速上手

@@ -292,6 +292,35 @@ namespace morphopt::ui::definition
         return names + params["objective_function"]["variables"].toObject().keys();
     }
 
+    // Skip function names and exponents such as the e in 1.e-3. The kernel parses the saved expression.
+    static const QString objectiveVariablePattern = R"((?<![\w.])%1\b(?!\s*\())";
+
+    QStringList objectiveMetrics(const QString &expression, const QStringList &names)
+    {
+        if (expression.contains('?') || expression.count('(') != expression.count(')'))
+        {
+            return {};
+        }
+        QStringList entries;
+        static const QRegularExpression variable(objectiveVariablePattern.arg("[A-Za-z_]\\w*"));
+        auto matches = variable.globalMatch(expression);
+        while (matches.hasNext())
+        {
+            entries << matches.next().captured();
+        }
+        const QSet<QString> declared(names.begin(), names.end());
+        if (declared.size() != names.size() || QSet<QString>(entries.begin(), entries.end()) != declared)
+        {
+            return {};
+        }
+        return entries;
+    }
+
+    void replaceObjectiveReference(QString &expression, const QString &before, const QString &after)
+    {
+        expression.replace(QRegularExpression(objectiveVariablePattern.arg(QRegularExpression::escape(before))), after);
+    }
+
     QString child(const QString &path, QString key)
     {
         return path + "/" + key.replace("~", "~0").replace("/", "~1");
@@ -684,8 +713,8 @@ namespace morphopt::ui::definition
             if (family == "variable" && key == "objective_function" && obj.contains("expression"))
             {
                 auto expression = obj["expression"].toString();
-                obj["expression"] =
-                    expression.replace(QRegularExpression("\\b" + QRegularExpression::escape(before) + "\\b"), after);
+                replaceObjectiveReference(expression, before, after);
+                obj["expression"] = expression;
             }
             for (const auto &field : obj.keys())
             {
