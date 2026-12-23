@@ -1,6 +1,7 @@
 #include "codesign/constraints.h"
 
 #include "codesign/offset_boundary_part.h"
+#include "codesign/offset_limits.h"
 #include "shapeopt/objectivefuncs/distancesurface.h"
 #include "shapeopt/surfaces/shape_samples.h"
 #include "utils/validation.h"
@@ -67,8 +68,7 @@ namespace morphopt
                                              bool p_measure)
     {
         auto loss = p_values.m_controls.front().sum() * 0.;
-        const auto margin = std::max(this->m_shell_thickness * this->m_margin_ratio + this->m_margin, tolerance);
-        const auto limit = 1. / (this->m_shell_thickness + margin);
+        const auto limit = 1. / inward_radius(this->m_shell_thickness, this->m_margin, this->m_margin_ratio);
         const auto threshold = std::max(limit * this->m_barrier_thre_ratio, tolerance);
         for (auto i : this->m_selected)
         {
@@ -111,7 +111,8 @@ namespace morphopt
         OffsetConstraint::initialize(p_blocks, p_part);
         detail::require(this->m_normal_min < this->m_normal_max, "Invalid shell normal transition");
         this->clear();
-        this->m_distance = std::max(this->m_min_distance.value_or(2. * this->m_shell_thickness), tolerance);
+        this->m_distance =
+            std::max(this->m_min_distance.value_or(offset_clearance(this->m_shell_thickness)), tolerance);
         const auto radius = this->m_distance * std::max(1., this->m_search_ratio);
         for (auto i : this->m_selected)
         {

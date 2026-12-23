@@ -20,15 +20,15 @@
 | [`shapeopt/surfaces/shape_samples`](../../src/include/shapeopt/surfaces/shape_samples.h) | 为一次形状子优化保存曲面采样、积分权重和约束投影数据 |
 | `optcore/solver` | `Solver` 核对工况分组，按启动时选定的工作设备调用 TorchFEA 求解，检查收敛后返回含各工况结果的模型 |
 | `optcore/objfunc` | `ObjectiveFunction` 校验工况和载荷依赖，调用目标函数，执行灵敏度分析并保存有限元结果 |
+| `optcore/objectivevars/` | 目标变量接口及位移、工作空间、C++ 标量函数与 Python 回调的实现 |
 | `optcore/updaters`、`strategies` | `Updaters` 先用 `update` 求出全部增量，再用 `update_variables` 统一写回。`BaseUpdater::solve_subproblem` 通过嵌套的 `Optimizer::LBFGS` 求解固定权重的子问题 |
 | `shapeopt/update_boundary_part` | `UpdaterBoundaryPart` 准备采样数据，投影试探增量，在 `closure` 中汇总各项，并将最终控制点写回部件 |
 | `shapeopt/strategies` | `SensitivityShapeUpdate` 按最近控制点的灵敏度加权。`AdaptiveShapeUpdate` 校准权重、安排子求解与重试，保存和恢复策略状态 |
 | `shapeopt/objectivefuncs/` | 形状导数、二次近似、公平性、最小距离、最小半径、圆柱包络与有向体积 |
-| `optcore/workspace` | 从载荷雅可比和末端位姿积分平面、空间、旋转或位姿工作空间 |
 | `codesign/` | 将内腔法向偏置生成楔形单元层，并处理向内曲率半径与偏置后的间距 |
 | `simp/` | 插值密度场，将材料比例和空域惩罚传给 TorchFEA，求解材料子问题 |
 | `optcore/history`、`postprocess/snapshots` | `History` 创建结果目录、归档任务与可执行文件，管理目录锁和已提交步号。后处理模块导出设计快照 |
-| `optcore/python_variable`、`src/python/objective.py` | 有自定义变量时启动独立进程，交换求解归档、设计参数及各装配字段的梯度 |
+| `optcore/objectivevars/pythonvariable`、`src/python/objective.py` | 同一目标下的 Python 回调共用独立进程，按批次返回各变量的值及其对输入张量的局部偏导数 |
 | [`utils/bsp_basis`](../../src/include/utils/bsp_basis.h) | 曲面和 SIMP 材料场共用的一维 B 样条基函数，计算夹持或周期节点上的函数值、一阶导数和二阶导数 |
 | [`utils/tensor`](../../src/include/utils/tensor.h)、[`utils/npz`](../../src/include/utils/npz.h) | 在 LibTorch 和 TorchFEA 之间共享张量，读写 NumPy 数组存档 |
 | [`utils/platform`](../../src/include/utils/platform.h)、[`utils/logging`](../../src/include/utils/logging.h) | 处理路径编码、本地时间、可执行文件定位与文件原子替换，管理 MorphOpt 和 TorchFEA 的日志 |
@@ -60,7 +60,7 @@ MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../../src/includ
 
 在“设置 → 外观 → 可视化设置”里可以调整视口并预览效果。桌面程序和命令行共用 `morphopt_archive` 中的 C++ 代码，从选中步骤的控制网或材料场按指定尺寸重新采样。CPGEO 后处理通过 `sample_mesh()` 直接获取物理坐标和三角形。形状优化通过 `sample_reference_mesh()` 获取计算基函数和导数所需的参考球坐标。
 
-内核的 `morphopt step SURFACE.cpgeo OUTPUT.step` 和桌面端的 `morphopt-ui --worker step SURFACE.cpgeo OUTPUT.step` 分别在自己的进程中导出 STEP 实体。两者共享 `morphopt_archive` 的导出入口。CPGEO 曲面直接调用 `CPGEO::load(path).export_step(output)`，由 CPGEO 完成拟合、缝合和实体校验。BSP 曲面从 `.npz` 读取周期控制网，使用 Gmsh C API 构建柱面与端盖。Python 启动器在启动进程前设置动态库搜索路径，并通过 `TORCHFEA_GMSH_LIBRARY` 指定 TorchFEA 使用的 Gmsh。优化内核的 CAD 建模及网格划分由 TorchFEA 负责。
+内核的 `morphopt step SURFACE.cpgeo OUTPUT.step` 和桌面端的 `morphopt-ui --worker step SURFACE.cpgeo OUTPUT.step` 分别在自己的进程中导出 STEP 实体。两者共享 `morphopt_archive` 的导出入口。CPGEO 曲面直接调用 `CPGEO::load(path).export_step(output)`，由 CPGEO 完成拟合、缝合和实体校验。BSP 曲面从 `.npz` 读取周期控制网，使用 Gmsh C API 构建柱面与端盖。Python 启动器在启动进程前设置动态库搜索路径，并通过 `TORCHFEA_GMSH_LIBRARY` 指定 TorchFEA 使用的 Gmsh。BSP 有限元剖分与 STEP 导出共用封闭实体的构造逻辑。TorchFEA 负责边界装配和体网格剖分。
 
 用 `morphopt-ui --result 结果目录` 查看任务。界面读取 `.tfea` 模型和 `.tres` 保存的广义坐标，恢复节点位移、应力和应变。只查看存档时无需重新求解。未找到优化内核时，载荷只读，优化、续算和重算按钮禁用。
 
@@ -72,7 +72,7 @@ MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../../src/includ
 
 五个算例各有原生任务、使用 Python 目标函数的任务和独立的 C++ 定义。用 UI 或命令行打开 `*_python.morph` 即可调用对应脚本中的 `objective(states)`。运行 `cmake --build build --target examples -j 4` 可构建表中的五个 C++ 程序。
 
-`TaskParser` 在输入层处理两种目标节点。`objective_terms` 使用带权位移和工作空间项，`metrics_terms` 记录附加位移，`jacobian_needed` 指定额外载荷。`objective_function` 使用标量变量表达式，支持通过脚本文件或内嵌源码定义 Python 变量。两者都向内核提供一个标量目标。
+`ObjectiveFunction::Variables` 按名称统一管理 `ObjectiveVariable`。`Displacement`、`Workspace` 和 `NativeVariable` 通过 `ScalarVariable::evaluate` 分别计算位移响应、工作空间度量和用户提供的 C++ 标量函数。`PythonVariable` 保存单个回调的定义，其嵌套类 `Session` 负责同一目标函数的脚本检查、批量求值和局部偏导数交换。`metrics_terms` 对应的观测变量沿用相同接口，按声明顺序单独保存。所有变量均在同一组平衡状态下求值。C++ 按表达式组合标量，TorchFEA 对最终目标统一求导。
 
 | 任务 | 优化量 | 对应实现 |
 |---|---|---|
@@ -139,7 +139,11 @@ const auto new_dir = controller.optimize("cuda:0", /*count=*/5, /*start_step=*/1
 
 `CPGEOSurface` 和 `BspSurface` 通过 `ControlPointSurface` 提供控制点更新、可微映射、刚体跟随和存档接口。它们的静态工厂根据半径、位置等参数生成初始控制网。局部镜像、旋转等约束通过曲面的 `add_constraint` 注册，曲面之间的刚体跟随关系通过 `BoundaryPart::add_relation` 注册。固定的 `MeshSurface` 直接使用 STL 顶点和面片，参与网格划分和几何约束，不占用设计变量。
 
-CPGEO 首次建模后释放初始网格。续算时从归档恢复控制点、参考节点、固定端盖和对称映射。只有首次建模或最大控制点影响面积超过最小值的 5 倍时才重建。BSP 首次采样时缓存基函数索引、权重和三角面片，后续用当前控制点更新采样坐标。续算时保留初始控制网作为公平性计算的参考。
+CPGEO 首次建模后释放初始网格。续算时从归档恢复控制点、参考节点、固定端盖和对称映射。只有首次建模或最大控制点影响面积超过最小值的 5 倍时才重建。
+
+BSP 每轮按当前控制网构造闭合 BRep。Gmsh 按本轮有限元尺寸剖分侧壁和两个端盖。TorchFEA 将这些三角面与其他边界组合后剖分体网格。续算时保留初始控制网作为公平性计算的参考。
+
+`BspSurface::match_coordinates` 沿用 Python 版的节点匹配规则。侧壁节点的高度处于控制网最低点以上和最高点以下，距两端均大于 `1e-5`。KD 树在加密参数网格上寻找最近采样点，以该点的参数坐标为初值，通过带回溯的 Newton 迭代最小化空间距离。匹配位置的基函数系数在本轮灵敏度计算中保持固定。距曲面节点最低或最高位置的轴向距离小于 `0.001` 的节点分别归入 `Bottom` 和 `Head`。体网格节点按对应关系接收投影坐标，二阶边节点由 TorchFEA 在装配时生成。
 
 如果只改目标，引入 `optcore/task_parser.h`，在 `define_task()` 中保留第 6 节的 `objective_function` 和 `objective`，其余配置交给解析器读取。在目标定义后直接返回任务。
 
@@ -148,14 +152,14 @@ morphopt::TaskParser parser("example/03_bending_actuator.morph");
 return parser.parse(std::move(objective));
 ```
 
-`TaskParser` 在加载任务时解析内置表达式，把变量名和运算顺序转换为 C++ 回调。重复使用同一变量时，每次目标求值只读取一次响应，每项的符号和顺序仍保留在日志中。执行时，内置目标与手写 C++ 目标都通过 `m_function(states, bound)` 求值，统一使用 TorchFEA 的 `get_jacobian_sensitivity`。载荷列表为空时不计算载荷雅可比。含 Python 变量的表达式由常驻子进程求值和求导。
+桌面端按变量引用顺序预览指标，将变量定义和表达式原文写入 `.morph`。内核的 `TaskParser` 按声明顺序注册目标项并生成默认求和式。`Expression` 负责语法校验与后缀指令生成。绑定当前设计时，`Expression::bind` 将变量回调与当前观测指标绑定为 `ObjectiveFunction::Function`。表达式和手写 C++ 目标共用 `function(states, design)` 调用方式，返回可微标量与历史数据。表达式中的所有运算均由 C++ 执行。每次求值只计算一次各变量的响应，历史指标保留各次引用的顺序。
 
 传入目标后跳过文件里的目标节点。示例中的相对路径从启动目录解析，手动续算时也需要能读取同一份配置。完全由 C++ 定义的算例只需归档程序和运行库。
 
 - `states.at(step)` 是 TorchFEA 的 `StaticSensitivityState`。用 `state.apply()` 切换到当前工况，再通过 `get_rgc_slice` 和 `gc_to_rgc` 读取参考点位移或转角。
 - `design["geometry/actuator"]`、`design["feamodel/RP_1"]` 和 `design["materials/material_1"]` 是当前可微设计变量。直接依赖设计的目标项和通过平衡解产生的梯度会累加。
 - 需要载荷雅可比时，可给 `ObjectiveFunction` 第三个参数传入 `{"pressure_1"}`，再访问 `state.get_jacobian("pressure_1")`。行对应广义坐标，列对应载荷参数。
-- 回调返回单个浮点张量。自定义 C++ 目标默认以 `objective_0` 保存总值。需要在日志中单独记录各项时，可返回 `ObjectiveFunction::Result`，同时提供可微标量和带符号的分项数值。
+- 回调返回单个浮点张量。自定义 C++ 目标默认以 `objective_0` 保存总值。需要在日志中单独记录各项时，可返回 `ObjectiveFunction::Result`，同时提供可微标量和各项的记录值。
 
 ## 弯曲驱动器
 
@@ -177,17 +181,17 @@ return parser.parse(std::move(objective));
 
 ### 目标变量
 
-在 `kind = objective` 节点的 `params.objective_function` 中设置 `variables` 和 `expression`。现阶段支持标量变量名以及二元 `+`、`-`，所有声明的变量都要参与表达式。
+在 `kind = objective` 节点的 `params.objective_function` 中设置 `variables` 和 `expression`。[目标表达式](../reference/objective.md#变量表达式)支持标量变量、数值常量、括号、四则运算、乘方和数学函数。所有声明的变量都要参与表达式。
 
 | 变量 | 字段 | 本例取值 |
 |---|---|---|
 | `python` | `steps`、`loads`、`function` 以及 `file` 或 `source` | [bending_objective.py](../../example/bending_objective.py) 中的 `objective` 计算两个工况下 `RP_1` 的 `ry` 之差 |
 | `displacement` | `step`、`reference_point`、`component` | `negative_ry` 读取负压工况下同一参考点的 `ry` |
 
-原生弯曲任务的 `expression` 为 `-positive_ry + negative_ry`，按表达式顺序把带符号的两项记为 `objective_0` 和 `objective_1`。五个 Python 任务的 `expression` 均为 `objective`，函数直接返回要最小化的标量，历史记录将其记为 `objective_0`。分量顺序为 `ux, uy, uz, rx, ry, rz`。
+原生弯曲任务的 `expression` 为 `-positive_ry + negative_ry`，依次将 `positive_ry` 和 `negative_ry` 的原值记为 `objective_0` 和 `objective_1`。五个 Python 任务的 `expression` 均为 `objective`，函数直接返回要最小化的标量，历史记录将其记为 `objective_0`。分量顺序为 `ux, uy, uz, rx, ry, rz`。
 
 - `file` 和 `source` 必须二选一。解析任务时，`TaskParser` 以 `.morph` 所在目录为基准解析 `file` 的相对路径，按 UTF-8 读取脚本。归档时，外部脚本直接复制，内嵌源码写入独立的 `.py` 文件。
-- `function` 指定脚本中的顶层函数名。`check` 只解析语法、检查函数名和编译源码。启动优化前的检查使用短时进程。首次计算混合目标时启动一个常驻 Python 子进程，后续迭代复用解释器和已导入的库。优化退出时回收子进程。启动器默认使用当前解释器。独立可执行文件默认查找 `python3`，Windows 下为 `python.exe`。可通过 `MORPHOPT_PYTHON` 指定解释器。子进程按该解释器的常规导入规则加载 `torchfea`、`torch`、NumPy 和脚本需要的其他模块。
+- `function` 指定脚本中的顶层函数名。`check` 只解析语法、检查函数名和编译源码。启动优化前的检查使用短时进程。首次计算含 Python 变量的目标时启动一个常驻 Python 子进程，后续迭代复用解释器和已导入的库。优化退出时回收子进程。启动器默认使用当前解释器。独立可执行文件默认查找 `python3`，Windows 下为 `python.exe`。可通过 `MORPHOPT_PYTHON` 指定解释器。子进程按该解释器的常规导入规则加载 `torchfea`、`torch`、NumPy 和脚本需要的其他模块。
 - `steps` 列出回调所需的工况。回调接收一个按工况名索引的 TorchFEA 状态字典。每次取值前调用 `state.apply()`，只在当次回调内使用状态。
 - `loads` 声明需要读取的载荷雅可比列，格式为 `[载荷名, 参数下标]`。下标使用任务中的参数顺序。读平衡位移时填 `[]`。直接使用 C++ 的 TorchFEA 原生状态时按后端参数顺序访问。
 - 每次求值返回有限、保留计算图的零维张量。每个变量每次求值计算一次。用户回调不要调用 `.item()` 或 `.detach()` 断开梯度。
@@ -230,10 +234,10 @@ def weighted_ry(states, design):
 1. 支持设计变量的组件继承 [DesignMapping](../../src/include/optcore/modelparams/baseparam.h)，实现两个纯虚函数。用 `obtain_design_sensitivity_vars()` 按原始张量形状返回当前独立变量。关闭灵敏度时返回未定义张量。固定组件无需继承该接口。
 2. 实现 `modify_assembly(design, model)`，按值接收临时模型，使用可微运算绑定设计变量并返回更新后的模型。映射后的参数必须重现求解时的模型。CPGEO 使用固定采样点的稀疏基函数计算控制点增量引起的节点增量。划分网格、连通关系和重建判据不参与微分。
 3. [Params](../../src/kernel/optcore/modelparams/params.cpp) 按几何、有限元、材料的顺序收集和绑定组件。[ObjectiveFunction](../../src/kernel/optcore/objfunc.cpp) 将设计变量拼成一个向量，按原形状还原变量和梯度。需要多个组件共享同一变量时，可在 `Params::modify_assembly` 中组合，或直接向 `design_gradient` 传入自定义 `ApplyDesign`。见[高度同时影响节点与剪切模量的测试](../../tests/morphopt/test_objective.cpp)。
-4. 原生目标把完整设计向量与绑定回调交给 TorchFEA。混合目标在 C++ 保留设计到模型参数的计算图。常驻 Python 进程通过归档恢复模型及工况，把设计变量和模型参数分别作为独立输入，返回目标对设计的直接导数和对模型参数的伴随导数。C++ 通过一次向量雅可比积将各条路径累加到原始设计变量。进程间无需传递计算图或显式构建稠密雅可比。
-5. 跨进程映射覆盖部件节点、参考点初始坐标、本构参数、SIMP 权重及空域惩罚。新增可微字段需要同时更新 [C++ 字段收集](../../src/kernel/optcore/python_variable.cpp) 和 [Python 字段绑定](../../src/python/objective.py)。
+4. `ObjectiveFunction::design_gradient` 将不同变量请求的载荷雅可比列按工况和载荷合并，调用一次 `get_jacobian_column_sensitivity`。常驻 Python 进程从 `.tfea` 恢复模型，接收当前设计、平衡坐标及所选雅可比列。对每个 Python 目标变量，进程返回标量值 $v_0$ 和对各输入张量 $x_i$ 的局部偏导数 $g_i$。C++ 通过 $v = v_0 + \sum_i \langle g_i, x_i - \operatorname{detach}(x_i)\rangle$ 将变量接入计算图。附加项在当前设计处取值为零，对 $x_i$ 的一阶导数为 $g_i$。TorchFEA 据此计算整个目标对设计变量的总导数。
+5. 跨进程映射覆盖部件节点、参考点初始坐标、本构参数、SIMP 权重及空域惩罚。新增可微字段需要同时更新 [C++ 字段收集](../../src/kernel/optcore/objectivevars/pythonvariable.cpp) 和 [Python 字段绑定](../../src/python/objective.py)。
 
-每次调用在私有临时目录交换请求、设计坐标、变量值和梯度。C++ 和常驻 Python 进程使用两条匿名管道分别通知请求和结果就绪。子进程抛出异常时，主程序记录错误并退出。独立进程不提供安全沙箱。
+每次调用在私有临时目录交换请求、输入张量、变量值和局部偏导数。C++ 和常驻 Python 进程使用两条匿名管道分别通知请求和结果就绪。子进程抛出异常时，主程序记录错误并退出。独立进程不提供安全沙箱。
 
 ### 可更新曲面
 

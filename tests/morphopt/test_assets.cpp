@@ -1,4 +1,7 @@
 #include "optcore/task_parser.h"
+#include "shapeopt/surfaces/bsp_surface.h"
+#include "shapeopt/surfaces/cpgeo_surface.h"
+#include "simp/simpmaterial.h"
 
 #include <fstream>
 #include <iterator>
@@ -62,6 +65,16 @@ namespace
         const auto &parts = section(document, "geometry").at("children");
         check(parts.at(1).at("params").at("mesh_file"), mesh);
         check(parts.at(2).at("children").at(0).at("params").at("path_stl"), surface);
+        // Controller::load validates the binary contents, including two distinct NPZs with the same source name.
+        for (const auto &node : {parts.at(2).at("children").at(1), parts.at(2).at("children").at(2),
+                                 section(document, "materials").at("children").at(1)})
+        {
+            const fs::path file = node.at("params").at("file").get<std::string>();
+            if (file.parent_path() != "morphopt_assets" || !fs::is_regular_file(path.parent_path() / file))
+            {
+                throw std::runtime_error("Initial design was not archived: " + file.string());
+            }
+        }
         const auto &variables = section(document, "objective").at("params").at("objective_function").at("variables");
         check(variables.at("a").at("file"), first);
         check(variables.at("b").at("file"), second);
@@ -89,6 +102,14 @@ int main(int, char **p_argv)
     std::ofstream(source / "surface.stl", std::ios::binary) << surface;
     std::ofstream(source / "term.py", std::ios::binary) << first;
     std::ofstream(source / "other/term.py", std::ios::binary) << second;
+    auto sphere = morphopt::CPGEOSurface::initialize_sphere("surface_1", true, 4., 1., {});
+    sphere->reinitialize();
+    sphere->save(source / "initial.cpgeo");
+    morphopt::BspSurface::initialize_cylinder("surface_2", true, 2., 10., 1.)->save(source / "initial.npz");
+    morphopt::SIMP_BSPFieldMaterials field("solid", "solid", morphopt::MaterialModels::NeoHookeanParams{2., 20.}, 1.,
+                                           .01, std::array<double, 6>{0, 1, 0, 1, 0, 1}, 1., 1, 0., 0., 8, "C3D4");
+    field.save(source, 1);
+    fs::rename(source / "simp_material_iter_1.npz", source / "other/initial.npz");
     auto document = Json::parse(std::ifstream(p_argv[1]));
     document["result_folder"] = (parent / "results").string();
     auto &parts = section(document, "geometry").at("children");
@@ -101,15 +122,27 @@ int main(int, char **p_argv)
     shell["children"] =
         Json::array({{{"kind", "surface"},
                       {"params", {{"type", "mesh_surface"}, {"path_stl", (source / "surface.stl").string()}}}}});
+    shell["children"].push_back({{"kind", "surface"}, {"params", {{"type", "cpgeo_file"}, {"file", "initial.cpgeo"}}}});
+    shell["children"].push_back({{"kind", "surface"}, {"params", {{"type", "bsp_file"}, {"file", "initial.npz"}}}});
     parts.push_back(shell);
     auto &materials = section(document, "materials").at("children");
-    for (const auto name : {"solid", "shell"})
-    {
-        auto material = materials.at(0);
-        material["name"] = name;
-        material["params"]["part_name"] = name;
-        materials.push_back(material);
-    }
+    materials.push_back({{"kind", "material"},
+                         {"name", "solid"},
+                         {"params",
+                          {{"type", "SIMP_BSPFieldMaterials"},
+                           {"part_name", "solid"},
+                           {"material_model", "NeoHookean"},
+                           {"mumax", 2.},
+                           {"kappamax", 20.},
+                           {"density", 1.},
+                           {"simp_ratio_min", .01},
+                           {"materialpenalty", 8},
+                           {"elementname", "C3D4"},
+                           {"file", "other/initial.npz"}}}});
+    auto material = materials.at(0);
+    material["name"] = "shell";
+    material["params"]["part_name"] = "shell";
+    materials.push_back(material);
     const Json term = {{"type", "python"}, {"function", "term"}, {"steps", {"load_case_1"}}, {"loads", Json::array()}};
     auto &objective = section(document, "objective").at("params").at("objective_function");
     objective["expression"] = "a + b - c";

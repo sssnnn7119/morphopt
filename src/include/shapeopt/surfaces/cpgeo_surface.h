@@ -34,6 +34,18 @@ namespace morphopt
             this->m_generators.push_back(p_constraint.m_transform);
         }
 
+        /// Load a native CPGEO surface, including its reference knots, fixed points and symmetry.
+        ///
+        /// @param[in] p_name Part-local name in surface order.
+        /// @param[in] p_updatable Include control points in shape updates.
+        /// @param[in] p_path Initial surface file written by save().
+        /// @param[in] p_seed_size Target spacing for boundary sampling and subsequent reconstruction.
+        /// @return Closed surface with the imported model as its initial design.
+        [[nodiscard]] static std::unique_ptr<CPGEOSurface> initialize_from_file(const std::string &p_name,
+                                                                                bool p_updatable,
+                                                                                const std::filesystem::path &p_path,
+                                                                                double p_seed_size);
+
         /// Define a spherical control surface without end caps.
         ///
         /// @param[in] p_name Part-local name in surface order.
@@ -52,11 +64,12 @@ namespace morphopt
         /// @param[in] p_name Part-local name in surface order.
         /// @param[in] p_updatable Include control points in shape updates.
         /// @param[in] p_radius Initial radius.
-        /// @param[in] p_length Cylinder height.
-        /// @param[in] p_seed Target spacing of control points.
-        /// @param[in] p_location Bottom center.
+        /// @param[in] p_length Total axial length including both hemispheres for free ends.
+        /// @param[in] p_seed Target control spacing, capped at p_radius / 3 for free ends.
+        /// @param[in] p_location Center of the bottom disk or the lower pole of a free end.
         /// @param[in] p_perturbation Axial perturbation wavelength.
-        /// @param[in] p_fixed Pin the cap control points.
+        /// @param[in] p_fixed Pin planar disks. Free ends form hemispheres of radius p_radius.
+        /// @throws std::invalid_argument If free ends require more than the given length.
         /// @return Cylindrical surface ready for registration.
         [[nodiscard]] static std::unique_ptr<CPGEOSurface> initialize_cylinder(const std::string &p_name,
                                                                                bool p_updatable, double p_radius,
@@ -77,7 +90,8 @@ namespace morphopt
         /// Build, restore or refresh the surface and its volume boundary samples.
         ///
         /// @param[in] p_checkpoint Optional .cpgeo model for the first initialization.
-        void reinitialize(const std::filesystem::path &p_checkpoint = {}) override;
+        /// @param[in] p_mesh_size Target FE spacing for surfaces meshed from a BRep.
+        void reinitialize(const std::filesystem::path &p_checkpoint = {}, double p_mesh_size = 0.) override;
 
         /// Copy a source surface into the follower frame after reconstruction.
         ///

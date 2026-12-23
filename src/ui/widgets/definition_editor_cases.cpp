@@ -4,7 +4,6 @@
 
 #include <QMessageBox>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QSet>
 
 namespace morphopt::ui
@@ -20,62 +19,8 @@ namespace morphopt::ui
         const auto solver = section(m_document, "solver") + "/params/task_step_list";
         const auto variables = objective + "/params/objective_function/variables";
         const auto expression = objective + "/params/objective_function/expression";
-        QStringList paths;
-        for (const auto &id : get(m_document, variables).toObject().keys())
-        {
-            paths << child(variables, id);
-        }
-        for (const QString &group : {"objective_terms", "metrics_terms"})
-        {
-            const auto path = objective + "/params/" + group;
-            // Erase from the end, preserving the paths of surviving array entries.
-            for (int i = get(m_document, path).toArray().size() - 1; i >= 0; --i)
-            {
-                paths << child(path, QString::number(i));
-            }
-        }
-        QStringList affected;
-        QSet<QString> retained, candidates, owners;
-        for (const auto &path : paths)
-        {
-            const auto term = get(m_document, path);
-            QSet<QString> references;
-            for (const auto &key : {"step", "step_name"})
-            {
-                if (term[key].isString())
-                {
-                    references.insert(term[key].toString());
-                }
-            }
-            for (const auto &key : {"steps", "case_names"})
-            {
-                for (const auto &id : term[key].toArray())
-                {
-                    references.insert(id.toString());
-                }
-            }
-            if (path == termPath || (!name.isEmpty() && references.contains(name)))
-            {
-                affected << path;
-                candidates.unite(references);
-                if (term["id"].isString())
-                {
-                    owners.insert(term["id"].toString());
-                }
-            }
-            else
-            {
-                retained.unite(references);
-            }
-        }
+        auto [affected, retained, candidates, owners] = caseReferences(m_document, termPath, name);
         const auto groups = get(m_document, solver).toArray();
-        for (const auto &group : groups)
-        {
-            for (const auto &item : group.toArray())
-            {
-                retained.insert(item.toString());
-            }
-        }
         bool remove = !termPath.isEmpty();
         if (!name.isEmpty() && !affected.isEmpty())
         {
@@ -139,15 +84,37 @@ namespace morphopt::ui
         {
             if (remove)
             {
-                if (path.startsWith(variables + "/"))
+                const bool native = path.contains("/objective_terms/");
+                if ((native || path.startsWith(variables + "/")) && get(next, expression).isString())
                 {
-                    const auto id = path.section('/', -1);
+                    const auto key = path.section('/', -1);
+                    const auto id = native ? "term_" + key : key;
                     auto text = get(next, expression).toString();
-                    text.remove(QRegularExpression("(?:[+-]\\s*)?\\b" + QRegularExpression::escape(id) + "\\b"));
-                    text = text.trimmed();
-                    if (text.startsWith('+'))
+                    const auto names = objectiveNames(get(next, objective + "/params"));
+                    auto references = objectiveMetrics(text, names);
+                    if (names.size() == 1)
                     {
-                        text = text.mid(1).trimmed();
+                        text.clear();
+                    }
+                    else if (text == references.join(" + "))
+                    {
+                        // Keep the editor's default sum in the original insertion order.
+                        references.removeAll(id);
+                        text = references.join(" + ");
+                    }
+                    else
+                    {
+                        // Preserve custom expressions and flag each missing operand.
+                        replaceObjectiveReference(text, id, "?");
+                    }
+                    if (native)
+                    {
+                        const auto count = get(next, path.section('/', 0, -2)).toArray().size();
+                        for (int i = key.toInt() + 1; i < count; ++i)
+                        {
+                            replaceObjectiveReference(text, "term_" + QString::number(i),
+                                                      "term_" + QString::number(i - 1));
+                        }
                     }
                     next = put(next, expression, text);
                 }
@@ -158,7 +125,7 @@ namespace morphopt::ui
                 auto term = get(next, path).toObject();
                 if (term.contains("step_name"))
                 {
-                    term["step_name"] = QJsonValue::Null;
+                    term["step_name"] = "";
                 }
                 if (term.contains("step"))
                 {

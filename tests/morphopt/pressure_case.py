@@ -94,6 +94,13 @@ def verify(folder: Path) -> None:
         node for node in task["root"]["children"] if node["kind"] == "objective"
     )
     function = objective["params"]["objective_function"]
+    linear = function["expression"]
+    nonlinear = (
+        "-(1 + positive_ry)^2^3 + sqrt(abs(negative_ry) + .25) * exp(sin(positive_ry)) "
+        "/ (1 + 2.5e-1 * cos(negative_ry)) - log(1.5 + tan(negative_ry * positive_ry))"
+    )
+    function["expression"] = nonlinear
+    (folder / "nonlinear.morph").write_text(json.dumps(task))
     # Combine a Python response with the built-in negative-pressure rotation.
     function["variables"]["positive_ry"] = {
         "type": "python",
@@ -112,10 +119,25 @@ def positive_ry(states):
     return assembly.gc_to_rgc(state.gc)[begin + 4]
 """,
     }
+    (folder / "nonlinear_mixed.morph").write_text(json.dumps(task))
+    function["expression"] = linear
     mixed = folder / "mixed.morph"
     mixed.write_text(json.dumps(task))
     function["expression"] = "negative_ry - positive_ry - positive_ry + negative_ry"
     (folder / "repeated.morph").write_text(json.dumps(task))
+    function["expression"] = "(-positive_ry) + negative_ry"
+    response = dict(type="displacement", step_name="load_case_2", reference_point_name="RP_1", component="ry")
+    objective["params"]["metrics_terms"] = [dict(response, name="rotation"), dict(response, name="angle")]
+    (folder / "observed.morph").write_text(json.dumps(task))
+    del function["variables"]["negative_ry"]
+    objective["params"]["objective_terms"] = [dict(response, direction="minimize", weight=1.0)]
+    function["expression"] = "-positive_ry + term_0"
+    (folder / "combined.morph").write_text(json.dumps(task))
+    # Undo the built-in sign and weight in the expression, keeping the raw term in history.
+    del objective["params"]["metrics_terms"]
+    objective["params"]["objective_terms"][0].update(direction="maximize", weight=2.0)
+    function["expression"] = nonlinear.replace("negative_ry", "(-term_0 / 2)")
+    (folder / "nonlinear_combined.morph").write_text(json.dumps(task))
     model, results = solve(1.0, loads)
     model.save_model(folder / "femodel_1.tfea")
     for result in results:

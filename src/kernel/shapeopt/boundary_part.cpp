@@ -1,5 +1,6 @@
 #include "shapeopt/boundary_part.h"
 
+#include "shapeopt/surfaces/bsp_surface.h"
 #include "utils/tensor.h"
 #include "utils/validation.h"
 
@@ -15,7 +16,7 @@ namespace morphopt
     BoundaryPart::BoundaryPart(std::string p_name, std::string p_exterior, double p_seed, int p_order,
                                std::vector<Instance> p_instances)
         : Part(std::move(p_name), std::move(p_exterior), std::move(p_instances)), m_fea_seed_size(p_seed),
-          m_mesh_order(p_order)
+          m_mesh_order(p_order), m_mesh_size(p_seed)
     {
         detail::require(p_seed > 0, "Invalid fea_seed_size");
         detail::require(p_order == 1 || p_order == 2, "Invalid mesh_order");
@@ -120,6 +121,8 @@ namespace morphopt
     void BoundaryPart::reinitialize(const fs::path &p_folder, int p_step)
     {
         fs::create_directories(p_folder);
+        static thread_local std::mt19937 rng(std::random_device{}());
+        m_mesh_size = m_fea_seed_size * std::uniform_real_distribution<double>(0.9, 1.1)(rng);
         for (std::size_t i = 0; i < this->m_surfaceinterfaces.size(); ++i)
         {
             const auto &registered = this->m_surfaceinterfaces[i];
@@ -134,7 +137,7 @@ namespace morphopt
             {
                 checkpoint = p_folder / surface->checkpoint_name(i, p_step - 1);
             }
-            surface->reinitialize(checkpoint);
+            surface->reinitialize(checkpoint, m_mesh_size);
         }
         for (const auto &relation : this->m_relations)
         {
@@ -180,10 +183,8 @@ namespace morphopt
                 (void)boundary.add_cavity(nodes, faces, set.c_str());
             }
         }
-        static thread_local std::mt19937 rng(std::random_device{}());
-        const auto size = this->m_fea_seed_size * std::uniform_real_distribution<double>(0.9, 1.1)(rng);
-        auto part = boundary.mesh_data(size).to_part(static_cast<uint8_t>(this->m_mesh_order));
-        const auto coordinates = to_aten(part.get_nodes());
+        auto part = boundary.mesh_data(m_mesh_size).to_part(static_cast<uint8_t>(this->m_mesh_order));
+        auto coordinates = to_aten(part.get_nodes());
         const auto nodes = coordinates.accessor<double, 2>();
         for (const auto &surface : this->m_surfaceinterfaces)
         {
@@ -207,6 +208,12 @@ namespace morphopt
                 ids.push_back(entry->second);
                 indices.erase(entry);
             }
+            // TorchFEA retains every input triangle vertex. Transfer the matched side coordinates
+            // in volume order before it constructs quadratic edge nodes from these corners.
+            if (const auto *bsp = dynamic_cast<const BspSurface *>(surface.get()))
+            {
+                coordinates.index_copy_(0, at::tensor(ids, at::kLong), bsp->map_design_nodes(bsp->m_controls));
+            }
             if (surface->has_caps())
             {
                 const auto caps = dynamic_cast<const ControlPointSurface &>(*surface).cap_nodes();
@@ -214,6 +221,7 @@ namespace morphopt
                 part.set_node_set(surface->m_name + "_Head", caps[1]);
             }
         }
+        part.set_parameters(to_torchfea(coordinates));
         return part;
     }
 }

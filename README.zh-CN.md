@@ -15,7 +15,7 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 | 优化边界形状 | [CPGEO](https://github.com/sssnnn7119/cpgeo) 曲面与周期 B 样条曲面，对称、曲率、间距和包络约束 | [形状更新器](src/kernel/shapeopt/update_boundary_part.cpp) |
 | 优化材料分布 | 基于 B 样条密度场的 SIMP 拓扑优化、材料插值和体积分数约束 | [SIMP](src/kernel/simp/) |
 | 比较多个工况 | 独立工况与顺序加载、随动压力、接触与自接触、CPU 和 CUDA 多线程求解 | [求解器](src/include/optcore/solver.h) |
-| 优化机器人工作空间 | 利用载荷雅可比矩阵及其设计导数，优化平面、空间、旋转和位姿工作空间 | [工作空间目标](src/kernel/optcore/workspace.cpp) |
+| 优化机器人工作空间 | 利用载荷雅可比矩阵及其设计导数，优化平面、空间、旋转和位姿工作空间 | [工作空间目标](src/kernel/optcore/objectivevars/workspace.cpp) |
 | 自定义目标函数 | 将内置响应与 Python 变量组合，或直接用 C++ 编写可微目标函数 | [Python 变量](example/03_bending_actuator_python.morph) · [C++ 算例](example/03_bending_actuator.cpp) |
 
 ## 快速上手
@@ -27,6 +27,8 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 编辑任务和查看结果可直接使用独立桌面版。解压 ZIP 中的桌面压缩包（Windows 为 `.zip`，Linux 和 macOS 为 `.tar.gz`），保留完整目录。运行 `MorphOpt/bin/morphopt-ui`（Windows 上为 `morphopt-ui.exe`），打开 `.morph` 文件或单次优化的结果目录。桌面版随附 CPGEO、Gmsh、FFmpeg 及其运行库。Python 安装包中也包含相同的便携桌面版。迁移时完整复制 `morphopt/bin/` 和 `morphopt/licenses/`，可以省略 `morphopt` 优化程序。目标机器需要兼容的操作系统、处理器架构、图形环境和驱动。
 
 可以编辑和保存带外部资产的任务，预览 CAD 和 INP 部件，查看已保存的位移和应力，导出几何、数据表和动画。编辑 Python 目标函数时不会执行脚本。没有解释器时可检查回调名称和插入模板。将 `MORPHOPT_PYTHON` 设为解释器路径后可进行完整语法检查。
+
+在触屏上，单指拖动可旋转模型，双指拖动可平移，捏合或张开可围绕两指中点缩放，双指扭转可转动画面。双击可让模型适应窗口。动画导出预览支持相同的手势。在主视图中长按可打开菜单。编辑任务时，轻点表面可选中，轻点空白处可取消选择。在漫游窗口中，单指拖动可转向，双击可复位视角。
 
 导出迭代历史时，MP4（H.264）使用实色背景，GIF 可选透明背景。GIF 每帧的整幅画面共用 256 个色位，启用透明背景时其中一个色位用于透明。可以单独设置色条字体和字号，分别显示或隐藏色条和坐标系。
 
@@ -261,7 +263,7 @@ run_dir=outputs/03_bending_actuator/03_bending_actuator_TYYYYMMDD_HHMMSS
 
 ### 构建原生命令行程序
 
-准备 Git、CMake 3.24 及以上版本、C 编译器、支持 `std::format` 的 C++20 编译器和可重入版 Qhull 的开发文件。下面的 POSIX shell 命令使用当前 Python 环境中的 PyTorch 2.9.1。Windows 请在 x64 MSVC 开发环境中使用 Ninja，Apple Silicon 请构建 arm64 版本。
+准备 Git、CMake 3.24 及以上版本、C 编译器和支持 `std::format` 的 C++20 编译器。下面的 POSIX shell 命令使用当前 Python 环境中的 PyTorch 2.9.1。Windows 请在 x64 MSVC 开发环境中使用 Ninja，Apple Silicon 请构建 arm64 版本。
 
 ```sh
 git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
@@ -307,7 +309,7 @@ python scripts/ci/desktop.py
 
 构建时会从 [imageio-ffmpeg 安装包](https://pypi.org/project/imageio-ffmpeg/0.6.0/) 中复制 FFmpeg 可执行文件到 `bin/`。也可用 `-DMORPHOPT_FFMPEG_EXECUTABLE=/path/to/ffmpeg` 指定提供 libx264、palettegen 和 paletteuse 的独立 FFmpeg，或把该程序放入桌面 SDK 的 `bin/` 目录。运行时桌面程序直接调用 FFmpeg，无需 Python。
 
-只构建桌面版时，指定 CPGEO 2.1.8 SDK 的安装前缀和 Gmsh 4.15.2 SDK 的安装前缀。安装时会将两个库放入桌面程序目录。该配置跳过优化内核、TorchFEA、LibTorch 和 Qhull。
+只构建桌面版时，指定 CPGEO 2.1.8 SDK 的安装前缀和 Gmsh 4.15.2 SDK 的安装前缀。安装时会将两个库放入桌面程序目录。该配置跳过优化内核、TorchFEA 和 LibTorch。
 
 ```sh
 cmake -G Ninja -S . -B build-ui -DCMAKE_BUILD_TYPE=Release \

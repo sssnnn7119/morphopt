@@ -27,7 +27,7 @@ namespace morphopt::ui
     /// Run the optimizer and its workers in a process group owned by the desktop.
     void configureJob(QProcess *process);
     /// Stop only this job, including a native kernel started from a user script.
-    bool stopJob(QProcess *process);
+    bool stopJob(QProcess *process, QString *error = nullptr);
 
     /// Export through a separate process with a cancellable progress dialog.
     void exportWithDesktop(QWidget *parent, const QStringList &arguments, bool chinese);

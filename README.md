@@ -15,7 +15,7 @@ MorphOpt uses [TorchFEA](https://github.com/sssnnn7119/torchfea) to solve nonlin
 | Optimize a boundary shape | [CPGEO](https://github.com/sssnnn7119/cpgeo) and periodic B-spline surfaces, symmetry, curvature, clearance and envelope constraints | [Shape updater](src/kernel/shapeopt/update_boundary_part.cpp) |
 | Optimize material distribution | SIMP with a B-spline density field, material interpolation and a volume fraction constraint | [SIMP](src/kernel/simp/) |
 | Compare load cases | Independent and sequential load cases, follower pressure, contact and self-contact, CPU and CUDA workers | [Solver](src/include/optcore/solver.h) |
-| Optimize a robot workspace | Load Jacobians and their design derivatives for planar, spatial, rotational and pose workspaces | [Workspace objectives](src/kernel/optcore/workspace.cpp) |
+| Optimize a robot workspace | Load Jacobians and their design derivatives for planar, spatial, rotational and pose workspaces | [Workspace objectives](src/kernel/optcore/objectivevars/workspace.cpp) |
 | Define a custom objective | Combine built-in responses with a Python variable or write a differentiable C++ objective | [Python variable](example/03_bending_actuator_python.morph) · [C++ example](example/03_bending_actuator.cpp) |
 
 ## Quick start
@@ -27,6 +27,8 @@ Download the wheel or the standalone desktop from **Assets** on the [Releases pa
 For task editing and result inspection, extract the inner desktop archive (`.zip` on Windows, `.tar.gz` on Linux and macOS) and keep its directory structure intact. The standalone desktop runs independently of Python, Torch and CUDA. Launch `MorphOpt/bin/morphopt-ui` (`morphopt-ui.exe` on Windows) and choose a `.morph` file or a run directory. The desktop includes CPGEO, Gmsh, FFmpeg and their runtime libraries. The Python wheel carries the same portable desktop. To move it, copy the complete `morphopt/bin/` and `morphopt/licenses/` directories. You may omit the `morphopt` optimizer executable. Use a compatible OS and architecture with a working display and graphics driver.
 
 You can edit and save tasks with external assets, preview CAD and INP parts, inspect saved displacements and stresses, and export geometry, tables and animations. Python objectives can be edited without executing them. Set `MORPHOPT_PYTHON` to an interpreter for full syntax checks. The standalone editor checks the callback name and supports template insertion without an interpreter.
+
+On a touchscreen, drag one finger to orbit the model. Use two fingers to pan, pinch to zoom around their midpoint, or twist to rotate the view. Double-tap to fit the model. These gestures also work in the animation preview. In the main viewport, press and hold for the context menu. Tap a face in the task editor to select it, or tap the background to clear the selection. In the fly-through window, drag one finger to look around and double-tap to reset the camera.
 
 When exporting iteration history, choose MP4 (H.264) for a solid background or GIF for optional transparency. The complete GIF frame shares 256 palette entries, including one reserved for transparency when enabled. You can choose the color bar font and size and toggle the color bar and axes independently.
 
@@ -261,7 +263,7 @@ For a compiled task, use `./build/bending_cpp resume "$run_dir" --device cpu --i
 
 ### Build the native CLI
 
-Use Git, CMake 3.24 or newer, a C compiler, a C++20 compiler with `std::format` and the reentrant Qhull development files. The following POSIX commands use PyTorch 2.9.1 from your active Python environment. On Windows, use Ninja in an x64 MSVC developer shell. On Apple Silicon, build for arm64.
+Use Git, CMake 3.24 or newer, a C compiler and a C++20 compiler with `std::format`. The following POSIX commands use PyTorch 2.9.1 from your active Python environment. On Windows, use Ninja in an x64 MSVC developer shell. On Apple Silicon, build for arm64.
 
 ```sh
 git clone --branch develop https://github.com/sssnnn7119/MorphOpt.git
@@ -307,7 +309,7 @@ The script detects the host platform, builds and tests the desktop in `build/des
 
 The build copies the FFmpeg executable from the [imageio-ffmpeg wheel](https://pypi.org/project/imageio-ffmpeg/0.6.0/) into `bin/`. You can also supply a standalone FFmpeg with libx264, palettegen and paletteuse via `-DMORPHOPT_FFMPEG_EXECUTABLE=/path/to/ffmpeg` or place it in the desktop SDK's `bin/` directory. The desktop runs FFmpeg directly without Python.
 
-For the desktop alone, point CMake to the CPGEO 2.1.8 SDK prefix and the Gmsh 4.15.2 SDK prefix. Installation places the native libraries alongside the desktop. The optimizer, TorchFEA, LibTorch and Qhull are omitted.
+For the desktop alone, point CMake to the CPGEO 2.1.8 SDK prefix and the Gmsh 4.15.2 SDK prefix. Installation places the native libraries alongside the desktop. The optimizer, TorchFEA and LibTorch are omitted.
 
 ```sh
 cmake -G Ninja -S . -B build-ui -DCMAKE_BUILD_TYPE=Release \

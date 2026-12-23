@@ -15,6 +15,7 @@
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QSlider>
+#include <QScroller>
 #include <QSurfaceFormat>
 #include <QUrl>
 #include <QVTKOpenGLNativeWidget.h>
@@ -59,6 +60,22 @@ namespace
                 }
             }
             return true;
+        }
+    };
+
+    /// Enable native touch scrolling for every scrollable widget in the application.
+    class TouchScrollFilter final : public QObject
+    {
+        bool eventFilter(QObject *object, QEvent *event) override
+        {
+            if (event->type() == QEvent::Polish)
+            {
+                if (auto *area = qobject_cast<QAbstractScrollArea *>(object))
+                {
+                    QScroller::grabGesture(area->viewport(), QScroller::TouchGesture);
+                }
+            }
+            return false;
         }
     };
 }
@@ -125,9 +142,13 @@ int main(int argc, char **argv)
     SetCurrentProcessExplicitAppUserModelID(L"MorphOpt.MorphOpt");
 #endif
     QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
+    // Keep localized buttons and default actions on the same Qt dialog across platforms.
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     WheelInputFilter wheelFilter;
     app.installEventFilter(&wheelFilter);
+    TouchScrollFilter touchScrollFilter;
+    app.installEventFilter(&touchScrollFilter);
     QCoreApplication::setOrganizationName("MorphOptUI");
     QCoreApplication::setApplicationName("ui");
     app.setWindowIcon(QIcon(":/assets/morphopt.svg"));

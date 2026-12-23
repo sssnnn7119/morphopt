@@ -2,6 +2,9 @@
 #include "optcore/modelparams/fea/point_load.h"
 #include "optcore/modelparams/fea/reference_point.h"
 #include "optcore/modelparams/fea/spring.h"
+#include "optcore/objectivevars/displacement.h"
+#include "optcore/objectivevars/nativevariable.h"
+#include "optcore/objectivevars/pythonvariable.h"
 #include "optcore/task_parser.h"
 #include "utils/platform.h"
 #include "utils/tensor.h"
@@ -14,6 +17,15 @@
 
 namespace
 {
+    /// Native extension with explicit dependence on two independent design blocks.
+    struct DesignCost final : morphopt::ScalarVariable
+    {
+        at::Tensor evaluate(const States &, const morphopt::DesignVariables &design) const override
+        {
+            return design["geometry/height"].square() * design["materials/material_1"][0];
+        }
+    };
+
     /// Verify the task-column convention and derivative through a spring Jacobian.
     ///
     /// @param[in] p_folder Private archive shared with the test callback process.
@@ -44,26 +56,30 @@ namespace
         model.save_model(morphopt::detail::utf8(p_folder / "femodel_3.tfea"));
         results.front().save(morphopt::detail::utf8(p_folder / "result_pull_iter_3.tres"));
         // Here ux = Px - x0 - L0 + F/k, so d(ux)/dL0 = -1 and d(ux)/dPx = +1.
-        PythonVariable callback{"response",
-                                "def response(states):\n"
-                                "    s = states['pull']\n"
-                                "    j = s.jacobian['anchor'][0]\n"
-                                "    assert j.shape == (5,) and j[0] == 0 and 'force' not in s.jacobian\n"
-                                "    return s.gc[0] * (j[1] + 2*j[2])\n",
-                                {"pull"},
-                                {{"anchor", 1}, {"anchor", 2}}};
-        // Share column 1 with the first callback and request two other columns only here.
-        PythonVariable other{"check",
-                             "def check(states):\n"
+        ObjectiveFunction::Variables variables;
+        auto callback = std::make_unique<PythonVariable>();
+        callback->m_function = "response";
+        callback->m_source = "def response(states):\n"
                              "    s = states['pull']\n"
                              "    j = s.jacobian['anchor'][0]\n"
-                             "    assert abs(j[0] + .05) < 1e-10 and j[2] == 0\n"
-                             "    assert abs(s.jacobian['force'][0, 0] - .5) < 1e-10\n"
-                             "    return s.gc[0] * (j[1] + 1)\n",
-                             {"pull"},
-                             {{"anchor", 1}, {"anchor", 0}, {"force", 0}}};
-        ObjectiveFunction objective({"pull"}, {{"response", callback}, {"other", other}}, {},
-                                    {{'+', "response"}, {'+', "other"}});
+                             "    assert j.shape == (5,) and j[0] == 0 and 'force' not in s.jacobian\n"
+                             "    return s.gc[0] * (j[1] + 2*j[2])\n";
+        callback->m_steps = {"pull"};
+        callback->m_loads = {{"anchor", 1}, {"anchor", 2}};
+        variables.emplace("response", std::move(callback));
+        // Share column 1 with the first callback and request two other columns only here.
+        auto other = std::make_unique<PythonVariable>();
+        other->m_function = "check";
+        other->m_source = "def check(states):\n"
+                          "    s = states['pull']\n"
+                          "    j = s.jacobian['anchor'][0]\n"
+                          "    assert abs(j[0] + .05) < 1e-10 and j[2] == 0\n"
+                          "    assert abs(s.jacobian['force'][0, 0] - .5) < 1e-10\n"
+                          "    return s.gc[0] * (j[1] + 1)\n";
+        other->m_steps = {"pull"};
+        other->m_loads = {{"anchor", 1}, {"anchor", 0}, {"force", 0}};
+        variables.emplace("other", std::move(other));
+        ObjectiveFunction objective({"pull"}, std::move(variables), "response + other");
         objective.validate(fea);
         const auto design = params.obtain_design_sensitivity_vars();
         const auto bind = [&](torchfea::api::AssemblyDefinition assembly, const DesignVariables &variables)
@@ -76,7 +92,7 @@ namespace
         }
     }
 
-    /// Compare both adjoints on a wrapped law with an independent element energy.
+    /// Compare native and mixed objectives on a wrapped law with an independent element energy.
     ///
     /// @param[in] p_folder Directory containing the one-element pressure fixture.
     /// @param[in,out] p_native Native displacement expression.
@@ -127,7 +143,7 @@ namespace
         const auto &expected = native["materials/compound"];
         if (!expected.ne(0).all().item<bool>() || !at::allclose(expected, mixed["materials/compound"], 1e-7, 1e-13))
         {
-            throw std::runtime_error("Python adjoint lost a weighted material or element energy derivative");
+            throw std::runtime_error("Mixed objective lost a weighted material or element energy derivative");
         }
     }
 }
@@ -212,7 +228,7 @@ int main(int p_argc, char **p_argv)
         // A compiled objective can replace even a Python node without starting its interpreter.
         auto compiled = morphopt::TaskParser(p_argv[2]).parse(Objective(native.m_objfun.m_steps, bending));
         auto cpp = compiled.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
-        if (!compiled.m_objfun.m_python.empty() ||
+        if (!compiled.m_objfun.m_variables.empty() ||
             std::abs(compiled.m_objfun.m_value - native.m_objfun.m_value) > 1e-10)
         {
             throw std::runtime_error("Compiled objective mismatch");
@@ -222,7 +238,7 @@ int main(int p_argc, char **p_argv)
             compiled.m_objfun.m_metrics.size() != 1 ||
             compiled.m_objfun.m_metrics.at("objective_0") != compiled.m_objfun.m_value)
         {
-            throw std::runtime_error("Signed expression metrics or scalar callback metrics changed");
+            throw std::runtime_error("Expression or scalar callback metrics changed");
         }
         for (const auto &item : a)
         {
@@ -238,7 +254,10 @@ int main(int p_argc, char **p_argv)
                 throw std::runtime_error("Inconsistent design gradient for " + item.key());
             }
         }
-        if (mixed.m_objfun.m_python.size() != 1 || std::abs(native.m_objfun.m_value - mixed.m_objfun.m_value) > 1e-10)
+        if (mixed.m_objfun.m_variables.size() != 2 ||
+            !dynamic_cast<const morphopt::PythonVariable *>(mixed.m_objfun.m_variables.at("positive_ry").get()) ||
+            !dynamic_cast<const morphopt::Displacement *>(mixed.m_objfun.m_variables.at("negative_ry").get()) ||
+            std::abs(native.m_objfun.m_value - mixed.m_objfun.m_value) > 1e-10)
         {
             throw std::runtime_error("Native and mixed objectives disagree");
         }
@@ -250,23 +269,85 @@ int main(int p_argc, char **p_argv)
         {
             throw std::runtime_error("Objective mismatch");
         }
-        // Reuse both responses in a different order and double their signed contributions.
+        // Double the objective while recording each variable in reference order.
         auto repeated = morphopt::TaskParser(folder / "repeated.morph").parse();
         const auto twice = repeated.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
+        // A bound expression can be supplied directly wherever a C++ objective is accepted.
+        Objective doubled(native.m_objfun.m_steps,
+                          morphopt::Expression("2 * bend", {"bend"}).bind({{"bend", bending}}));
+        const auto doubled_gradient = doubled.design_gradient(definition, results, design, apply, folder, 1);
+        if (std::abs(doubled.m_value - repeated.m_objfun.m_value) > 1e-10 ||
+            doubled.m_metrics != compiled.m_objfun.m_metrics)
+        {
+            throw std::runtime_error("Expression callback lost its original response in history");
+        }
         const auto &metrics = repeated.m_objfun.m_metrics;
         const auto &base = native.m_objfun.m_metrics;
+        for (const auto *file : {"observed.morph", "combined.morph"})
+        {
+            auto task = morphopt::TaskParser(folder / file).parse();
+            const auto gradient = task.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
+            const auto &row = task.m_objfun.m_metrics;
+            if (row.size() != 4 || row.begin().key() != "rotation" || row.at("angle") != base.at("objective_1") ||
+                row.at("objective_0") != base.at("objective_0") || row.at("objective_1") != base.at("objective_1") ||
+                std::abs(task.m_objfun.m_value - native.m_objfun.m_value) > 1e-10)
+            {
+                throw std::runtime_error("Incorrect mixed objective or metric order");
+            }
+            for (const auto &item : a)
+            {
+                if (!at::allclose(gradient[item.key()], item.value(), 1e-7, 1e-10))
+                {
+                    throw std::runtime_error("Mixed objective gradient mismatch for " + item.key());
+                }
+            }
+        }
         if (std::abs(repeated.m_objfun.m_value - 2 * native.m_objfun.m_value) > 1e-10 || metrics.size() != 4 ||
             metrics.at("objective_0") != base.at("objective_1") ||
             metrics.at("objective_1") != base.at("objective_0") ||
             metrics.at("objective_2") != base.at("objective_0") || metrics.at("objective_3") != base.at("objective_1"))
         {
-            throw std::runtime_error("Repeated expression terms lost their sign or order");
+            throw std::runtime_error("Repeated expression references changed value or order");
         }
         for (const auto &item : a)
         {
-            if (!at::allclose(twice[item.key()], 2 * item.value(), 1e-7, 1e-10))
+            if (!at::allclose(twice[item.key()], 2 * item.value(), 1e-7, 1e-10) ||
+                !at::allclose(doubled_gradient[item.key()], twice[item.key()], 1e-7, 1e-10))
             {
                 throw std::runtime_error("Repeated response gradient mismatch for " + item.key());
+            }
+        }
+        // Compare each parsed objective with the same hand-written differentiable expression.
+        Objective nonlinear(native.m_objfun.m_steps,
+                            [](const Objective::States &states, const morphopt::DesignVariables &)
+                            {
+                                const auto x = morphopt::Displacement{"load_case_1", "RP_1", 4}(states);
+                                const auto y = morphopt::Displacement{"load_case_2", "RP_1", 4}(states);
+                                return -(1. + x).pow(8) +
+                                       (y.abs() + .25).sqrt() * x.sin().exp() / (1. + .25 * y.cos()) -
+                                       (1.5 + (y * x).tan()).log();
+                            });
+        const auto expected = nonlinear.design_gradient(definition, results, design, apply, folder, 1);
+        const auto positive = base.at("objective_0").get<double>();
+        const auto negative = base.at("objective_1").get<double>();
+        for (const auto &[file, other] :
+             {std::pair{"nonlinear.morph", negative}, std::pair{"nonlinear_mixed.morph", negative},
+              std::pair{"nonlinear_combined.morph", -2. * negative}})
+        {
+            auto task = morphopt::TaskParser(folder / file).parse();
+            const auto gradient = task.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
+            const morphopt::Json raw = {{"objective_0", positive}, {"objective_1", other}, {"objective_2", positive},
+                                        {"objective_3", other},    {"objective_4", other}, {"objective_5", positive}};
+            if (task.m_objfun.m_metrics != raw || std::abs(task.m_objfun.m_value - nonlinear.m_value) > 1e-10)
+            {
+                throw std::runtime_error("Incorrect nonlinear objective or metrics in " + std::string(file));
+            }
+            for (const auto &item : expected)
+            {
+                if (!at::allclose(gradient[item.key()], item.value(), 1e-7, 1e-10))
+                {
+                    throw std::runtime_error("Nonlinear gradient mismatch for " + item.key() + " in " + file);
+                }
             }
         }
         const auto derivatives = at::stack(
@@ -283,12 +364,44 @@ int main(int p_argc, char **p_argv)
             }
         }
         check_weighted_law(folder, native.m_objfun, mixed.m_objfun);
+        // A native observation is recorded without changing the mixed adjoint.
+        mixed.m_objfun.m_observations.emplace_back(
+            "height", std::make_unique<morphopt::NativeVariable>(
+                          [](const Objective::States &, const morphopt::DesignVariables &vars)
+                          { return vars["geometry/height"]; }));
+        // The mapped shear modulus depends on both height and the original material coordinate.
+        auto &variable = dynamic_cast<morphopt::PythonVariable &>(*mixed.m_objfun.m_variables.at("positive_ry"));
+        variable.m_function = "mapped";
+        variable.m_source += "\ndef mapped(states):\n"
+                             "    part = states['load_case_1'].apply().get_part('actuator')\n"
+                             "    return positive_ry(states) + part.get_element('C3D4').get_material().mu.sum()\n";
+        int mappings = 0;
+        const auto counted_apply = [&](auto assembly, const auto &vars)
+        {
+            ++mappings;
+            return apply(std::move(assembly), vars);
+        };
+        const auto mapped = mixed.m_objfun.design_gradient(definition, results, design, counted_apply, folder, 1);
+        if (mappings != 1)
+        {
+            throw std::runtime_error("Mixed objective must apply the design exactly once");
+        }
+        if (std::abs(mixed.m_objfun.m_value - (std::stod(p_argv[4]) - .482)) > 1e-10 ||
+            !at::allclose(mapped["geometry/height"], a["geometry/height"] - .2, 1e-8, 1e-10) ||
+            !at::allclose(mapped["materials/material_1"], a["materials/material_1"] - at::tensor({1., 0.}, at::kDouble),
+                          1e-8, 1e-10))
+        {
+            throw std::runtime_error("Python callback lost a mapped material derivative");
+        }
         // Direct dependence on the original coordinates must add to the equilibrium terms.
-        auto &variable = mixed.m_objfun.m_python.at("positive_ry");
         variable.m_function = "direct";
         variable.m_source += "\ndef direct(states, design):\n    return positive_ry(states) + "
                              "design['geometry']['height']**2 * design['materials']['material_1'][0]\n";
         auto direct = mixed.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
+        if (mixed.m_objfun.m_metrics.at("height") != design["geometry/height"].item<double>())
+        {
+            throw std::runtime_error("Native observation missing from mixed history");
+        }
         if (!at::allclose(direct["geometry/height"], a["geometry/height"] - 0.964, 1e-8, 1e-10) ||
             !at::allclose(direct["materials/material_1"], a["materials/material_1"] - at::tensor({1., 0.}, at::kDouble),
                           1e-8, 1e-10))
@@ -299,18 +412,46 @@ int main(int p_argc, char **p_argv)
             native.m_objfun.m_steps, [&](const Objective::States &states, const morphopt::DesignVariables &vars)
             { return bending(states, vars) - vars["geometry/height"].square() * vars["materials/material_1"][0]; });
         auto combined = coupled.design_gradient(definition, results, design, apply, folder, 1);
+        Objective::Variables variables;
+        variables.emplace("positive_ry", std::make_unique<morphopt::Displacement>("load_case_1", "RP_1", 4));
+        variables.emplace("negative_ry", std::make_unique<morphopt::Displacement>("load_case_2", "RP_1", 4));
+        variables.emplace("cost", std::make_unique<DesignCost>());
+        Objective extended(native.m_objfun.m_steps, std::move(variables), "-positive_ry + negative_ry - cost");
+        const auto extension = extended.design_gradient(definition, results, design, apply, folder, 1);
+        if (std::abs(extended.m_value - coupled.m_value) > 1e-10)
+        {
+            throw std::runtime_error("Custom native variable value mismatch");
+        }
         for (const auto &item : direct)
         {
+            if (!at::allclose(extension[item.key()], combined[item.key()], 1e-7, 1e-10))
+            {
+                throw std::runtime_error("Custom native variable gradient mismatch for " + item.key());
+            }
             if (!at::allclose(combined[item.key()], item.value(), 1e-7, 1e-10))
             {
                 throw std::runtime_error("Compiled direct gradient mismatch for " + item.key());
             }
         }
-        variable.m_source =
+        Objective::Variables callbacks;
+        auto callback = std::make_unique<morphopt::PythonVariable>(variable);
+        auto &response = *callback;
+        response.m_source =
             "def direct(states, design):\n    return design['materials']['material_1'].square().sum()\n";
-        mixed.m_objfun.m_terms = {{'+', "positive_ry"}};
-        mixed.m_objfun.m_displacements.clear();
-        auto only = mixed.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
+        callbacks.emplace("direct", std::move(callback));
+        Objective python_only(native.m_objfun.m_steps, std::move(callbacks), "direct");
+        // Two independent callbacks identify the interpreter without affecting the objective.
+        morphopt::PythonVariable process;
+        process.m_steps = response.m_steps;
+        process.m_function = "pid";
+        process.m_source = "def pid(states, design):\n"
+                           "    import os\n"
+                           "    return design['geometry']['height'] * 0 + os.getpid()\n";
+        for (const auto *name : {"first", "second"})
+        {
+            python_only.m_observations.emplace_back(name, std::make_unique<morphopt::PythonVariable>(process));
+        }
+        auto only = python_only.design_gradient(definition, results, design, apply, folder, 1);
         if (!at::allclose(only["materials/material_1"], 2 * design["materials/material_1"]) ||
             only["geometry/height"].item<double>() != 0.)
         {
@@ -327,13 +468,31 @@ int main(int p_argc, char **p_argv)
                 throw std::runtime_error("Compiled design-only gradient mismatch for " + item.key());
             }
         }
-        variable.m_source = "def direct(states):\n    return states['load_case_1'].jacobian['pressure_1'][0,0]\n";
-        variable.m_loads = {{"pressure_1", 0}};
-        auto jac = mixed.m_objfun.design_gradient(definition, results, design, apply, folder, 1);
+        const auto pid = python_only.m_metrics.at("first");
+        if (pid != python_only.m_metrics.at("second"))
+        {
+            throw std::runtime_error("Python callbacks did not share one interpreter");
+        }
+        response.m_source = "def direct(states):\n    return states['load_case_1'].jacobian['pressure_1'][0,0]\n";
+        response.m_loads = {{"pressure_1", 0}};
+        auto jac = python_only.design_gradient(definition, results, design, apply, folder, 1);
+        if (pid != python_only.m_metrics.at("first"))
+        {
+            throw std::runtime_error("Rebinding a callback restarted the interpreter");
+        }
         Objective jacobian({"load_case_1"}, [](const Objective::States &states, const morphopt::DesignVariables &)
                            { return morphopt::to_aten(states.at("load_case_1").get_jacobian("pressure_1"))[0][0]; },
                            {"pressure_1"});
         auto cpp_jac = jacobian.design_gradient(definition, results, design, apply, folder, 1);
+        // A Python observation can request a column already consumed by a C++ objective.
+        response.m_steps = {"load_case_1"};
+        jacobian.m_observations.emplace_back("python_jacobian", std::make_unique<morphopt::PythonVariable>(response));
+        const auto observed = jacobian.design_gradient(definition, results, design, apply, folder, 1);
+        if (jacobian.m_metrics.at("python_jacobian") != jacobian.m_value ||
+            !at::allclose(observed["geometry/height"], cpp_jac["geometry/height"], 1e-7, 1e-10))
+        {
+            throw std::runtime_error("Python observation changed the C++ objective gradient");
+        }
         if (!at::allclose(cpp_jac["geometry/height"], jac["geometry/height"], 1e-7, 1e-10))
         {
             throw std::runtime_error("Compiled load Jacobian sensitivity mismatch");

@@ -12,6 +12,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFontComboBox>
 #include <QImageReader>
@@ -28,6 +29,7 @@
 #include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -52,6 +54,45 @@ namespace
         QFile stream(p_path);
         require(stream.open(QIODevice::WriteOnly | p_mode) && stream.write(p_bytes) == p_bytes.size(),
                 "Cannot prepare test archive");
+    }
+
+    void checkDesignRewind()
+    {
+        using namespace morphopt::ui;
+        QTemporaryDir run;
+        const QDir views(run.filePath("log/views"));
+        require(run.isValid() && views.mkpath("."), "Cannot create design archive");
+        const auto history = run.filePath("log/history_record.csv");
+        const auto second = views.filePath("iteration_000002.vtm");
+        const QByteArray first = "iteration,objective\n1,5\n";
+        const QByteArray surface = R"(<VTKFile><vtkMultiBlockDataSet><Block name="Part"><Block name="body">
+            <Block name="BoundaryPart"><DataSet name="surface_0" file="face.stl"/></Block>
+            </Block></Block></vtkMultiBlockDataSet></VTKFile>)";
+        write(views.filePath("face.stl"),
+              "solid face\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n"
+              "endloop\nendfacet\nendsolid face\n");
+        write(views.filePath("iteration_000001.vtm"), surface);
+        write(second, surface);
+        write(history, first + "2,4\n");
+        ResultsPage page;
+        require(page.openDirectory(run.path()), "Cannot open design archive");
+        page.findChild<QListWidget *>("observerOptions")->setCurrentRow(2);
+        auto *view = page.findChild<Viewport *>();
+        auto *opacity = page.findChild<QDoubleSpinBox *>("viewportOpacity");
+        require(view && opacity && page.iteration() == 2 && view->layerCount() == 2,
+                "Expected a surface and its wireframe");
+        opacity->setValue(.4);
+
+        write(history, first);
+        page.refresh();
+        require(page.iteration() == 1 && opacity->value() == .4, "Rewinding reset the layer settings");
+        auto revised = surface;
+        revised.replace("file=\"face.stl\"/>", R"(file="face.stl"/><DataSet name="net_0" file="face.stl"/>)");
+        write(second, revised);
+        write(history, "2,3\n", QIODevice::Append);
+        page.refresh();
+        require(page.iteration() == 2 && view->layerCount() == 3 && opacity->value() == .4,
+                "Recomputed iteration must show its new control net and preserve the surface opacity");
     }
 
     /// Exercise reader state across append, drag and bounded document updates.
@@ -111,6 +152,13 @@ namespace
         append(10);
         require(text->blockCount() == 50 && x > 0 && horizontal->value() == x && visible() == first,
                 "Log trimming lost the current line or horizontal position");
+        write(p_root.filePath("log/long.log"), QByteArray(1024 * 1024 + 32, 'x') + "tail");
+        log.refresh(p_root.path());
+        auto *files = log.findChild<QComboBox *>("resultLogFiles");
+        require(files->currentText() == "morphopt.log", "A new log stole the current selection");
+        files->setCurrentText("long.log");
+        require(text->toPlainText().endsWith("tail") && text->toPlainText().size() == 1024 * 1024,
+                "An oversized single-line log must retain its latest text");
     }
 }
 
@@ -151,6 +199,11 @@ int main(int argc, char **argv)
                 history.value(1, history.column("diagnostics.new_value")) == 3 &&
                 !history.numeric(history.column("status")),
             "Repeated curve titles, sparse custom fields and text columns must keep independent values");
+    require(history.load(R"(iteration,objective,id
+1,2,"""001"""
+)") && !history.numeric(2) &&
+                history.index(0, 2).data() == "001",
+            "A numeric-looking text identifier was treated as a measurement");
 
     QTemporaryDir temp;
     QDir root(temp.path() + "/测试 run");
@@ -163,7 +216,9 @@ int main(int argc, char **argv)
     write(root.filePath("scripts/MAIN_SCRIPT_FOR_RESTART.morph"), "{}");
     write(
         root.filePath("log/views/iteration_000002.vtm"),
-        R"(<VTKFile><vtkMultiBlockDataSet><Block name="Part"><Block name="actuator"><Block name="BoundaryPart"/></Block></Block></vtkMultiBlockDataSet></VTKFile>)");
+        R"(<VTKFile><vtkMultiBlockDataSet><Block name="Part"><Block name="actuator"><Block name="BoundaryPart"/></Block></Block>
+        <Block name="Material"><Block name="body"><Block name="SIMP_BSPFieldMaterials"/></Block></Block>
+        </vtkMultiBlockDataSet></VTKFile>)");
     ResultsPage page;
     write(QDir(temp.path()).filePath("MAIN_SCRIPT_FOR_RESTART.morph"), "{}");
     require(page.openDirectory(temp.path()) && page.reset() && page.directory().isEmpty(),
@@ -183,11 +238,29 @@ int main(int argc, char **argv)
     auto iterations = page.findChild<QGroupBox *>("historyControls");
     auto stack = page.findChild<QStackedWidget *>("observationPages");
     require(slider && follow && curve && logText && options && iterations && stack, "Missing iteration controls");
-    require(options->count() == 4 && options->item(2)->text() == "Geometry: actuator [BoundaryPart]" &&
-                iterations->isHidden() && stack->currentIndex() == 0,
+    require(options->count() == 4 && options->item(2)->text() == "Design variables" && iterations->isHidden() &&
+                stack->currentIndex() == 0,
             "Unexpected metrics workspace");
+    auto *previous = page.findChild<QPushButton *>("historyPrevious");
+    auto *next = page.findChild<QPushButton *>("historyNext");
+    auto *table = page.findChild<QTableView *>("resultHistory");
+    require(previous && next && previous->isEnabled() && !next->isEnabled() && table,
+            "Iteration navigation must stop at the last row");
+    table->activated(table->model()->index(0, metric));
+    require(page.iteration() == 1 && !previous->isEnabled() && next->isEnabled() &&
+                curve->currentData() == "metrics.x,y.1" && curve->toolTip().contains("metrics.x,y.1"),
+            "Activating a numeric table cell did not select its curve and iteration");
+    page.findChild<HistoryPlot *>()->rowSelected(1);
+    require(page.iteration() == 2 && table->currentIndex() == table->model()->index(1, metric),
+            "Selecting the plotted iteration must reveal the matching table cell");
+    previous->click();
+    next->click();
+    require(page.iteration() == 2, "Step buttons did not move between committed rows");
+    write(root.filePath("log/extra.log"), "available");
     options->setCurrentRow(1);
-    require(stack->currentIndex() == 1 && iterations->isHidden(), "Log view must replace the metrics table");
+    require(stack->currentIndex() == 1 && iterations->isHidden() &&
+                page.findChild<QComboBox *>("resultLogFiles")->count() == 2,
+            "Opening logs must immediately refresh the file list");
     int analyses = 0;
     QObject::connect(&page, &ResultsPage::analysisRequested, [&analyses](const QString &, int) { ++analyses; });
     page.showCases();
@@ -241,6 +314,7 @@ int main(int argc, char **argv)
     require(plot && plot->save(root.filePath("chart.svg")) && plot->save(root.filePath("chart.png")),
             "Curve export failed");
     checkReadingPosition(root);
+    checkDesignRewind();
 
     const auto prefix = root.filePath("report");
     const auto folder = root.filePath("log/femodel&results");
@@ -284,8 +358,15 @@ int main(int argc, char **argv)
             "Preserve archived conditions and disabled-load model identity without overwriting earlier exports");
 
     {
+        write(folder + "/load_cases.json", R"(["case1","case2"])");
+        write(folder + "/result_case2_iter_1.tres", "second result");
+        write(root.filePath("log/views/iteration_000001.vtm"),
+              R"(<VTKFile><Block name="Part"><Block name="body"><Block name="BoundaryPart">
+              <DataSet name="surface_0" file="face.vtp"/></Block></Block></Block>
+              <Block name="Material"><Block name="body"><Block name="SIMP">
+              <DataSet name="mesh_0" file="density.vti"/></Block></Block></Block></VTKFile>)");
         Viewport viewport;
-        HistoryExport dialog(nullptr, &viewport, root.path(), 1, 2, false, {}, false);
+        HistoryExport dialog(nullptr, &viewport, root.path(), 1, 2, false, {"Part", "body"}, false);
         auto *format = dialog.findChild<QComboBox *>("animationFormat");
         auto *alpha = dialog.findChild<QCheckBox *>("transparentBackground");
         auto *legend = dialog.findChild<QCheckBox *>("showColorBar");
@@ -304,6 +385,31 @@ int main(int argc, char **argv)
                 "Without contours the legend must be unavailable independently of the axes and transparency");
         format->setCurrentIndex(format->findData("mp4"));
         require(!dialog.transparent() && !alpha->isChecked(), "MP4 must clear the GIF transparency setting");
+        auto *tabs = dialog.findChild<QTabWidget *>();
+        tabs->setCurrentIndex(1);
+        auto *mode = dialog.findChild<QComboBox *>("componentMode");
+        auto *component = dialog.findChild<QComboBox *>("exportComponent");
+        require(component && component->count() == 2 && mode && mode->currentData() == "all_surfaces",
+                "A material must not shadow the selected part with the same name");
+        component->setCurrentIndex(1);
+        require(mode->findData("voxel_obj") >= 0, "Missing material export options");
+        mode->setCurrentIndex(mode->findData("voxel_obj"));
+        tabs->setCurrentIndex(2);
+        auto *cases = dialog.findChild<QComboBox *>("inpCase");
+        auto *kind = dialog.findChild<QComboBox *>("inpKind");
+        require(kind && cases && cases->count() == 2, "Missing input deck options");
+        cases->setCurrentIndex(1);
+        kind->setCurrentIndex(1);
+        kind->setCurrentIndex(0);
+        tabs->setCurrentIndex(1);
+        require(mode->currentData() == "voxel_obj", "Changing export tabs lost the material format");
+        tabs->setCurrentIndex(2);
+        require(cases->currentText() == "case2", "Changing export tabs lost the chosen load case");
+        tabs->setCurrentIndex(1);
+        component->setCurrentIndex(0);
+        tabs->setCurrentIndex(0);
+        tabs->setCurrentIndex(1);
+        require(mode->currentData() == "all_surfaces", "Changing tabs selected the wrong component category");
     }
     const auto destination = root.filePath("playback.gif");
     Animation animation(destination, 10);

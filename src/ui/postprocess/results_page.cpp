@@ -78,6 +78,8 @@ namespace morphopt::ui
         auto timeline = new QHBoxLayout;
         m_previous = new QPushButton("◀");
         m_next = new QPushButton("▶");
+        m_previous->setObjectName("historyPrevious");
+        m_next->setObjectName("historyNext");
         m_previous->setFixedWidth(30);
         m_next->setFixedWidth(30);
         m_slider = new QSlider(Qt::Horizontal);
@@ -120,6 +122,7 @@ namespace morphopt::ui
         controls->addWidget(m_curveLabel);
         m_curve = new QComboBox;
         m_curve->setObjectName("historyCurve");
+        m_curve->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         controls->addWidget(m_curve, 1);
         panel->addLayout(controls);
         m_plot = new HistoryPlot(*m_history);
@@ -205,11 +208,27 @@ namespace morphopt::ui
                         select(m_history->rowCount() - 1);
                     }
                 });
-        connect(m_plot, &HistoryPlot::rowSelected, this, &ResultsPage::select);
+        connect(m_plot, &HistoryPlot::rowSelected, this,
+                [this](int row)
+                {
+                    select(row);
+                    m_table->setCurrentIndex(m_history->index(m_row, m_history->column(m_metric)));
+                });
+        connect(m_table, &QTableView::activated, this,
+                [this](const QModelIndex &index)
+                {
+                    const auto curve = m_curve->findData(m_history->key(index.column()));
+                    if (curve >= 0)
+                    {
+                        m_curve->setCurrentIndex(curve);
+                    }
+                    select(index.row());
+                });
         connect(m_curve, &QComboBox::currentIndexChanged, this,
                 [this]
                 {
                     m_metric = m_curve->currentData().toString();
+                    m_curve->setToolTip(m_curve->currentData(Qt::ToolTipRole).toString());
                     m_plot->setSelection(m_row, m_history->column(m_metric), m_chinese);
                 });
 
@@ -257,9 +276,19 @@ namespace morphopt::ui
         m_viewport->setLanguage(p_chinese);
         m_iterations->setTitle(p_chinese ? "迭代步" : "Iteration");
         m_curveLabel->setText(p_chinese ? "显示曲线" : "Display curve");
+        m_previous->setToolTip(p_chinese ? "上一个迭代步" : "Previous iteration");
+        m_next->setToolTip(p_chinese ? "下一个迭代步" : "Next iteration");
+        m_previous->setAccessibleName(m_previous->toolTip());
+        m_next->setAccessibleName(m_next->toolTip());
+        m_slider->setAccessibleName(m_iterations->title());
+        m_table->setToolTip(
+            p_chinese ? "双击单元格或按回车键可选择迭代步并查看相应数值的曲线。"
+                      : "Double-click a cell or press Enter to select its iteration and plot a numeric column.");
         m_export->setText(p_chinese ? "导出优化历史…" : "Export optimization history…");
-        m_export->setToolTip(p_chinese ? "导出 MP4、GIF、可更新组件或 Abaqus INP。"
-                                       : "Export MP4, GIF, design components or Abaqus INP files.");
+        m_export->setToolTip(
+            p_chinese ? "导出 MP4、GIF、可更新组件或 Abaqus INP。右键可导出指标表、曲线或当前步文件。"
+                      : "Export MP4, GIF, design components or Abaqus INP files. Right-click to export the metrics "
+                        "table, selected curve or saved files for this iteration.");
         m_follow->setText(p_chinese ? "自动跟踪最新" : "Follow latest");
         m_exportMenu->setTitle(m_export->text());
         m_csv->setText(p_chinese ? "优化指标表 (CSV)…" : "Metrics table (CSV)…");
@@ -286,8 +315,8 @@ namespace morphopt::ui
                             m_playback->stop();
                             m_follow->setChecked(false);
                         }
-                        m_previous->setEnabled(!pinned);
-                        m_next->setEnabled(!pinned);
+                        m_previous->setEnabled(!pinned && m_row > 0);
+                        m_next->setEnabled(!pinned && m_row + 1 < m_history->rowCount());
                         m_follow->setEnabled(!pinned);
                         m_slider->setEnabled(!pinned && m_history->rowCount());
                     });
@@ -402,6 +431,16 @@ namespace morphopt::ui
         if (m_history->rowCount() <= count)
         {
             m_displayed = -1;
+            // Resuming in place can reuse iteration numbers for different geometry.
+            m_viewport->invalidateResultCache();
+        }
+        if (count && !m_history->rowCount())
+        {
+            m_viewport->clear();
+            if (auto *analysis = qobject_cast<AnalysisPage *>(m_analysis))
+            {
+                analysis->clearResult();
+            }
         }
         syncFields();
         syncOptions();
@@ -416,7 +455,10 @@ namespace morphopt::ui
         {
             if (m_history->numeric(c))
             {
-                m_curve->addItem(m_history->headerData(c, Qt::Horizontal).toString(), m_history->key(c));
+                const auto label = m_history->headerData(c, Qt::Horizontal).toString();
+                const auto key = m_history->key(c);
+                m_curve->addItem(label, key);
+                m_curve->setItemData(m_curve->count() - 1, label == key ? key : label + "\n" + key, Qt::ToolTipRole);
             }
         }
         if (m_curve->count())
@@ -425,6 +467,7 @@ namespace morphopt::ui
             m_metric = m_curve->currentData().toString();
         }
         m_curve->setEnabled(m_curve->count() > 0);
+        m_curve->setToolTip(m_curve->currentData(Qt::ToolTipRole).toString());
         m_plot->setSelection(m_row, m_history->column(m_metric), m_chinese);
         auto header = m_table->horizontalHeader();
         constexpr std::array widths{96, 128, 168, 220, 280};
@@ -442,11 +485,10 @@ namespace morphopt::ui
         const QSignalBlocker guard(m_options);
         m_options->clear();
         int current = 0;
-        const auto add = [&](const QString &label, const QString &key, const QString &name = {})
+        const auto add = [&](const QString &label, const QString &key)
         {
             auto item = new QListWidgetItem(label, m_options);
             item->setData(Qt::UserRole, key);
-            item->setData(Qt::UserRole + 1, name);
             if (key == m_selection)
             {
                 current = m_options->count() - 1;
@@ -462,27 +504,17 @@ namespace morphopt::ui
             if (view.open(QIODevice::ReadOnly))
             {
                 QXmlStreamReader xml(&view);
-                QStringList blocks;
                 while (!xml.atEnd())
                 {
                     xml.readNext();
-                    if (xml.name() != u"Block")
+                    if (xml.isStartElement() && xml.name() == u"Block")
                     {
-                        continue;
-                    }
-                    if (xml.isStartElement())
-                    {
-                        blocks.append(xml.attributes().value("name").toString());
-                        if (blocks.size() == 3 && (blocks[0] == "Part" || blocks[0] == "Material"))
+                        const auto name = xml.attributes().value("name");
+                        if (name == u"Part" || name == u"Material")
                         {
-                            const auto group = blocks[0] == "Part" ? (m_chinese ? "几何：" : "Geometry: ")
-                                                                   : (m_chinese ? "材料：" : "Materials: ");
-                            add(group + blocks[1] + " [" + blocks[2] + "]", blocks[0] + "/" + blocks[1], blocks[1]);
+                            add(m_chinese ? "设计变量" : "Design variables", "design");
+                            break;
                         }
-                    }
-                    else if (xml.isEndElement() && !blocks.isEmpty())
-                    {
-                        blocks.removeLast();
                     }
                 }
             }
@@ -509,15 +541,19 @@ namespace morphopt::ui
             m_playback->stop();
         }
         const auto cases = key == "cases";
-        const auto component = key.contains('/');
-        m_iterations->setVisible(cases || component);
+        const auto design = key == "design";
+        m_iterations->setVisible(cases || design);
         if (cases && m_analysis)
         {
             m_stack->setCurrentWidget(m_analysis);
         }
         else
         {
-            m_stack->setCurrentIndex(component ? 2 : (key == "logs" ? 1 : 0));
+            m_stack->setCurrentIndex(design ? 2 : (key == "logs" ? 1 : 0));
+        }
+        if (changed && key == "logs")
+        {
+            m_log->refresh(m_directory);
         }
         if (!changed && m_displayed == iteration())
         {
@@ -528,9 +564,8 @@ namespace morphopt::ui
         {
             emit analysisRequested(m_directory, m_displayed);
         }
-        if (component && m_displayed > 0)
+        if (design && m_displayed > 0)
         {
-            m_viewport->setResultComponent(item->data(Qt::UserRole + 1).toString());
             m_viewport->showResult(m_directory, m_displayed);
         }
     }
@@ -553,6 +588,8 @@ namespace morphopt::ui
         m_animation->setEnabled(count);
         m_files->setEnabled(count);
         m_slider->setEnabled(count && !m_pinned);
+        m_previous->setEnabled(!m_pinned && m_row > 0);
+        m_next->setEnabled(!m_pinned && m_row + 1 < count);
         m_plot->setSelection(m_row, m_history->column(m_metric), m_chinese);
         displaySelection();
         emit selectionChanged(m_directory, iteration());
@@ -676,7 +713,7 @@ namespace morphopt::ui
             return;
         }
         HistoryExport dialog(this, scene, m_directory, iteration(), lastIteration(), m_chinese,
-                             m_options->currentItem()->data(Qt::UserRole + 1).toString(),
+                             m_selection == "design" ? scene->selectedComponentPath() : QStringList{},
                              analysis && !analysis->hasVisibleCase());
         QTemporaryDir workspace;
         if (analysis && !workspace.isValid())

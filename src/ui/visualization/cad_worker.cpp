@@ -24,7 +24,6 @@
 #include <numbers>
 #include <numeric>
 #include <set>
-#include <span>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -34,31 +33,8 @@ namespace morphopt::ui
 {
     namespace
     {
+        using gmsh::Buffer;
         using gmsh::call;
-
-        // The Gmsh C API allocates every output vector, including the nested boolean maps.
-        template <class T> struct Buffer
-        {
-            T *data = nullptr;
-            size_t size = 0;
-            Buffer() = default;
-            Buffer(const Buffer &) = delete;
-            Buffer &operator=(const Buffer &) = delete;
-            ~Buffer()
-            {
-                if (data)
-                {
-                    if constexpr (std::is_pointer_v<T>)
-                    {
-                        for (const auto entry : std::span(data, size))
-                        {
-                            gmshFree(entry);
-                        }
-                    }
-                    gmshFree(data);
-                }
-            }
-        };
 
         QByteArray readFile(const QString &path)
         {

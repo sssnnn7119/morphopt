@@ -15,7 +15,9 @@
 #include <QFile>
 #include <QLabel>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QMenu>
 #include <QPlainTextEdit>
@@ -60,6 +62,7 @@ namespace
 int main(int argc, char **argv)
 {
     using namespace morphopt::ui;
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     QTemporaryDir root;
     check(root.isValid() && argc == 2, "Expected an example and a temporary workspace");
@@ -112,7 +115,33 @@ int main(int argc, char **argv)
                 }
                 if (workspace)
                 {
+                    auto *layers = visible<QTableWidget>(dialog, "layers");
+                    layers->item(0, 1)->setText("3");
+                    kind = visible<QComboBox>(dialog, "objectiveKind");
                     kind->setCurrentIndex(kind->findData("workspace_plane"));
+                    auto *channels = visible<QListWidget>(dialog, "workspaceChannels");
+                    check(channels->count() == 3, "Missing workspace channels");
+                    channels->item(2)->setCheckState(Qt::Checked);
+                    check(channels->item(2)->checkState() == Qt::Unchecked, "Allowed too many workspace drives");
+                    channels->item(0)->setCheckState(Qt::Unchecked);
+                    channels->item(2)->setCheckState(Qt::Checked);
+                    kind = visible<QComboBox>(dialog, "objectiveKind");
+                    kind->setCurrentIndex(kind->findData("workspace_space"));
+                    kind = visible<QComboBox>(dialog, "objectiveKind");
+                    kind->setCurrentIndex(kind->findData("workspace_plane"));
+                    channels = visible<QListWidget>(dialog, "workspaceChannels");
+                    check(channels->item(0)->checkState() == Qt::Unchecked, "Lost drive order on dimension change");
+                    auto *renamed = layers->cellWidget(0, 7)->findChild<QLineEdit *>("channel1");
+                    renamed->setText("4");
+                    emit renamed->textEdited("4");
+                    layers->item(0, 1)->setText("");
+                    check(!create->isEnabled(), "Missing cavity count must prevent generation");
+                    layers->item(0, 1)->setText("3");
+                    check(layers->cellWidget(0, 7)->findChild<QLineEdit *>("channel1")->text() == "4",
+                          "Clearing the cavity count lost a channel");
+                    channels = visible<QListWidget>(dialog, "workspaceChannels");
+                    check(channels->item(1)->checkState() == Qt::Checked &&
+                              channels->item(0)->checkState() == Qt::Checked, "Stale drive after channel change");
                     auto *pressure = visible<QDoubleSpinBox>(dialog, "workspace_pressure_kpa");
                     pressure->setValue(125.5);
                     auto *order = visible<QSpinBox>(dialog, "gauss_order");
@@ -153,6 +182,7 @@ int main(int argc, char **argv)
                        []
                        {
                            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                           check(dialog, "Missing save dialog");
                            dialog->selectNameFilter("NumPy (*.npz)");
                            emit dialog->filterSelected("NumPy (*.npz)");
                            static_cast<QDialog *>(dialog)->accept();
@@ -165,7 +195,7 @@ int main(int argc, char **argv)
                            [reply]
                            {
                                auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-                               check(dialog && dialog->detailedText() == "load_B\nload_A" &&
+                               check(dialog && dialog->button(reply) && dialog->detailedText() == "load_B\nload_A" &&
                                          dialog->defaultButton() == dialog->button(QMessageBox::No),
                                      "Case cleanup must preserve order and offer to keep cases");
                                dialog->button(reply)->click();
@@ -185,8 +215,10 @@ int main(int argc, char **argv)
     check(!errors.empty(), "Expected blank task diagnostics");
     for (auto *button : window.findChildren<QToolButton *>())
     {
-        if (button->text().endsWith(" 个问题"))
+        if (button->objectName() == "modelProblems")
         {
+            check(button->text().contains(errors.first().second) && button->toolTip().contains(errors.first().second),
+                  "The problem button must show the first diagnostic");
             button->click();
         }
     }
@@ -199,6 +231,7 @@ int main(int argc, char **argv)
     emit list->itemClicked(entry, 1);
     check(tree->currentItem()->data(0, Qt::UserRole) == pointer, "Problem did not select the matching tree path");
 
+    check(tree->currentItem()->toolTip(0).contains(entry->text(1)), "Missing problem hint on the model tree");
     window.loadDefinition(QString::fromLocal8Bit(argv[1]));
     auto *run = window.findChild<QPushButton *>("primary");
     check(run && !run->isEnabled() && run->toolTip().contains("MORPHOPT_EXECUTABLE") && editor->issues().isEmpty(),
@@ -359,4 +392,164 @@ def objective(
         cardMenu |= actionLabels(menu) == QStringList{"基本体", "布尔运算", "变换", "导入 STEP"};
     }
     check(cardMenu, "Incorrect CAD feature picker order");
+    cad.selectPath(definition::section(cad.document(), "materials"));
+    app.processEvents();
+    for (const auto &key : {"part_name", "material_model"})
+    {
+        const auto *selection = visible<QComboBox>(&cad, key);
+        check(selection && !selection->currentText().isEmpty() &&
+                  selection->width() >= selection->fontMetrics().horizontalAdvance(selection->currentText()) + 16,
+              "Material selection must show the selected value and the dropdown arrow");
+    }
+
+    const auto objectivePath = definition::section(cad.document(), "objective");
+    const auto legacyTask = definition::put(cad.document(), objectivePath + "/params/objective_terms",
+                                            QJsonArray{QJsonObject{{"type", "custom_loss"}, {"body", "return 123"}}});
+    cad.setDocument(legacyTask, directory.absolutePath());
+    cad.selectPath(objectivePath);
+    app.processEvents();
+    auto *legacy = visible<QPlainTextEdit>(&cad, "legacyCallback");
+    check(legacy && legacy->isReadOnly() && legacy->toPlainText() == "return 123" &&
+              cad.issues().join(" ").contains("旧版 Python 目标"),
+          "Legacy callbacks must be readable and flagged for migration");
+
+    DefinitionEditor history;
+    history.resize(1024, 720);
+    history.show();
+    history.selectPath("/root");
+    app.processEvents();
+    auto *line = visible<QLineEdit>(&history, "label");
+    auto *model = history.findChild<QTreeWidget *>("modelTree");
+    const auto press = [](QWidget *target, Qt::Key key, Qt::KeyboardModifiers mods, const QString &text = {})
+    {
+        QKeyEvent event(QEvent::KeyPress, key, mods, text);
+        QApplication::sendEvent(target, &event);
+    };
+    line->setFocus();
+    line->end(false);
+    press(line, Qt::Key_A, Qt::NoModifier, "a");
+    press(line, Qt::Key_B, Qt::NoModifier, "b");
+    const auto first = line->text();
+    check(history.historySize() == 2 && first.endsWith("ab"), "Typing was not grouped into one edit");
+    press(line, Qt::Key_Return, Qt::NoModifier);
+    press(line, Qt::Key_C, Qt::NoModifier, "c");
+    check(history.historySize() == 3 && history.document()["label"] == first + "c", "Return did not finish editing");
+    press(model, Qt::Key_Z, Qt::ControlModifier);
+    check(history.document()["label"] == first && history.findChild<QToolButton *>("redoEdit")->isEnabled(),
+          "The tree must undo one document edit");
+    line = visible<QLineEdit>(&history, "label");
+    line->setFocus();
+    line->end(false);
+    press(line, Qt::Key_D, Qt::NoModifier, "d");
+    press(line, Qt::Key_Z, Qt::ControlModifier);
+    check(line->isUndoAvailable() == false && line->isRedoAvailable() && line->text() == first &&
+              history.document()["label"] == first, "Local undo must take precedence");
+
+    // A cleared case must lead to a repairable diagnostic on the retained term.
+    {
+        using namespace definition;
+        auto task = readTask(directory.filePath("03_bending_actuator.morph")).document;
+        const auto objective = section(task, "objective") + "/params";
+        const auto casePath = section(task, "steps") + "/params/step_values/load_case_1";
+        const auto termPath = objective + "/objective_terms/0";
+        const QJsonObject term{{"type", "displacement"}, {"step_name", "load_case_1"},
+                               {"component", "ry"}, {"reference_point_name", "RP_1"}};
+        task = put(task, objective, QJsonObject{{"objective_terms", QJsonArray{term}}});
+        history.setDocument(task, directory.absolutePath());
+        check(history.issues().isEmpty(), "Invalid load case fixture");
+        const auto deleteCard = [&](const QString &path)
+        {
+            history.selectPath(path);
+            auto *card = visible<QWidget>(&history, path);
+            for (auto *button : card->findChildren<QToolButton *>())
+            {
+                if (button->property("actionRole") == "danger")
+                {
+                    check(button->isEnabled(), "Deletion of the last item is disabled");
+                    button->click();
+                    return;
+                }
+            }
+            throw std::runtime_error("Missing deletion control");
+        };
+        QTimer::singleShot(0, &history, []
+                           {
+                               auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                               check(dialog && dialog->button(QMessageBox::No), "Missing keep-objectives choice");
+                               dialog->button(QMessageBox::No)->click();
+                           });
+        deleteCard(casePath);
+        const auto flagged = [&]
+        {
+            const auto issues = history.diagnostics();
+            return issues.size() == 1 && issues.first().first == termPath;
+        };
+        check(flagged() && get(history.document(), termPath + "/step_name") == "",
+              "Deleting a case left a runnable or uneditable displacement objective");
+        history.undo();
+        check(history.issues().isEmpty() && get(history.document(), casePath).isObject(),
+              "Undo must restore both the load case and its references");
+        history.redo();
+        history.selectPath(termPath);
+        auto *cases = visible<QComboBox>(&history, "step_name");
+        cases->setCurrentIndex(cases->findData("load_case_2"));
+        check(history.issues().isEmpty(), "Selecting a valid case did not repair the objective");
+        auto *dof = visible<QComboBox>(&history, "component");
+        dof->setCurrentIndex(0);
+        check(flagged(), "Clearing the displacement component must prevent launching");
+        history.setDocument(put(task, termPath + "/step_name", QJsonValue::Null), directory.absolutePath());
+        check(flagged(), "A null load case bypassed validation");
+
+        for (const auto &path : {section(task, "materials") + "/children/0",
+                                 section(task, "geometry") + "/children/0/children/0"})
+        {
+            history.setDocument(task, directory.absolutePath());
+            const auto kind = get(task, path)["kind"].toString();
+            check(kind == "material" || kind == "instance", "Unexpected deletion fixture");
+            deleteCard(path);
+            check(names(history.document(), kind).isEmpty() && !history.issues().isEmpty(),
+                  "Deleting the last item must expose missing definitions");
+            history.undo();
+            check(history.document() == task && history.issues().isEmpty(),
+                  "Undo did not restore the deleted item and its references");
+        }
+    }
+
+    auto taskWithJoint = DefinitionEditor::blankDocument();
+    taskWithJoint = definition::put(taskWithJoint, definition::section(taskWithJoint, "loads") + "/children",
+                                    QJsonArray{definition::node("fea_component", "joint", "SingleDoFJoint")});
+    history.setDocument(taskWithJoint, root.path());
+    history.selectName("load_case_1");
+    auto *input = visible<QLineEdit>(&history, "1");
+    emit input->textEdited("2.5");
+    const auto values = definition::get(history.document(), definition::section(taskWithJoint, "steps") +
+                                                              "/params/step_values/load_case_1/joint").toArray();
+    check(values.size() == 10 && values[0] == 1. && values[1] == 2.5 && values.last() == 1.,
+          "A single edit zeroed unrelated joint defaults");
+    const auto issueCount = history.issues().size();
+    emit input->textEdited("-");
+    check(input->property("invalid").toBool() && history.issues().size() == issueCount + 1,
+          "Uncommitted input must appear in the problem list");
+    emit input->textEdited("2.5");
+    check(history.issues().size() == issueCount, "Fixing an input left a stale diagnostic");
+
+    auto twoParts = readTask(QString::fromLocal8Bit(argv[1])).document;
+    const auto geometry = definition::section(twoParts, "geometry") + "/children";
+    auto parts = definition::get(twoParts, geometry).toArray();
+    auto second = parts.first().toObject();
+    second["name"] = "second";
+    parts.append(second);
+    history.setDocument(definition::put(twoParts, geometry, parts), directory.absolutePath());
+    history.selectName("surface_0_All", "second");
+    auto *picked = model->currentItem();
+    check(picked && picked->parent() && picked->parent()->data(0, Qt::UserRole + 1) == "second",
+          "Picking a surface selected the first part with a matching name");
+    history.selectPath(definition::section(twoParts, "solver"));
+    auto *count = visible<QLineEdit>(&history, "workerCount");
+    const auto before = history.issues().size();
+    count->setText("0");
+    emit count->editingFinished();
+    check(history.issues().size() == before + 1 && count->text() == "0", "Invalid worker count was silently reset");
+    count->setText("1");
+    check(history.issues().size() == before, "Correcting worker count must re-enable assignment");
 }

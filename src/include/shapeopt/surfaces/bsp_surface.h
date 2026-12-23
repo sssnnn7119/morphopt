@@ -55,6 +55,18 @@ namespace morphopt
         at::Tensor m_controls;         ///< CPU double control points with shape [rows * columns, 3].
         at::Tensor m_initial_controls; ///< Projected initial positions for fairness compensation.
 
+        /// Read a clamped, circumferentially periodic control net from an NPZ archive.
+        ///
+        /// @param[in] p_name Part-local name in surface order.
+        /// @param[in] p_updatable Include control points in shape updates.
+        /// @param[in] p_path Initial surface file written by save().
+        /// @param[in] p_seed_size Sampling spacing. The archive determines the control grid and degree.
+        /// @return Capped surface with the imported net as its initial design.
+        [[nodiscard]] static std::unique_ptr<BspSurface> initialize_from_file(const std::string &p_name,
+                                                                              bool p_updatable,
+                                                                              const std::filesystem::path &p_path,
+                                                                              double p_seed_size);
+
         /// Construct a cylindrical control net with an optional radial perturbation.
         ///
         /// @param[in] p_name Surface registration name.
@@ -80,12 +92,12 @@ namespace morphopt
 
         /// Collect the boundary nodes of the bottom and head caps.
         ///
-        /// @return Volume indices of each end ring followed by its center.
+        /// @return Sorted volume indices of the two complete end faces.
         [[nodiscard]] Caps cap_nodes() const override;
 
         /// Count the points in the periodic control net.
         ///
-        /// @return Number of distinct control points, excluding sampled cap centers.
+        /// @return Number of distinct control points, excluding mesh vertices.
         [[nodiscard]] int64_t control_count() const override { return this->m_controls.size(0); }
 
         /// Copy the accepted control coordinates.
@@ -98,7 +110,7 @@ namespace morphopt
         /// @param[in] p_points CPU double coordinates in axial row order.
         void set_control_points(const at::Tensor &p_points) override { this->m_controls = p_points; }
 
-        /// Evaluate the side and the two cap centers on the volume sampling grid.
+        /// Evaluate matched side nodes while preserving the meshed end caps.
         ///
         /// @param[in] p_controls Differentiable control points in axial row order.
         /// @return Physical coordinates in boundary node order.
@@ -110,10 +122,11 @@ namespace morphopt
         /// @return Unit normals in boundary node order.
         [[nodiscard]] at::Tensor node_normals(const at::Tensor &p_controls) const override;
 
-        /// Initialize or restore the control net, then sample the current boundary on each refresh.
+        /// Mesh the closed BRep and match the side nodes to the current control net.
         ///
         /// @param[in] p_checkpoint Optional NPZ control net for the first initialization.
-        void reinitialize(const std::filesystem::path &p_checkpoint = {}) override;
+        /// @param[in] p_mesh_size FE boundary spacing, defaulting to the initial control spacing.
+        void reinitialize(const std::filesystem::path &p_checkpoint = {}, double p_mesh_size = 0.) override;
 
         /// Adopt the source topology and transform its reference and current control nets.
         ///
@@ -151,9 +164,11 @@ namespace morphopt
 
         static constexpr int m_guard = 5;         ///< Number of rows with fixed axial coordinates at either end.
         std::vector<BspConstraint> m_constraints; ///< Projections in registration order.
-        at::Tensor m_indices, m_weights;          ///< Fixed sampling stencils for the volume boundary.
+        Caps m_caps;                              ///< End faces in local mesh order, including both rims.
+        at::Tensor m_side_ids;                    ///< Local rows participating in the design map.
+        Basis m_side_basis;                       ///< Position and first derivatives at matched side parameters.
 
-        /// Refresh the physical boundary vertices from the accepted control net.
-        void sample_nodes();
+        /// Match boundary nodes to the periodic spline and bind the two independent end selections.
+        void match_coordinates();
     };
 }

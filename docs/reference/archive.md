@@ -22,7 +22,7 @@
 | 路径 | 数据 |
 | --- | --- |
 | `scripts/MAIN_SCRIPT_FOR_RESTART.morph` | 文件任务的有效定义，续算使用该副本 |
-| `scripts/morphopt_assets/` | 任务直接引用的 Python、INP、STL 和 STEP 资产 |
+| `scripts/morphopt_assets/` | 任务直接引用的 Python、INP、STL、STEP 文件及 CPGEO 曲面、BSP 曲面和 SIMP 材料场初始文件 |
 | `scripts/native_task.txt` | C++ 编译任务的标签，续算使用对应算例程序 |
 | `log/history_record.csv` | 每次完整迭代一行，末行决定默认续算起点 |
 | `log/morphopt.log`、`log/torchfea.log` | 优化与有限元求解日志 |
@@ -43,12 +43,12 @@
 | --- | --- |
 | `iteration` | 已完成的迭代步号 |
 | `objective` | 当前平衡状态下的物理目标值 |
-| `metrics` | JSON 对象，含命名指标和 `objective_0` 等目标贡献 |
+| `metrics` | JSON 对象，含命名指标和 `objective_0` 等目标指标 |
 | `time` | JSON 对象，`init`、`fea`、`sens`、`update` 分别记录模型准备、静力求解、灵敏度和更新耗时，单位为秒 |
 | `num_elements`、`num_nodes` | 当前模型的单元数与节点数 |
 | `optimizers` | 各更新器提供的历史数据，字段随更新器和策略而定 |
 
-以下片段接收 Python 启动器返回的 `run_dir`，读取每步的目标值、第一项目标贡献和求解时间。先用 CSV 解析器处理引号和逗号，再解码嵌套 JSON。
+以下片段接收 Python 启动器返回的 `run_dir`，读取每步的目标值、第一项目标指标和求解时间。先用 CSV 解析器处理引号和逗号，再解码嵌套 JSON。
 
 ```python
 import csv

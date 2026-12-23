@@ -1,10 +1,12 @@
 #include "definition_editor.h"
 #include "../model/definition.h"
+#include "codesign/offset_limits.h"
 
 #include <QComboBox>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QScrollArea>
@@ -49,20 +51,8 @@ namespace morphopt::ui
             return paths;
         }
 
-        QJsonObject targetPart(const QJsonObject &doc, const QString &path)
+        QJsonObject targetPart(const QJsonObject &doc, const QString &target)
         {
-            const auto config = get(doc, path);
-            auto target = config["part_name"].toString();
-            if (config["material_name"].isString())
-            {
-                for (const QJsonValue entry : get(doc, section(doc, "materials") + "/children").toArray())
-                {
-                    if (entry["name"] == config["material_name"])
-                    {
-                        target = entry["params"]["part_name"].toString();
-                    }
-                }
-            }
             for (const QJsonValue entry : get(doc, section(doc, "geometry") + "/children").toArray())
             {
                 if (entry["name"] == target)
@@ -73,19 +63,6 @@ namespace morphopt::ui
             return {};
         }
 
-        QStringList surfaces(const QJsonObject &part)
-        {
-            QStringList types;
-            for (const QJsonValue entry : part["children"].toArray())
-            {
-                if (entry["kind"] == "surface")
-                {
-                    types.append(typeName(entry.toObject()));
-                }
-            }
-            return types;
-        }
-
         QString familyOf(const QString &key)
         {
             if (key == "symmetry_constraints")
@@ -94,6 +71,17 @@ namespace morphopt::ui
             }
             return key == "constraints" ? "penalty_term" : "objective_term";
         }
+    }
+
+    void DefinitionEditor::addUpdater(const QString &target, bool material)
+    {
+        const auto path = section(m_document, "updater") + (material ? "/params/materials" : "/params/geometry");
+        auto configs = get(m_document, path).toArray();
+        auto config = updaterDefaults(material, targetPart(m_document, target));
+        config[material ? "material_name" : "part_name"] = target;
+        configs.append(config);
+        commit(put(m_document, path, configs), t("Add updater", "添加优化器"),
+               child(path, QString::number(configs.size() - 1)));
     }
 
     void DefinitionEditor::updaterTargets(QMenu *menu)
@@ -117,6 +105,29 @@ namespace morphopt::ui
         const auto key = path.section('/', -1);
         const auto family = familyOf(key);
         const auto rules = key == "symmetry_constraints";
+        const auto part = targetPart(m_document, get(m_document, path.section('/', 0, -2) + "/part_name").toString());
+        const auto types = surfaceTypes(part);
+        const auto append = [this, path, family, count = types.size()](const QStringList &names, const QString &title)
+        {
+            auto terms = get(m_document, path).toArray();
+            const auto first = terms.size();
+            for (const auto &type : names)
+            {
+                terms.append(updaterItem(family, type, count));
+            }
+            commit(put(m_document, path, terms), title, child(path, QString::number(first)));
+        };
+        QStringList missing;
+        if (key == "constraints" && !material && typeName(part) == "OffsetBoundaryPart")
+        {
+            missing = missingOffsetPenalties(get(m_document, path).toArray());
+            if (missing == offsetPenalties)
+            {
+                const auto caption = t("Add both offset constraints", "补齐两项偏置约束");
+                menu->addAction(caption, this, [append, caption] { append(offsetPenalties, caption); });
+                menu->addSeparator();
+            }
+        }
         for (const QJsonValue name : spec("ordered", family)["keys"].toArray())
         {
             const auto type = name.toString();
@@ -125,7 +136,7 @@ namespace morphopt::ui
                 QStringList{"Sensitivity", "QuadraticSensitivity", "DensityFieldMinimize", "MinValue", "MaxValue",
                             "VolFrac"}
                     .contains(type);
-            if (meta["hidden"].toBool() || (!rules && density != material))
+            if ((offsetPenalties.contains(type) && !missing.contains(type)) || (!rules && density != material))
             {
                 continue;
             }
@@ -133,31 +144,6 @@ namespace morphopt::ui
             menu->addAction(title, this,
                             [=, this]
                             {
-                                const auto part = targetPart(m_document, path.section('/', 0, -2));
-                                const auto types = surfaces(part);
-                                auto params = defaults(family, type);
-                                if (type == "Distance")
-                                {
-                                    QJsonArray matrix, row;
-                                    for (int i = 0; i < types.size(); ++i)
-                                    {
-                                        row.append(2.5);
-                                    }
-                                    for (int i = 0; i < types.size(); ++i)
-                                    {
-                                        matrix.append(row);
-                                    }
-                                    params["min_distance"] = matrix;
-                                }
-                                if (type == "VolFrac")
-                                {
-                                    const auto sets = partSets(part, m_base);
-                                    if (sets.elements.size() == 1)
-                                    {
-                                        params["elementname"] = sets.elements.first();
-                                    }
-                                }
-                                QJsonObject item{{"type", type}, {"params", params}};
                                 if (rules)
                                 {
                                     const auto prefix = type.startsWith("Bsp") ? "bsp_" : "cpgeo_";
@@ -176,16 +162,8 @@ namespace morphopt::ui
                                                                  t("No compatible surface", "没有兼容的曲面"));
                                         return;
                                     }
-                                    item["surface_index"] = QJsonValue::Null;
-                                    if (related)
-                                    {
-                                        item["related_surface_index"] = QJsonValue::Null;
-                                    }
                                 }
-                                auto terms = get(m_document, path).toArray();
-                                terms.append(item);
-                                commit(put(m_document, path, terms), t("Add ", "添加 ") + title,
-                                       child(path, QString::number(terms.size() - 1)));
+                                append({type}, t("Add ", "添加 ") + title);
                             });
         }
     }
@@ -251,7 +229,16 @@ namespace morphopt::ui
                     {
                         if (index >= 0)
                         {
-                            change(path + "/" + fieldName, choose->itemData(index).toString(), true);
+                            const auto name = choose->itemData(index).toString();
+                            auto next = get(m_document, path).toObject();
+                            next[fieldName] = name;
+                            if (!material)
+                            {
+                                next["constraints"] =
+                                    retargetPenalties(next.value("constraints").toArray(),
+                                                      targetPart(m_document, current), targetPart(m_document, name));
+                            }
+                            change(path, next, true);
                         }
                     });
             form->addRow(material ? t("Target material", "目标材料") : t("target Part", "目标 Part"), choose);
@@ -310,8 +297,8 @@ namespace morphopt::ui
                                    list);
         updaterOptions(options, target, material);
         const auto terms = config[key].toArray();
-        const auto part = targetPart(m_document, path);
-        const auto types = surfaces(part);
+        const auto part = targetPart(m_document, config["part_name"].toString());
+        const auto types = surfaceTypes(part);
         for (int i = 0; i < terms.size(); ++i)
         {
             const auto id = target + "/" + QString::number(i);
@@ -371,25 +358,40 @@ namespace morphopt::ui
                           t("Minimum distance matrix min_distance [[i][j]]", "最小距离矩阵 min_distance [[i][j]]"),
                           {{"type", "mat"}, {"size", static_cast<int>(types.size())}});
                 }
-                else if (type == "VolFrac")
-                {
-                    for (const QJsonValue entry : spec(family, type)["fields"].toArray())
-                    {
-                        auto info = entry.toObject();
-                        if (entry["key"] == "elementname")
-                        {
-                            auto elements = partSets(part, m_base).elements;
-                            elements.prepend("");
-                            info["choices"] = QJsonArray::fromStringList(elements);
-                        }
-                        field(params, id + "/params/" + entry["key"].toString(), label(entry["label"]), info);
-                    }
-                }
                 else
                 {
                     objectFields(params, id + "/params", family, type);
                 }
                 column->addLayout(params);
+                const auto thickness = part["params"]["shell_thickness"].toDouble();
+                if (type == "InwardCurvatureRadius")
+                {
+                    auto *limits = new QLabel;
+                    limits->setObjectName("offsetLimits");
+                    limits->setWordWrap(true);
+                    const auto refreshLimits = [this, id, thickness, limits]
+                    {
+                        const auto values = get(m_document, id + "/params");
+                        const auto radius =
+                            inward_radius(thickness, values["margin"].toDouble(), values["margin_ratio"].toDouble());
+                        limits->setText(t("Offset %1 · Minimum radius %2 · Maximum inward curvature %3",
+                                          "偏置厚度 %1 · 最小曲率半径 %2 · 向内曲率上限 %3")
+                                            .arg(thickness)
+                                            .arg(radius)
+                                            .arg(1. / radius));
+                    };
+                    connect(this, &DefinitionEditor::documentChanged, limits, refreshLimits);
+                    refreshLimits();
+                    column->addWidget(limits);
+                }
+                else if (type == "OffsetSurfaceMinThickness")
+                {
+                    auto *distance = card->findChild<QLineEdit *>("min_distance");
+                    distance->setClearButtonEnabled(true);
+                    distance->setPlaceholderText(
+                        t("Automatic · %1 (2 × offset thickness)", "自动 · %1（偏置厚度的 2 倍）")
+                            .arg(numberText(offset_clearance(thickness))));
+                }
             }
             trackCard(card, id);
             list->addWidget(card);

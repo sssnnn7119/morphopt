@@ -1,10 +1,11 @@
 #include "shapeopt/surfaces/cpgeo_surface.h"
 
 #include "shapeopt/surfaces/base_constraints.h"
+#include "utils/cpgeo_caps.h"
+#include "utils/gmsh.h"
 #include "utils/validation.h"
 
 #include <ATen/ATen.h>
-#include <libqhull_r/qhull_ra.h>
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +42,18 @@ namespace morphopt
                             "Invalid control mesh array");
             return {p_values.data_ptr<T>(), static_cast<size_t>(p_values.numel())};
         }
+    }
+
+    std::unique_ptr<CPGEOSurface> CPGEOSurface::initialize_from_file(const std::string &p_name, bool p_updatable,
+                                                                     const std::filesystem::path &p_path,
+                                                                     double p_seed_size)
+    {
+        detail::require(p_seed_size > 0, "CPGEO sampling spacing must be positive");
+        auto surface = std::unique_ptr<CPGEOSurface>(new CPGEOSurface(p_name, p_updatable, p_seed_size));
+        surface->m_model.emplace(cpgeo::api::CPGEO::load(p_path));
+        surface->m_snapshot = surface->m_model->snapshot();
+        surface->m_disks = detail::cpgeo_caps(*surface->m_snapshot);
+        return surface;
     }
 
     std::unique_ptr<CPGEOSurface> CPGEOSurface::initialize_sphere(const std::string &p_name, bool p_updatable,
@@ -87,34 +100,54 @@ namespace morphopt
                                                                     double p_perturbation, bool p_fixed)
     {
         detail::require(p_radius > 0 && p_length > 0 && p_seed > 0, "Invalid cylinder dimensions");
+        const double cap = p_fixed ? 0. : p_radius;
+        const double barrel = p_length - 2 * cap;
+        detail::require(barrel >= 0., "A cylinder with hemispherical ends requires length >= 2 * r0. "
+                                      "Increase the length or reduce the radius.");
+        // Keep enough samples on each hemisphere for reconstruction after symmetry reduction.
+        if (!p_fixed)
+        {
+            p_seed = std::min(p_seed, p_radius / 3.);
+        }
         auto surface = std::unique_ptr<CPGEOSurface>(new CPGEOSurface(p_name, p_updatable, p_seed));
         const double tau = 2 * std::numbers::pi;
-        const int n = std::max(3, int(std::nearbyint(tau * p_radius / p_seed)));
-        const int layers = std::max(1, int(std::nearbyint(p_length / p_seed)));
+        const int rings = std::max(1, int(std::nearbyint(p_radius / p_seed)));
+        const int n = 6 * rings;
+        // Round caps use meridian arc length. A sphere or a sub-spacing barrel shares one waist ring.
+        const int cap_rings = p_fixed ? rings : int(std::nearbyint(.5 * std::numbers::pi * cap / p_seed));
+        const int layers = std::max(p_fixed ? 1 : 0, int(std::nearbyint(barrel / p_seed)));
         auto &points = surface->m_initial.m_vertices;
         auto &faces = surface->m_initial.m_faces;
-        const auto rings = std::max(1, int(std::nearbyint(p_radius / p_seed)));
-        const auto point_count = size_t(n) * (layers + 1 + rings) + 2;
+        const auto point_count = size_t(n) * (layers + 1 + cap_rings) + 2;
         points.reserve(point_count);
         faces.reserve(2 * point_count - 4);
         auto ring = [&](double p_z, double p_r, int p_count)
         {
             for (int j = 0; j < p_count; ++j)
             {
-                double angle = -tau * j / p_count;
+                // Center sites in their angular intervals. Points on the cut
+                // planes are discarded when CPGEO stitches symmetry chambers.
+                const double angle = -tau * (j + 0.5) / p_count;
                 points.push_back({p_location[0] + p_r * std::cos(angle), p_location[1] + p_r * std::sin(angle),
                                   p_location[2] + p_z});
             }
         };
-        for (int i = 0; i <= layers; ++i)
+        const auto radius_at = [&](double z)
         {
-            const double z = p_length * i / layers;
             double radius = p_radius;
             if (p_perturbation > 0)
             {
-                radius *= 1 + 0.04 * std::cos(2 * (z / p_length) * std::numbers::pi * (p_length / p_perturbation));
+                // Fade both the wave and its slope to zero at the equators.
+                const double t = p_fixed ? 1. : std::clamp((std::min(z, p_length - z) - cap) / p_radius, 0., 1.);
+                const double amplitude = .04 * t * t * (3 - 2 * t);
+                radius *= 1 + amplitude * std::cos(2 * (z / p_length) * std::numbers::pi * (p_length / p_perturbation));
             }
-            ring(z, radius, n);
+            return radius;
+        };
+        for (int i = 0; i <= layers; ++i)
+        {
+            const double z = layers ? cap + barrel * i / layers : p_length / 2;
+            ring(z, layers ? radius_at(z) : p_radius, n);
             if (i < layers)
             {
                 for (int j = 0; j < n; ++j)
@@ -125,20 +158,28 @@ namespace morphopt
                 }
             }
         }
-        for (int i : {0, layers})
+        const gmsh::Session session;
+        for (bool top : {false, true})
         {
-            const double z = i ? p_length : 0;
-            const double radius = points[i * n][0] - p_location[0];
+            const double z = top ? p_length - cap : cap;
+            const double radius = p_fixed ? radius_at(z) : p_radius;
             const int start = points.size();
-            ring(z, 0, 1);
-            const int count = std::max(1, int(std::nearbyint(radius / p_seed)));
-            for (int k = 1; k < count; ++k)
+            ring(top ? p_length : 0., 0., 1);
+            for (int k = 1; k < cap_rings; ++k)
             {
-                double r = radius * k / count;
-                ring(z, r, std::max(3, int(std::nearbyint(tau * r / p_seed))));
+                if (p_fixed)
+                {
+                    ring(z, radius * k / rings, 6 * k);
+                }
+                else
+                {
+                    const double angle = .5 * std::numbers::pi * k / cap_rings;
+                    const double fraction = std::sin(angle);
+                    ring(z + (top ? cap : -cap) * std::cos(angle), radius * fraction, int(std::lround(n * fraction)));
+                }
             }
             std::vector<int> ids(n + points.size() - start);
-            std::iota(ids.begin(), ids.begin() + n, i * n);
+            std::iota(ids.begin(), ids.begin() + n, top ? layers * n : 0);
             std::iota(ids.begin() + n, ids.end(), start);
             if (p_fixed)
             {
@@ -146,47 +187,46 @@ namespace morphopt
                 auto &fixed = surface->m_fixed;
                 fixed.insert(fixed.end(), ids.begin(), ids.end());
             }
-            std::vector<std::array<double, 2>> xy;
-            xy.reserve(ids.size());
+            std::vector<double> xy;
+            xy.reserve(2 * ids.size());
             for (int j : ids)
             {
-                xy.push_back({points[j][0], points[j][1]});
-            }
-            // Triangulate the disk with the same planar Delaunay rule as the Python task.
-            qhT context{};
-            auto *qh = &context;
-            qh_zero(qh, stderr);
-            char flags[] = "qhull d Qbb Qc Qz Qt Q12";
-            int status = qh_new_qhull(qh, 2, xy.size(), xy.front().data(), false, flags, nullptr, stderr);
-            if (!status)
-            {
-                facetT *facet;
-                FORALLfacets
+                const auto &point = points[j];
+                if (p_fixed)
                 {
-                    if (facet->upperdelaunay)
-                    {
-                        continue;
-                    }
-                    vertexT *vertex, **vertexp;
-                    Face triangle{};
-                    int vertex_index = 0;
-                    FOREACHvertex_(facet->vertices)
-                    {
-                        triangle[vertex_index++] = qh_pointid(qh, vertex->point);
-                    }
-                    auto a = xy[triangle[0]], b = xy[triangle[1]], c = xy[triangle[2]];
-                    bool positive = (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]);
-                    if (positive == (i != 0))
-                    {
-                        std::swap(triangle[0], triangle[2]);
-                    }
-                    faces.push_back({ids[triangle[0]], ids[triangle[1]], ids[triangle[2]]});
+                    xy.insert(xy.end(), {point[0], point[1]});
+                }
+                else
+                {
+                    // Stereographic projection avoids flattening triangles next to the shared equator.
+                    const double height = j < start ? 0. : std::abs(point[2] - (p_location[2] + z));
+                    const double scale = radius + height;
+                    xy.insert(xy.end(), {(point[0] - p_location[0]) / scale, (point[1] - p_location[1]) / scale});
                 }
             }
-            qh_freeqhull(qh, !qh_ALL);
-            int left, total;
-            qh_memfreeshort(qh, &left, &total);
-            detail::require(!status, "Cannot triangulate cylinder cap");
+            gmsh::Buffer<size_t> triangles;
+            gmsh::call(gmshAlgorithmTriangulate, xy.data(), xy.size(), &triangles.data, &triangles.size, nullptr, 0);
+            // A triangulated disk with n rim vertices has 2V - n - 2 faces.
+            detail::require(triangles.size == 3 * (2 * ids.size() - n - 2), "Incomplete cylinder cap mesh");
+            for (size_t k = 0; k < triangles.size; k += 3)
+            {
+                Face triangle{};
+                for (size_t j = 0; j < 3; ++j)
+                {
+                    // Gmsh indexes the cap points from one, including the shared rim.
+                    triangle[j] = ids.at(triangles.data[k + j] - 1);
+                }
+                const auto &a = points[triangle[0]];
+                const auto &b = points[triangle[1]];
+                const auto &c = points[triangle[2]];
+                const double area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                detail::require(area2 != 0, "Degenerate cylinder cap triangle");
+                if ((area2 > 0) == top)
+                {
+                    std::swap(triangle[0], triangle[2]);
+                }
+                faces.push_back(triangle);
+            }
         }
         return surface;
     }
@@ -202,33 +242,48 @@ namespace morphopt
         return points;
     }
 
-    void CPGEOSurface::reinitialize(const std::filesystem::path &p_checkpoint)
+    void CPGEOSurface::reinitialize(const std::filesystem::path &p_checkpoint, double)
     {
-        // Restored meshes use the same support-area criterion as subsequent iterations.
-        this->m_rebuilt = !this->m_model && p_checkpoint.empty();
-        if (!this->m_model)
+        // Only generated initial meshes need fitting. File inputs already contain the fitted design.
+        const bool initial = this->m_nodes.empty() && p_checkpoint.empty();
+        this->m_rebuilt = initial && !this->m_model;
+        if (initial)
         {
-            if (p_checkpoint.empty())
+            cpgeo::api::SurfaceOptions options;
+            auto &group = options.m_constraints;
+            group.m_spacing = this->m_init_size;
+            for (const auto &generator : this->m_generators)
             {
-                cpgeo::api::SurfaceOptions options;
-                auto &group = options.m_constraints;
-                detail::require(!this->m_initial.m_vertices.empty(),
-                                "Initial control mesh already consumed: " + this->m_name);
+                group.add_generator(generator);
+            }
+            if (!this->m_model)
+            {
                 options.m_influence_count = std::min(options.m_influence_count, this->m_initial.m_vertices.size() - 1);
                 group.m_fixed_control_indices = std::move(this->m_fixed);
-                group.m_spacing = this->m_init_size;
-                for (const auto &generator : this->m_generators)
-                {
-                    group.add_generator(generator);
-                }
                 this->m_model.emplace(
                     cpgeo::api::MeshView{cpgeo_data(this->m_initial.m_vertices), cpgeo_data(this->m_initial.m_faces)},
                     options);
+                this->m_initial = {};
             }
-            else
+            else if (!this->m_generators.empty())
             {
-                this->m_model.emplace(cpgeo::api::CPGEO::load(p_checkpoint));
+                // Reapplying a stored group would stitch the symmetry seams a second time.
+                const auto &saved = *this->m_snapshot->m_options.m_constraints;
+                if (saved.m_generator_count)
+                {
+                    detail::require(std::ranges::equal(group.m_generators,
+                                                       std::span(saved.m_generators, 12 * saved.m_generator_count)),
+                                    "CPGEO symmetry differs from the group in the initial file: " + this->m_name);
+                }
+                else
+                {
+                    this->m_model->symmetry_apply(group);
+                }
             }
+        }
+        else if (this->m_nodes.empty())
+        {
+            this->m_model.emplace(cpgeo::api::CPGEO::load(p_checkpoint));
             this->m_initial = {};
             this->m_fixed = {};
         }
@@ -239,8 +294,11 @@ namespace morphopt
         };
         if (!this->m_rebuilt)
         {
-            // Reuse the current knots and positions when the support areas remain balanced.
             refresh();
+        }
+        if (!initial)
+        {
+            // Restored meshes use the same support-area criterion as subsequent iterations.
             const auto &mesh = this->m_snapshot->m_control_mesh;
             std::vector<Point> centers(mesh.m_triangle_count);
             std::vector<double> support(this->m_evaluated.size());

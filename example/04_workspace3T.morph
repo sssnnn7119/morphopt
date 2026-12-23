@@ -585,12 +585,7 @@
               "case_signature": "754f3719e8748f88de90a810f94e8f347f444ddaf2b6a961cbc88d6623e3f870"
             }
           ],
-          "metrics_terms": [],
-          "jacobian_needed": [
-            "pressure_1",
-            "pressure_2",
-            "pressure_3"
-          ]
+          "metrics_terms": []
         },
         "children": []
       },

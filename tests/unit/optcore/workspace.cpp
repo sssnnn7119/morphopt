@@ -1,4 +1,4 @@
-#include "optcore/workspace.h"
+#include "optcore/objectivevars/workspace.h"
 #include "utils/tensor.h"
 
 #include <ATen/ATen.h>
@@ -117,7 +117,7 @@ namespace
         { p_model.set_reference_point("tip", ReferencePointDefinition(p_leaf)); };
         const auto objective = [&](std::span<const StaticSensitivityState> p_states)
         {
-            morphopt::ObjectiveFunction::States states;
+            Workspace::States states;
             for (std::size_t i = 0; i < steps.size(); ++i)
             {
                 states.emplace(steps[i], p_states[i]);

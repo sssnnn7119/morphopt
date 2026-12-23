@@ -120,12 +120,12 @@ namespace
         wait();
         check(!tree->currentItem()->checkState(0), "Selecting an editable case changed visibility");
         fields->setCurrentIndex(fields->findData("S_Mises"));
-        auto editor = table->cellWidget(0, 3)->findChild<QLineEdit *>();
+        auto editor = table->cellWidget(0, 1)->findChild<QLineEdit *>();
         editor->setText("0.02");
         editor->textEdited("0.02");
         check(!fields->isEnabled() && !data->isEnabled() && native->isEnabled(), "Stale data after load edit");
         analysis->setLanguage(false);
-        check(table->cellWidget(0, 3)->findChild<QLineEdit *>()->text() == "0.02", "Language change lost edits");
+        check(table->cellWidget(0, 1)->findChild<QLineEdit *>()->text() == "0.02", "Language change lost edits");
         solve->click();
         check(analysis->pinned() && !slider->isEnabled() && !follow->isChecked() && !page.reset(),
               "Independent solve did not pin its model");
@@ -163,7 +163,7 @@ namespace
         wait();
         check(tree->topLevelItemCount() == 1 && tree->currentItem()->text(0) == "Saved model loads" &&
                   !fields->isEnabled() && !data->isEnabled() && native->isEnabled() && solve->isEnabled() &&
-                  table->cellWidget(0, 3)->findChild<QLineEdit *>()->text().toDouble() == .04,
+                  table->cellWidget(0, 1)->findChild<QLineEdit *>()->text().toDouble() == .04,
               "Unsolved models must display editable saved loads without offering solved fields");
         solve->click();
         wait();
@@ -176,6 +176,7 @@ namespace
 
 int main(int argc, char **argv)
 {
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     check(argc == 2, "Expected path to the result archive");
     const QString root = app.arguments().at(1);

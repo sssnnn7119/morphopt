@@ -269,7 +269,13 @@ namespace morphopt::ui
                                     double total = 0.;
                                     for (int i = 0; i < m_layers->rowCount(); ++i)
                                     {
-                                        total += m_layers->item(i, 0)->text().toDouble();
+                                        const double length = m_layers->item(i, 0)->text().toDouble();
+                                        if (!std::isfinite(length) || length <= 0.)
+                                        {
+                                            refresh();
+                                            return;
+                                        }
+                                        total += length;
                                     }
                                     if (total > 0.)
                                     {
@@ -277,7 +283,7 @@ namespace morphopt::ui
                                         for (int i = 0; i < m_layers->rowCount(); ++i)
                                         {
                                             auto *item = m_layers->item(i, 0);
-                                            item->setText(QString::number(item->text().toDouble() * value / total));
+                                            item->setText(QString::number(item->text().toDouble() * value / total, 'g', 15));
                                         }
                                     }
                                 }
@@ -343,7 +349,11 @@ namespace morphopt::ui
                             }
                             if (column == 1)
                             {
-                                setChannels(row, channelValues(row));
+                                const int cavities = m_layers->item(row, column)->text().toInt();
+                                if (cavities >= 1 && cavities <= 8)
+                                {
+                                    setChannels(row, channelValues(row));
+                                }
                             }
                             refresh();
                         });
@@ -730,6 +740,34 @@ namespace morphopt::ui
                 m_goals->setCurrentItem(entry);
             }
 
+            static int workspaceSize(const QString &kind) { return kind == "workspace_plane" ? 2 : 3; }
+
+            void syncWorkspaceChannels(QJsonObject &goal) const
+            {
+                const auto kind = goal["kind"].toString();
+                if (!kind.startsWith("workspace_"))
+                {
+                    return;
+                }
+                const int required = workspaceSize(kind);
+                QJsonArray channels;
+                for (const auto id : goal.value("workspace_channels").toArray())
+                {
+                    if (m_members.contains(id.toInt()) && channels.size() < required)
+                    {
+                        channels.append(id);
+                    }
+                }
+                for (int id : m_members.keys())
+                {
+                    if (channels.size() < required && !channels.contains(id))
+                    {
+                        channels.append(id);
+                    }
+                }
+                goal["workspace_channels"] = channels;
+            }
+
             void loadGoal()
             {
                 auto *item = m_goals->currentItem();
@@ -767,16 +805,7 @@ namespace morphopt::ui
                             goal["kind"] = kind;
                             if (kind.startsWith("workspace_"))
                             {
-                                const int n = kind == "workspace_plane" ? 2 : 3;
-                                QJsonArray channels;
-                                for (auto channel : m_members.keys())
-                                {
-                                    if (channels.size() < n)
-                                    {
-                                        channels.append(channel);
-                                    }
-                                }
-                                goal["workspace_channels"] = channels;
+                                syncWorkspaceChannels(goal);
                                 if (!goal.contains("gauss_order"))
                                 {
                                     goal["gauss_order"] = 3;
@@ -840,10 +869,11 @@ namespace morphopt::ui
                     column->setContentsMargins(0, 0, 0, 0);
                     auto *hint = new QLabel(t("Select %1 independent inputs. Chambers on one channel move together.",
                                               "选择 %1 路独立压力；同一通道下的气腔联动。")
-                                                .arg(kind == "workspace_plane" ? 2 : 3));
+                                                .arg(workspaceSize(kind)));
                     hint->setWordWrap(true);
                     column->addWidget(hint);
                     auto *channels = new QListWidget;
+                    channels->setObjectName("workspaceChannels");
                     column->addWidget(channels);
                     channels->setMaximumHeight(115);
                     const auto selected = goal["workspace_channels"].toArray();
@@ -857,7 +887,7 @@ namespace morphopt::ui
                         entry->setCheckState(selected.contains(channel) ? Qt::Checked : Qt::Unchecked);
                     }
                     connect(channels, &QListWidget::itemChanged, this,
-                            [this, channels]
+                            [this, channels](QListWidgetItem *changed)
                             {
                                 auto *entry = m_goals->currentItem();
                                 auto goal = entry->data(Qt::UserRole).toJsonObject();
@@ -868,6 +898,12 @@ namespace morphopt::ui
                                     {
                                         active.append(channels->item(i)->data(Qt::UserRole).toInt());
                                     }
+                                }
+                                if (active.size() > workspaceSize(goal["kind"].toString()))
+                                {
+                                    const QSignalBlocker block(channels);
+                                    changed->setCheckState(Qt::Unchecked);
+                                    return;
                                 }
                                 goal["workspace_channels"] = active;
                                 entry->setData(Qt::UserRole, goal);
@@ -1019,6 +1055,13 @@ namespace morphopt::ui
                     if (members != m_members)
                     {
                         m_members = members;
+                        for (int i = 0; i < m_goals->count(); ++i)
+                        {
+                            auto *entry = m_goals->item(i);
+                            auto goal = entry->data(Qt::UserRole).toJsonObject();
+                            syncWorkspaceChannels(goal);
+                            entry->setData(Qt::UserRole, goal);
+                        }
                         loadGoal();
                     }
                     QStringList summary;

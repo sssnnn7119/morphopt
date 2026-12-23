@@ -43,7 +43,11 @@ endfunction()
 
 set(qt_flags -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DQT_BUILD_BENCHMARKS=OFF -DQT_BUILD_DOCS=OFF)
 set(platform_flags)
+include("${CMAKE_CURRENT_LIST_DIR}/DesktopVTK.cmake")
 set(vtk_flags)
+foreach(component IN LISTS morphopt_vtk_components)
+    list(APPEND vtk_flags "-DVTK_MODULE_ENABLE_VTK_${component}=YES")
+endforeach()
 if(WIN32)
     # Qt's offscreen plugin needs FreeType. Link both toolkits to one static
     # copy because their bundled builds define overlapping internal symbols.
@@ -68,8 +72,6 @@ build_sdk(qtsvg "${qt_url}/qtsvg-everywhere-src-${qt_version}.tar.xz"
     db76aa3358cbbe6fce7da576ff4669cb9801920188c750d3b12783bbe97026e2 ${qt_flags})
 build_sdk(vtk "https://www.vtk.org/files/release/9.6/VTK-${vtk_version}.tar.gz"
     aed12cec12a9609179bf66329070266627ca64244a10856a452b2a17ffb04a1d
-    ${vtk_flags} -DVTK_BUILD_TESTING=OFF -DVTK_BUILD_EXAMPLES=OFF -DVTK_WRAP_PYTHON=OFF -DVTK_ENABLE_REMOTE_MODULES=OFF
+    ${vtk_flags} -DVTK_BUILD_TESTING=OFF -DVTK_BUILD_EXAMPLES=OFF -DVTK_ENABLE_WRAPPING=OFF -DVTK_ENABLE_REMOTE_MODULES=OFF
     -DVTK_GROUP_ENABLE_Rendering=DONT_WANT -DVTK_GROUP_ENABLE_StandAlone=DONT_WANT
-    -DVTK_QT_VERSION=6 -DVTK_MODULE_ENABLE_VTK_GUISupportQt=YES -DVTK_MODULE_ENABLE_VTK_IOXML=YES
-    -DVTK_MODULE_ENABLE_VTK_IOGeometry=YES -DVTK_MODULE_ENABLE_VTK_RenderingAnnotation=YES
-    -DVTK_MODULE_ENABLE_VTK_RenderingLabel=YES)
+    -DVTK_BUILD_ALL_MODULES=OFF -DVTK_USE_MPI=OFF -DVTK_ENABLE_LOGGING=OFF -DVTK_QT_VERSION=6)

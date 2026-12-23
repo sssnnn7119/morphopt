@@ -281,6 +281,11 @@ namespace morphopt::ui
     double History::value(int p_row, int p_column) const
     {
         const auto item = m_rows.at(p_row).value(p_column);
+        // Numeric-looking labels and identifiers remain text, just as in the saved history.
+        if (item.typeId() == QMetaType::QString)
+        {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
         bool ok = false;
         const auto number = item.toDouble(&ok);
         return ok ? number : std::numeric_limits<double>::quiet_NaN();

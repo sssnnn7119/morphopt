@@ -21,9 +21,11 @@ set(archive_sources
     src/kernel/postprocess/sample.cpp
     src/kernel/postprocess/step_export.cpp
     src/kernel/utils/bsp_basis.cpp
+    src/kernel/utils/bsp_solid.cpp
     src/kernel/utils/gmsh.cpp
     src/kernel/utils/npz_reader.cpp
     src/kernel/utils/platform.cpp
+    src/kernel/utils/simp_field.cpp
     src/kernel/utils/validation.cpp)
 list(TRANSFORM archive_sources PREPEND "${PROJECT_SOURCE_DIR}/")
 add_library(morphopt_archive STATIC ${archive_sources})
@@ -47,8 +49,7 @@ if(MORPHOPT_BUILD_KERNEL)
     add_library(morphopt_kernel STATIC ${kernel_sources})
     target_compile_features(morphopt_kernel PUBLIC cxx_std_20)
     target_include_directories(morphopt_kernel PUBLIC src/include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    target_include_directories(morphopt_kernel SYSTEM PUBLIC "${PROJECT_SOURCE_DIR}/thirdparty"
-        PRIVATE "${MORPHOPT_QHULL_INCLUDE}")
+    target_include_directories(morphopt_kernel SYSTEM PUBLIC "${PROJECT_SOURCE_DIR}/thirdparty")
     target_precompile_headers(morphopt_kernel PRIVATE <torchfea.hpp> <ATen/ATen.h> <nlohmann/json.hpp>)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND "stdc++" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
         # Some LibTorch builds export their own std::filesystem symbols. Resolve
@@ -56,8 +57,8 @@ if(MORPHOPT_BUILD_KERNEL)
         target_link_libraries(morphopt_kernel PUBLIC stdc++)
     endif()
     target_link_libraries(morphopt_kernel PUBLIC morphopt_archive TorchFEA::cpp torch
-        "${MORPHOPT_QHULL}" Threads::Threads
-        PRIVATE libzip::zip morphopt_zlib)
+        Threads::Threads
+        PRIVATE Gmsh::gmsh libzip::zip morphopt_zlib)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND IS_DIRECTORY "${TORCH_INSTALL_PREFIX}/../torch.libs")
         target_link_options(morphopt_kernel PUBLIC "LINKER:-rpath-link,${TORCH_INSTALL_PREFIX}/../torch.libs")
     endif()

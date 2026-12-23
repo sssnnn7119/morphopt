@@ -197,10 +197,43 @@ namespace
         check((current->obtain_design_sensitivity_vars() - cps).abs().max().item<double>(), 0.);
 
         MaterialsParams restored;
-        restored.add_material(material());
+        auto restored_field = material();
+        restored.add_material(restored_field);
         restored.reinitialize(p_folder, 2);
         const auto loaded = restored.interface("body").obtain_design_sensitivity_vars();
         check((loaded - cps.to(at::kHalf).to(at::kDouble)).abs().max().item<double>(), 0.);
+
+        // Import only the field. The new task still owns its material law and mass density.
+        const auto source = p_folder / "body" / "simp_material_iter_1.npz";
+        auto from_file = [&]()
+        {
+            return SIMP_BSPFieldMaterials("imported", "solid", MaterialModels::NeoHookeanLnJParams{3., 30.}, 5., .01,
+                                          source, 2., 8, "C3D4");
+        };
+        auto imported = from_file();
+        imported.reinitialize(p_folder, 1);
+        check(imported.m_density, 5.);
+        check(imported.mumax(), 3.);
+        check((imported.obtain_design_sensitivity_vars() - loaded).abs().max().item<double>(), 0.);
+        check((imported.density_grid() - restored_field->density_grid() * 1.5).abs().max().item<double>(), 0.);
+
+        imported.set_parameters(-loaded);
+        imported.save(p_folder, 1);
+        auto resumed = from_file();
+        resumed.reinitialize(p_folder, 2);
+        check((resumed.obtain_design_sensitivity_vars() + loaded).abs().max().item<double>(), 0.);
+
+        auto invalid = load_npz(source);
+        invalid.at("cps") = loaded.slice(0, 1);
+        save_npz(source, invalid);
+        try
+        {
+            from_file();
+            throw std::runtime_error("SIMP field with a missing control was accepted");
+        }
+        catch (const std::invalid_argument &)
+        {
+        }
     }
 }
 

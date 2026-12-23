@@ -3,6 +3,7 @@
 #include "fea_archive.h"
 #include "application/kernel.h"
 #include "visualization/viewport.h"
+#include "visualization/camera_gestures.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -32,10 +33,10 @@
 #include <QXmlStreamReader>
 
 #include <vtkCamera.h>
-#include <vtkMatrix4x4.h>
 #include <vtkRenderer.h>
 #include <vtkRendererCollection.h>
 #include <vtkRenderWindow.h>
+#include <algorithm>
 #include <cmath>
 
 namespace morphopt::ui
@@ -112,7 +113,7 @@ namespace morphopt::ui
                                                      : QSize(m_width->value(), m_height->value());
     }
     HistoryExport::HistoryExport(QWidget *parent, Viewport *view, const QString &directory, int step, int lastStep,
-                                 bool zh, const QString &initial, bool single)
+                                 bool zh, const QStringList &initial, bool single)
         : QDialog(parent), m_camera(std::make_unique<Camera>()), m_scene(view), m_directory(directory), m_chinese(zh)
     {
         setWindowTitle(zh ? "导出优化历史" : "Export optimization history");
@@ -156,7 +157,7 @@ namespace morphopt::ui
         form->addRow(zh ? "帧率（帧/秒）" : "Frame rate (fps)", m_fps = spin(1, 60, 8));
         m_resolution = new QComboBox;
         auto canvas = view->findChild<QVTKOpenGLNativeWidget *>();
-        const auto source = canvas ? canvas->size() : QSize(640, 480);
+        const auto source = canvas && canvas->width() >= 2 && canvas->height() >= 2 ? canvas->size() : QSize(640, 480);
         for (auto size : {source, QSize(640, 480), QSize(1280, 720), QSize(1920, 1080)})
         {
             if (m_resolution->findData(size) < 0)
@@ -307,6 +308,8 @@ namespace morphopt::ui
         auto caption = new QLabel(zh ? "视角预览 · 拖动旋转，Shift + 拖动平移，滚轮缩放"
                                      : "Camera preview · drag to rotate, Shift + drag to pan, scroll to zoom");
         caption->setWordWrap(true);
+        caption->setToolTip(zh ? "单指旋转，双指平移、捏合缩放或扭转，双击适应窗口。"
+                               : "Drag to orbit, use two fingers to pan, pinch or twist, and double-tap to fit.");
         header->addWidget(caption, 1);
         auto fit = new QPushButton(zh ? "适应窗口" : "Fit view");
         header->addWidget(fit);
@@ -343,6 +346,9 @@ namespace morphopt::ui
         if (c->renderer)
         {
             auto cam = c->renderer->GetActiveCamera();
+            auto *gestures = new CameraGestures(m_preview, cam);
+            connect(gestures, &CameraGestures::changed, this, &HistoryExport::preview);
+            connect(gestures, &CameraGestures::doubleTapped, fit, &QPushButton::click);
             c->original->DeepCopy(cam);
             auto rgb = c->renderer->GetBackground();
             c->color = QColor::fromRgbF(rgb[0], rgb[1], rgb[2]);
@@ -427,7 +433,7 @@ namespace morphopt::ui
         connect(m_export, &QPushButton::clicked, this,
                 [this, initial, zh, timer]
                 {
-                    auto name = initial.isEmpty() ? QString("history") : QFileInfo(initial).fileName();
+                    auto name = initial.isEmpty() ? QString("history") : QFileInfo(initial.last()).fileName();
                     const auto tab = m_tabs->currentIndex();
                     if (tab == 0)
                     {
@@ -575,21 +581,7 @@ namespace morphopt::ui
             m_drag += delta;
             if (mouse->modifiers() & Qt::ShiftModifier)
             {
-                const auto m = cam->GetViewTransformMatrix();
-                double p[3], f[3];
-                double scale = 2 *
-                               (cam->GetParallelProjection()
-                                    ? cam->GetParallelScale()
-                                    : cam->GetDistance() * tan(qDegreesToRadians(cam->GetViewAngle() / 2))) /
-                               m_preview->height();
-                for (int i = 0; i < 3; i++)
-                {
-                    double d = scale * (m->GetElement(1, i) * delta.y() - m->GetElement(0, i) * delta.x());
-                    p[i] = cam->GetPosition()[i] + d;
-                    f[i] = cam->GetFocalPoint()[i] + d;
-                }
-                cam->SetPosition(p);
-                cam->SetFocalPoint(f);
+                CameraGestures::transform(cam, m_preview->size(), m_drag - delta, m_drag);
             }
             else
             {
@@ -609,11 +601,14 @@ namespace morphopt::ui
         auto form = new QFormLayout(page);
         m_tabs->addTab(page, "Abaqus INP");
         auto kind = new QComboBox;
+        kind->setObjectName("inpKind");
         kind->addItems({zh ? "静力分析模型" : "Static analysis model", zh ? "仅部件网格" : "Part meshes only"});
         kind->setItemData(0, "job");
         kind->setItemData(1, "parts");
         auto iterations = new QComboBox;
         auto cases = new QComboBox;
+        cases->setObjectName("inpCase");
+        iterations->setObjectName("inpIteration");
         const auto folder = m_directory + "/log/femodel&results/";
         for (int i = 1; i <= lastStep; ++i)
         {
@@ -637,8 +632,13 @@ namespace morphopt::ui
         auto refresh = [=, this]
         {
             bool parts = kind->currentIndex();
+            const auto selected = cases->currentText();
             cases->clear();
             cases->addItems(fea::savedCases(folder, iterations->currentText().toInt()));
+            if (cases->findText(selected) >= 0)
+            {
+                cases->setCurrentText(selected);
+            }
             form->setRowVisible(cases, !parts);
             form->setRowVisible(nonlinear, !parts);
             auto ok = iterations->count() && (parts || cases->count());
@@ -693,7 +693,7 @@ namespace morphopt::ui
             return true;
         };
     }
-    void HistoryExport::components(int step, int lastStep, const QString &initial)
+    void HistoryExport::components(int step, int lastStep, const QStringList &initial)
     {
         const auto zh = m_chinese;
         auto page = new QWidget;
@@ -709,6 +709,10 @@ namespace morphopt::ui
         iteration->setValue(step);
         auto component = new QComboBox;
         auto mode = new QComboBox;
+        mode->setObjectName("componentMode");
+        iteration->setObjectName("componentIteration");
+        component->setObjectName("exportComponent");
+        iteration->setKeyboardTracking(false);
         form->addRow(zh ? "迭代步" : "Iteration", iteration);
         form->addRow(zh ? "组件" : "Component", component);
         form->addRow(zh ? "导出内容" : "Output", mode);
@@ -739,7 +743,7 @@ namespace morphopt::ui
         const auto views = QDir(m_directory + "/log/views");
         auto load = [=, this]
         {
-            auto selected = component->currentData().toMap()["name"].toString();
+            auto selected = component->currentData(Qt::UserRole + 1).toStringList();
             if (selected.isEmpty())
             {
                 selected = initial;
@@ -776,9 +780,12 @@ namespace morphopt::ui
                             const auto label =
                                 blocks[0] == "Part" ? (zh ? "几何：" : "Geometry: ") : (zh ? "材料：" : "Materials: ");
                             component->addItem(label + blocks[1] + " [" + blocks[2] + "]", files);
-                            if (blocks[1] == selected)
+                            const auto path = blocks.mid(0, 2);
+                            const int row = component->count() - 1;
+                            component->setItemData(row, path, Qt::UserRole + 1);
+                            if (path == selected)
                             {
-                                component->setCurrentIndex(component->count() - 1);
+                                component->setCurrentIndex(row);
                             }
                         }
                         files.clear();
@@ -789,8 +796,12 @@ namespace morphopt::ui
         };
         auto refresh = [=, this]
         {
+            const auto previousMode = mode->currentData();
+            QStringList previousFormats;
             while (formats->rowCount())
             {
+                auto *choice = qobject_cast<QComboBox *>(formats->itemAt(0, QFormLayout::FieldRole)->widget());
+                previousFormats.append(choice->currentData().toString());
                 formats->removeRow(0);
             }
             const ComponentExport selection{m_directory, iteration->value(), component->currentData().toMap(), {}};
@@ -803,6 +814,7 @@ namespace morphopt::ui
             {
                 mode->addItem(zh ? "体素表面（OBJ）" : "Voxel surface (OBJ)", "voxel_obj");
             }
+            mode->setCurrentIndex(std::max(0, mode->findData(previousMode)));
             form->setRowVisible(mode, material);
             for (int i = 0; selection.files.contains("surface_" + QString::number(i)); ++i)
             {
@@ -818,6 +830,7 @@ namespace morphopt::ui
                 {
                     choice->addItem("STEP", "stp");
                 }
+                choice->setCurrentIndex(std::max(0, choice->findData(previousFormats.value(i))));
                 choice->setEnabled(choice->count() > 1);
                 formats->addRow(QString("surface_%1 [%2]").arg(i).arg(kind), choice);
             }

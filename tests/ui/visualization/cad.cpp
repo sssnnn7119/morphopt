@@ -2,7 +2,10 @@
 #include "visualization/scene.h"
 #include "visualization/viewport.h"
 #include "application/kernel.h"
+#include "model/definition.h"
+#include "widgets/definition_editor.h"
 #include <QApplication>
+#include <QComboBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QProgressDialog>
@@ -29,6 +32,7 @@ int main(int argc, char **argv)
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
     app.setOrganizationName("MorphOptTest");
     app.setApplicationName("CAD");
+    DefinitionEditor editor;
     Viewport view;
     view.setLanguage(false);
     const auto part = QJsonDocument::fromJson(R"({
@@ -53,7 +57,7 @@ int main(int argc, char **argv)
         throw std::runtime_error("CAD tessellation did not map sparse tags to independent zero-based faces");
     }
     int faceCount = 0;
-    QObject::connect(&view, &Viewport::partFaceCountChanged, &view,
+    QObject::connect(&view, &Viewport::partPreviewReady, &view,
                      [&](const QString &name, int count)
                      {
                          if (name == "housing")
@@ -64,11 +68,30 @@ int main(int argc, char **argv)
     const auto housing = QJsonObject{
         {"root",
          QJsonObject{{"children", QJsonArray{QJsonObject{{"kind", "geometry"}, {"children", QJsonArray{part}}}}}}}};
+    editor.attachPreview(&view);
+    auto doc = DefinitionEditor::blankDocument();
+    doc = definition::put(doc, definition::section(doc, "geometry") + "/children", QJsonArray{part});
+    const auto materials = definition::section(doc, "materials");
+    doc = definition::put(doc, materials + "/children",
+                          QJsonArray{definition::node("material", "density", "SIMP_BSPFieldMaterials")});
+    editor.setDocument(doc, dir.path());
+    editor.selectPath(materials);
     view.showDefinition(housing, dir.path());
+    auto *chooser = editor.findChild<QComboBox *>("part_name");
+    if (!chooser || chooser->findData("housing") < 0)
+    {
+        throw std::runtime_error("Missing SIMP part selector");
+    }
+    chooser->setCurrentIndex(chooser->findData("housing"));
     auto *housingTask = view.findChild<QProcess *>();
     if (!housingTask || !housingTask->waitForFinished(30000) || faceCount != 7)
     {
         throw std::runtime_error("CAD face metadata must include the six box sides and its cavity");
+    }
+    if (definition::get(editor.document(), materials + "/children/0/params/bounding_box").toArray() !=
+        QJsonArray{0, 4, 0, 3, 0, 2})
+    {
+        throw std::runtime_error("Pending SIMP bounds must use the CAD preview in part coordinates");
     }
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     view.showPartSet("housing", "nodes", "face_0_nodes");
@@ -141,8 +164,7 @@ int main(int argc, char **argv)
                                  }
                                  else
                                  {
-                                     picker->setDirectory(dir.path());
-                                     picker->selectFile("output");
+                                     picker->setDirectory(dir.filePath("output"));
                                      static_cast<QDialog *>(picker)->accept();
                                  }
                              }
@@ -226,6 +248,7 @@ int main(int argc, char **argv)
     deck.write("*Part, name=tet\n*Node\n1,0,0,0\n2,1,0,0\n3,0,1,0\n4,0,0,1\n"
                "*Element, type=C3D4\n1,1,2,3,4\n*Nset, nset=tip\n4\n"
                "*Elset,elset=all\n1\n*Surface,type=ELEMENT,name=base\nall,S1\n"
+               "*Surface,type=ELEMENT,name=pair\nall,S1\nall,S2\n"
                "*Solid Section,elset=all,material=rubber\n,\n*End Part\n"
                "*Material,name=rubber\n*Hyperelastic, neo hooke\n0.5,0.2\n");
     deck.close();
@@ -233,6 +256,14 @@ int main(int argc, char **argv)
         "kind":"part","name":"tet","children":[],"params":{"type":"INPPart","mesh_file":"tetrahedron.inp","inp_part_name":"tet"}
     })")
                               .object();
+    const auto overlap = previewMesh(readPreview(previewRequest(imported, dir.path())));
+    const auto shared = overlap.cellNames.indexOf("base");
+    if (shared < 0 || overlap.overlaps.value(shared) != QStringList{"base", "pair"} || !overlap.hasFace("pair") ||
+        faceMesh(overlap, "pair")->GetNumberOfCells() != 2 ||
+        faceMesh(overlap, "pair", overlap.cellNames.indexOf("pair"))->GetNumberOfCells() != 1)
+    {
+        throw std::runtime_error("Picking an INP face and selecting a whole overlapping set must be distinct");
+    }
     if (view.showAsset(imported, dir.path()) != std::pair<qsizetype, qsizetype>{4, 4})
     {
         throw std::runtime_error("INP asset did not retain the tetrahedron");

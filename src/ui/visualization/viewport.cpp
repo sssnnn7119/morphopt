@@ -2,6 +2,7 @@
 
 #include "scene.h"
 #include "cad.h"
+#include "camera_gestures.h"
 #include "settings.h"
 #include "application/kernel.h"
 
@@ -113,6 +114,54 @@ namespace morphopt::ui
             }
         };
 
+        // All coordinates are in the painter's logical pixels. Scan the free intervals on
+        // both sides of the projected model, preferring the one nearest the anchor.
+        QRectF placeLabel(const QRectF &frame, const QSizeF &size, QPointF anchor, double xmin, double xmax,
+                          bool preferLeft, QList<QRectF> &occupied)
+        {
+            constexpr double gap = 6.;
+            const double desired = anchor.y() - size.height() / 2.;
+            QRectF best;
+            double score = std::numeric_limits<double>::infinity();
+            for (bool left : {preferLeft, !preferLeft})
+            {
+                const double x = std::clamp(left ? xmin - 2 * gap - size.width() : xmax + 2 * gap, frame.left(),
+                                            frame.right() - size.width());
+                double top = frame.top();
+                const auto trySpace = [&](double bottom)
+                {
+                    if (bottom - top < size.height())
+                    {
+                        return;
+                    }
+                    const double y = std::clamp(desired, top, bottom - size.height());
+                    const double cost = std::abs(y - desired) + (left == preferLeft ? 0. : size.height());
+                    if (cost < score)
+                    {
+                        score = cost;
+                        best = QRectF(QPointF(x, y), size);
+                    }
+                };
+                for (const auto &box : std::as_const(occupied))
+                {
+                    if (box.right() + gap <= x || box.left() >= x + size.width() + gap)
+                    {
+                        continue;
+                    }
+                    trySpace(box.top() - gap);
+                    top = std::max(top, box.bottom() + gap);
+                }
+                trySpace(frame.bottom());
+            }
+            if (best.isValid())
+            {
+                occupied.insert(std::lower_bound(occupied.begin(), occupied.end(), best,
+                                                 [](const QRectF &a, const QRectF &b) { return a.top() < b.top(); }),
+                                best);
+            }
+            return best;
+        }
+
         struct Style
         {
             QColor color;
@@ -134,6 +183,7 @@ namespace morphopt::ui
             Style style;
             vtkSmartPointer<vtkActor> actor;
             vtkSmartPointer<vtkActor> accent;
+            vtkSmartPointer<vtkLookupTable> colors;
         };
 
         QString key(const Layer &layer)
@@ -206,7 +256,14 @@ namespace morphopt::ui
         bool pendingFit = false;
         bool snapshot = false;
         bool asset = false;
-        bool setHighlight = false;
+        struct Selection
+        {
+            QString part;
+            QString name;
+            QString instance;
+            QString setKind;
+            QString failure;
+        } selection;
         RenderSettings preferences;
         QByteArray setRequest;
         QJsonObject setMesh;
@@ -230,15 +287,12 @@ namespace morphopt::ui
         QJsonObject document;
         QString directory;
         QString field;
-        QString component;
-        QString activeComponent;
-        QMap<QString, QMap<QString, Style>> savedStyles;
-        QMap<QString, QString> choices;
         QMap<QString, double> thresholds;
         // VTK reports the in-memory size of each archived mesh in KiB.
         QCache<QString, Scene> frames{5 * 1024 * 1024};
         QList<AnalysisModel> analysisModels;
         QPointer<QDialog> flight;
+        QPointer<QPushButton> flightReset;
         Overlay *overlay = nullptr;
         QWidget *cameraRow = new QWidget;
         QWidget *definitionRow = new QWidget;
@@ -249,7 +303,6 @@ namespace morphopt::ui
         QLabel *coordinate = new QLabel;
         QComboBox *modeCombo = combo("viewportMode");
         double fieldScale = 1.;
-        QString selected;
         QString error;
         int iteration = 0;
         QMap<QString, Layer> previews;
@@ -340,6 +393,10 @@ namespace morphopt::ui
             toolbar->addStretch();
             toolbar->addWidget(flightButton);
             toolbar->addWidget(fit);
+            position->setObjectName("viewportSectionPosition");
+            clip->setObjectName("viewportSection");
+            reverse->setObjectName("viewportSectionReverse");
+            coordinate->setObjectName("viewportSectionCoordinate");
             position->setRange(0, 1000);
             position->setValue(500);
             scale->setRange(-1000., 1000.);
@@ -385,8 +442,10 @@ namespace morphopt::ui
             };
             parallel = toggle(true);
             fly = toggle(false);
+            fly->setObjectName("viewportFly");
             markers = toggle(true);
             labels = toggle(true);
+            labels->setObjectName("viewportLoadLabels");
             rotate = menu->addAction(QString{});
             background = menu->addAction(QString{});
             menu->addSeparator();
@@ -411,6 +470,36 @@ namespace morphopt::ui
                 canvas->setRenderWindow(window);
                 vtkNew<vtkInteractorStyleTrackballCamera> interaction;
                 canvas->interactor()->SetInteractorStyle(interaction);
+                auto *gestures = new CameraGestures(canvas, renderer->GetActiveCamera());
+                connect(fly, &QAction::toggled, gestures, &CameraGestures::setFlight);
+                connect(gestures, &CameraGestures::changed, q,
+                        [this]
+                        {
+                            renderer->ResetCameraClippingRange();
+                            render();
+                        });
+                connect(gestures, &CameraGestures::tapped, q,
+                        [this](QPointF point)
+                        {
+                            if (!fly->isChecked() && mode == Mode::Definition)
+                            {
+                                pick(point);
+                            }
+                        });
+                connect(gestures, &CameraGestures::doubleTapped, q,
+                        [this]
+                        {
+                            if (flightReset)
+                            {
+                                flightReset->click();
+                            }
+                            else
+                            {
+                                fitCamera();
+                            }
+                        });
+                connect(gestures, &CameraGestures::held, q,
+                        [this, menu](QPointF point) { menu->popup(canvas->mapToGlobal(point.toPoint())); });
                 axes->SetOrientationMarker(marker);
                 axes->SetDefaultRenderer(renderer);
                 axes->SetInteractor(canvas->interactor());
@@ -445,9 +534,14 @@ namespace morphopt::ui
             scalarBar->SetOrientationToHorizontal();
             scalarBar->SetPosition(.35, .05);
             scalarBar->SetWidth(.6);
-            scalarBar->SetHeight(.08);
+            // Reserve separate lines for the field and ticks. VTK otherwise places their
+            // baselines too close together when the result pane is short.
+            scalarBar->SetHeight(.18);
+            scalarBar->SetBarRatio(.28);
+            scalarBar->SetTitleRatio(.44);
+            scalarBar->SetTextPad(3);
             scalarBar->SetMaximumNumberOfColors(256);
-            scalarBar->SetUnconstrainedFontSize(true);
+            scalarBar->SetUnconstrainedFontSize(false);
             scalarBar->SetAnnotationTextScaling(false);
             scalarBar->GetTitleTextProperty()->SetJustificationToCentered();
             for (auto *text : {scalarBar->GetTitleTextProperty(), scalarBar->GetLabelTextProperty()})
@@ -484,10 +578,10 @@ namespace morphopt::ui
             {
                 colormap->addItem(name, name);
             }
+            form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
             for (auto *input : {opacity, lineWidth, pointSize})
             {
                 input->setKeyboardTracking(false);
-                input->setStyleSheet("QDoubleSpinBox { padding-left: 0px; padding-right: 0px; }");
             }
             for (auto *input : QList<QWidget *>{color, opacity, lineWidth, pointSize, lighting, scalars, edges,
                                                 threshold, colormap, scalarVisible})
@@ -508,10 +602,23 @@ namespace morphopt::ui
             connect(threshold, &QDoubleSpinBox::valueChanged, q,
                     [this](double value)
                     {
-                        thresholds.insert(component, value);
-                        refresh(true);
+                        const auto path = q->selectedComponentPath();
+                        if (path.value(0) == "Material")
+                        {
+                            thresholds.insert(path.at(1), value);
+                            preset->setCurrentIndex(preset->findData("custom"));
+                            refresh(true);
+                        }
                     });
-            connect(preset, &QComboBox::currentIndexChanged, q, [this] { applyPreset(); });
+            connect(preset, &QComboBox::currentIndexChanged, q,
+                    [this]
+                    {
+                        applyPreset();
+                        if (mode == Mode::Result && preset->currentData() != "custom")
+                        {
+                            fitCamera();
+                        }
+                    });
             connect(view, &QComboBox::activated, q,
                     [this](int i)
                     {
@@ -527,11 +634,11 @@ namespace morphopt::ui
             connect(&movement, &QTimer::timeout, q, [this] { advanceFlight(); });
             const auto changeSection = [this]
             {
-                if (highlight && !setHighlight)
+                if (highlight && selection.setKind.isEmpty())
                 {
                     clearHighlight();
                     status();
-                    emit q->facePicked({});
+                    emit q->facePicked({}, {});
                 }
                 applySection();
             };
@@ -559,6 +666,10 @@ namespace morphopt::ui
                             {
                                 canvas->setFocus();
                             }
+                        }
+                        else
+                        {
+                            stopFlight();
                         }
                         status();
                     });
@@ -645,7 +756,16 @@ namespace morphopt::ui
                                                  tr("无法导出可见曲面", "Could not export visible surfaces"));
                         }
                     });
-            connect(list, &QTreeWidget::currentItemChanged, q, [this] { updateControls(); });
+            connect(list, &QTreeWidget::currentItemChanged, q,
+                    [this]
+                    {
+                        updateControls();
+                        if (mode == Mode::Result)
+                        {
+                            updateLegend();
+                            render();
+                        }
+                    });
             connect(list, &QTreeWidget::itemChanged, q,
                     [this](QTreeWidgetItem *entry)
                     {
@@ -730,7 +850,10 @@ namespace morphopt::ui
             reverse->setText(tr("反向", "Reverse"));
             parts->setToolTip(tr("装配体或零件", "Assembly or part"));
             cases->setToolTip(tr("工况", "Load case"));
-            cases->setFixedWidth(cases->fontMetrics().height() * 4);
+            cases->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            cases->setMinimumContentsLength(16);
+            parts->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            parts->setMinimumContentsLength(14);
             scale->setToolTip(tr("变形放大倍数", "Deformation scale"));
             threshold->setToolTip(
                 tr("范围为 0–1，仅影响显示。低于阈值的区域隐藏；单元中至少一个节点达到阈值时保留该单元。",
@@ -739,7 +862,9 @@ namespace morphopt::ui
             preset->setToolTip(tr("显示预设", "View preset"));
             fit->setText(tr("适应窗口", "Fit to window"));
             fit->setToolTip(
-                tr("Home 适应窗口，方向键旋转，+ / − 缩放", "Home to fit, arrow keys to orbit, + / − to zoom"));
+                tr("Home 适应窗口，方向键旋转，+ / − 缩放\n单指旋转，双指平移、捏合缩放或扭转，双击适应窗口，长按打开菜单。",
+                   "Home to fit, arrow keys to orbit, + / − to zoom\nDrag to orbit, use two fingers to pan, pinch or "
+                   "twist, double-tap to fit and hold for the menu."));
             showLayers->setText(tr("图层", "Layers"));
             parallel->setText(tr("平行投影", "Parallel projection"));
             fly->setText(tr("漫游 (WASD / QE)", "Fly (WASD / QE)"));
@@ -764,15 +889,22 @@ namespace morphopt::ui
             const QSignalBlocker listBlock(list);
             for (int i = 0; i < items.size(); ++i)
             {
-                list->topLevelItem(i)->setText(0, title(items[i].layer));
+                auto *entry = list->topLevelItem(i);
+                entry->setText(0, title(items[i].layer));
+                entry->setToolTip(0, entry->text(0));
             }
             if (cases->count())
             {
                 cases->setItemText(0, caseTitle());
             }
             rebuildPresets(preset->currentData().toString());
+            updateLegend();
             updateControls();
             status();
+            if (overlay)
+            {
+                overlay->update();
+            }
         }
 
         QString caseTitle() const
@@ -845,6 +977,13 @@ namespace morphopt::ui
                 return tr("kind: 体力", "kind: body force") + name + "\ntarget: " + p["instance_name"].toString() +
                        "." + p["element_name"].toString() + "\ndensity_xyz: " + vector(values);
             }
+            if (type.endsWith("Joint"))
+            {
+                return (type == "SphericalJoint" ? tr("球铰", "Spherical joint")
+                                                 : tr("单自由度关节", "Single-DoF joint")) +
+                       " · " + layer.name + "\n" + p["rp_name1"].toString() + " ↔ " + p["rp_name2"].toString() +
+                       "\nk = " + QString::number(values.at(0).toDouble());
+            }
             if (type == "PenaltyDoF")
             {
                 return tr("kind: 自由度罚约束", "kind: DOF penalty") + name + "\nobject: " + p["obj_name"].toString() +
@@ -881,8 +1020,10 @@ namespace morphopt::ui
         /// Draw the legend once at final pixel size, independent of VTK tiling and screen DPI.
         void drawLegend(QPainter &paint, QSize size, const FrameStyle &style) const
         {
-            const auto *range = lookup->GetTableRange();
-            const int intervals = scalarBar->GetNumberOfLabels() - 1;
+            auto *table = vtkLookupTable::SafeDownCast(scalarBar->GetLookupTable());
+            const auto *range = table->GetTableRange();
+            // Export spacing depends on the output font and image, independent of the live pane.
+            constexpr int intervals = 4;
             const QFontMetricsF metrics(style.legendFont);
             QStringList ticks;
             double width = 0.;
@@ -901,10 +1042,10 @@ namespace morphopt::ui
             const double bottom = (1. - pos[1]) * size.height() - line;
             const QRectF bar(left, bottom - .025 * size.height(), right - left, .025 * size.height());
             QLinearGradient gradient(bar.topLeft(), bar.topRight());
-            const int colors = lookup->GetNumberOfTableValues();
+            const int colors = table->GetNumberOfTableValues();
             for (int i = 0; i < colors; ++i)
             {
-                const auto *rgb = lookup->GetTableValue(i);
+                const auto *rgb = table->GetTableValue(i);
                 gradient.setColorAt(double(i) / (colors - 1), QColor::fromRgbF(rgb[0], rgb[1], rgb[2]));
             }
             paint.fillRect(bar, gradient);
@@ -936,7 +1077,8 @@ namespace morphopt::ui
 
         void drawLabels(QPainter &paint, QSize size)
         {
-            if (mode != Mode::Definition || !labels->isChecked() || items.empty())
+            if (mode != Mode::Definition || modeCombo->currentIndex() != 1 || !labels->isChecked() || items.empty() ||
+                size.width() < 48 || size.height() < 40)
             {
                 return;
             }
@@ -954,13 +1096,13 @@ namespace morphopt::ui
             font.setPixelSize(10);
             paint.setFont(font);
             const auto fm = paint.fontMetrics();
-            if (modeCombo->currentIndex() == 1)
+            QList<QRectF> occupied;
             {
                 QMap<QString, QColor> entries;
                 int longest = 0;
                 for (const auto &item : items)
                 {
-                    if (item.layer.kind == LayerKind::Surface && !item.layer.instance.isEmpty())
+                    if (item.style.visible && item.layer.kind == LayerKind::Surface && !item.layer.instance.isEmpty())
                     {
                         entries.insert(item.layer.instance, item.style.color);
                         longest = std::max(longest, int(item.layer.instance.size()));
@@ -969,6 +1111,7 @@ namespace morphopt::ui
                 const QRectF box(size.width() * .05, size.height() * .05,
                                  size.width() * std::clamp(.055 + .008 * longest, .13, .28),
                                  size.height() * std::min(.4, .025 * entries.size()));
+                occupied.append(box);
                 paint.fillRect(box, preferences.lightTheme ? QColor(248, 248, 248, 204) : QColor(26, 32, 42, 204));
                 font.setPixelSize(9);
                 paint.setFont(font);
@@ -977,15 +1120,16 @@ namespace morphopt::ui
                 {
                     const double y = box.top() + box.height() * (row++ + .5) / entries.size();
                     paint.fillRect(QRectF(box.left() + 8, y - 2.5, 5, 5), it.value());
-                    paint.setPen(it.value());
-                    paint.drawText(QPointF(box.left() + 16, y + 3), it.key());
+                    paint.setPen(preferences.lightTheme ? Qt::black : Qt::white);
+                    paint.drawText(QPointF(box.left() + 16, y + 3),
+                                   paint.fontMetrics().elidedText(it.key(), Qt::ElideMiddle, int(box.width()) - 20));
                 }
                 font.setPixelSize(10);
                 paint.setFont(font);
             }
-            if (modeCombo->currentIndex() == 0)
+            if (axes->GetEnabled())
             {
-                return;
+                occupied.append(QRectF(0., .8 * size.height(), .2 * size.width(), .2 * size.height()));
             }
             double xmin = size.width(), xmax = 0.;
             for (int i = 0; i < 8; ++i)
@@ -994,11 +1138,16 @@ namespace morphopt::ui
                 xmin = std::min(xmin, corner.x());
                 xmax = std::max(xmax, corner.x());
             }
-            const auto span = (xmax - xmin) * .5;
-            const auto modelSize = std::hypot(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]);
-            const auto scale =
-                modelSize * size.height() / std::max(1e-8, renderer->GetActiveCamera()->GetParallelScale() * 2.);
-            QList<QRectF> boxes;
+            constexpr int inset = 7, padding = 5;
+            const QRectF frame(inset, inset, size.width() - 2 * inset, size.height() - 2 * inset);
+            const int textWidth = int(frame.width()) - 2 * padding;
+            const int spacing = fm.height() + 1;
+            struct Card
+            {
+                QRectF box;
+                QStringList lines;
+            };
+            QList<Card> cards;
             for (const auto &item : items)
             {
                 const auto &layer = item.layer;
@@ -1009,59 +1158,50 @@ namespace morphopt::ui
                 const auto *anchor = layer.mesh->GetCenter();
                 const auto point = project(anchor[0], anchor[1], anchor[2]);
                 const auto type = layer.load["type"].toString();
-                const auto text = loadText(layer);
-                const auto lines = text.split('\n');
-                int width = 0;
-                for (const auto &line : lines)
-                {
-                    width = std::max(width, fm.horizontalAdvance(line));
-                }
-                // VTK's label padding is specified in physical pixels.
-                const auto ratio = paint.device()->devicePixelRatioF();
-                const auto margin = 6. / ratio;
-                const auto spacing = (font.pixelSize() + 2. / ratio);
-                const auto h = lines.size() * spacing + 2. * margin;
                 const bool left =
                     type == "ReferencePoint" || (type != "Couple" && point.x() <= (xmin + xmax) * .5 + .1);
-                double characters = 0.;
-                for (const auto &line : lines)
+                auto lines = loadText(layer).split('\n');
+                const auto place = [&]
                 {
-                    double count = 0.;
-                    for (const auto c : line)
+                    int width = 0;
+                    for (auto &line : lines)
                     {
-                        count += c.unicode() < 128 ? 1. : 1.65;
+                        line = fm.elidedText(line, Qt::ElideMiddle, textWidth);
+                        width = std::max(width, fm.horizontalAdvance(line));
                     }
-                    characters = std::max(characters, count);
-                }
-                const auto offset = span + scale * (.035 + std::min(.25, .11 + .0018 * characters));
-                const auto edge = (xmin + xmax) * .5 + (left ? -offset : offset);
-                const double x = edge - 7. / ratio;
-                const double y = point.y() - h + 7. / ratio;
-                QRectF box(x, y, width + 2. * margin, h);
-                for (int pass = 0; pass < items.size(); ++pass)
+                    const QSizeF measured(std::min(width, textWidth) + 2 * padding,
+                                          lines.size() * spacing + 2 * padding);
+                    return placeLabel(frame, measured, point, xmin, xmax, left, occupied);
+                };
+                auto box = place();
+                if (!box.isValid())
                 {
-                    auto found =
-                        std::ranges::find_if(boxes, [&](const QRectF &other) { return box.intersects(other); });
-                    if (found == boxes.end())
+                    // A compact name is preferable to obscuring another load's values.
+                    lines = {layer.name};
+                    box = place();
+                    if (!box.isValid())
                     {
-                        break;
+                        continue;
                     }
-                    box.moveTop(y < size.height() * .5 ? found->bottom() + 7 : found->top() - h - 7);
                 }
-                boxes.append(box);
+                cards.append({box, std::move(lines)});
                 auto leader = type == "Couple" ? QColor(preferences.lightTheme ? "#886327" : "#edc27e")
                                                : themedColor(item.style.color);
                 leader.setAlphaF(.68);
                 paint.setPen(QPen(leader, 1.));
-                paint.drawLine(point, QPointF(left ? box.right() : box.left(),
-                                              std::clamp(point.y(), box.top() + 4, box.bottom() - 4)));
+                paint.drawLine(point, QPointF(std::clamp(point.x(), box.left(), box.right()),
+                                              std::clamp(point.y(), box.top(), box.bottom())));
+            }
+            // Leaders run under the cards so later labels cannot strike through earlier text.
+            for (const auto &[box, lines] : std::as_const(cards))
+            {
                 paint.setPen(Qt::NoPen);
                 paint.setBrush(preferences.lightTheme ? QColor(248, 248, 248, 247) : QColor(32, 40, 51, 247));
                 paint.drawRoundedRect(box, 4., 4.);
                 paint.setPen(QColor(preferences.lightTheme ? "#000000" : "#dce4ee"));
                 for (int j = 0; j < lines.size(); ++j)
                 {
-                    paint.drawText(box.topLeft() + QPointF(margin, margin + 9 + spacing * j), lines[j]);
+                    paint.drawText(box.topLeft() + QPointF(padding, padding + fm.ascent() + spacing * j), lines[j]);
                 }
             }
         }
@@ -1114,6 +1254,10 @@ namespace morphopt::ui
         {
             if (flight)
             {
+                if (flight->isMinimized())
+                {
+                    flight->showNormal();
+                }
                 flight->raise();
                 flight->activateWindow();
                 return;
@@ -1130,6 +1274,7 @@ namespace morphopt::ui
             s.asset = asset;
             s.analysisModels = analysisModels;
             s.chinese = chinese;
+            s.translate();
             s.cameraRow->hide();
             s.parallel->setChecked(false);
             s.fly->setChecked(true);
@@ -1163,20 +1308,22 @@ namespace morphopt::ui
                 s.highlight = actorFor(source->GetInput());
                 s.highlight->GetProperty()->DeepCopy(highlight->GetProperty());
                 s.highlight->PickableOff();
-                s.setHighlight = setHighlight;
+                s.selection = selection;
                 s.renderer->AddActor(s.highlight);
                 s.applyStyle();
                 s.applySection();
             }
             layout->addWidget(snapshot, 1);
             auto *footer = new QHBoxLayout;
-            auto *hint = new QLabel(tr("WASD 水平移动（高度不变），Q/E "
-                                       "下降/上升；按住鼠标左键拖动转向，松开停止；Shift 加速，R 复位，Esc 关闭。",
-                                       "WASD move horizontally (constant height), Q/E down/up; hold and drag the left "
-                                       "mouse button to look, release to stop; Shift faster, R reset, Esc close."));
+            auto *hint = new QLabel(tr("WASD 水平移动，Q/E 下降或上升。按住鼠标左键或单指拖动转向。"
+                                       "Shift 加速，R 或双击触屏复位，Esc 关闭。",
+                                       "WASD moves horizontally, Q/E moves down or up. Drag with the left mouse button "
+                                       "or one finger to look around. Shift speeds up, R or a double-tap resets the "
+                                       "view, and Esc closes it."));
             hint->setWordWrap(true);
             footer->addWidget(hint, 1);
             auto *reset = new QPushButton(tr("复位视角", "Reset view"));
+            s.flightReset = reset;
             auto *close = new QPushButton(tr("关闭", "Close"));
             footer->addWidget(reset);
             footer->addWidget(close);
@@ -1195,7 +1342,14 @@ namespace morphopt::ui
             };
             restore();
             connect(reset, &QPushButton::clicked, dialog, restore);
-            reset->setShortcut(Qt::Key_R);
+            connect(reset, &QPushButton::clicked, snapshot,
+                    [snapshot]
+                    {
+                        if (snapshot->m_state->canvas)
+                        {
+                            snapshot->m_state->canvas->setFocus();
+                        }
+                    });
             connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
             connect(dialog, &QDialog::finished, q,
                     [this, snapshot]
@@ -1224,8 +1378,16 @@ namespace morphopt::ui
             {
                 return;
             }
-            const double frame[2] = {.96 * aspect, .96};
-            const double tangent = std::tan(cam->GetViewAngle() * std::numbers::pi / 360.);
+            // Leave the legend below the model when fitting. A manual pan or zoom remains unrestricted.
+            const auto height = std::max(1, renderer->GetSize()[1]);
+            const double inset = scalarBar->GetVisibility()
+                                     ? scalarBar->GetPosition()[1] +
+                                           std::min(scalarBar->GetHeight(), scalarBar->GetMaximumHeightInPixels() /
+                                                                                static_cast<double>(height))
+                                     : 0.;
+            const double frame[2] = {.96 * aspect, .96 - inset};
+            const double tangent = std::tan(cam->GetViewAngle() * std::numbers::pi / 360.) /
+                                   (cam->GetUseHorizontalViewAngle() ? aspect : 1.);
             const auto parallel = cam->GetParallelProjection();
             double lower[3] = {INFINITY, INFINITY, INFINITY}, upper[3] = {-INFINITY, -INFINITY, -INFINITY};
             for (const auto &item : items)
@@ -1242,9 +1404,11 @@ namespace morphopt::ui
                     matrix->MultiplyPoint(x, v);
                     for (int j = 0; j < 3; j++)
                     {
-                        const auto slope = parallel || j == 2 ? 0. : frame[j] * tangent;
-                        lower[j] = std::min(lower[j], v[j] - slope * v[2]);
-                        upper[j] = std::max(upper[j], v[j] + slope * v[2]);
+                        const auto depth = parallel || j == 2 ? 0. : tangent * v[2];
+                        const auto half = j == 2 ? 0. : frame[j] * depth;
+                        const auto center = j == 1 ? v[j] + inset * depth : v[j];
+                        lower[j] = std::min(lower[j], center - half);
+                        upper[j] = std::max(upper[j], center + half);
                     }
                 }
             }
@@ -1258,6 +1422,7 @@ namespace morphopt::ui
                 cam->SetParallelScale(extent);
             }
             double target[4] = {.5 * (lower[0] + upper[0]), .5 * (lower[1] + upper[1]), .5 * (lower[2] + upper[2]), 1.};
+            target[1] -= inset * extent;
             double world[4], eye[4];
             vtkNew<vtkMatrix4x4> inverse;
             vtkMatrix4x4::Invert(matrix, inverse);
@@ -1274,6 +1439,18 @@ namespace morphopt::ui
             render();
         }
 
+        void resetCamera()
+        {
+            if (scalarBar->GetVisibility() && !pendingFit)
+            {
+                fitCamera();
+            }
+            else
+            {
+                renderer->ResetCamera();
+            }
+        }
+
         void camera(int index)
         {
             auto *cam = renderer->GetActiveCamera();
@@ -1287,10 +1464,31 @@ namespace morphopt::ui
             pendingFit = canvas && !canvas->isVisible() && !items.empty();
             if (!items.empty())
             {
-                renderer->ResetCamera();
+                resetCamera();
             }
             renderer->ResetCameraClippingRange();
             render();
+        }
+
+        QString selectionText() const
+        {
+            if (!selection.failure.isEmpty())
+            {
+                return tr("无法高亮集合：", "Cannot highlight set: ") + selection.failure;
+            }
+            auto text = tr("部件：", "Part: ") + selection.part;
+            if (!selection.setKind.isEmpty())
+            {
+                const bool nodes = selection.setKind == "nodes";
+                return text + (nodes ? tr(" | 节点集：", " | Node set: ") : tr(" | 表面集合：", " | Surface set: ")) +
+                       selection.name;
+            }
+            text += tr(" · 面：", " · Surface: ") + selection.name;
+            if (!selection.instance.isEmpty() && selection.instance != selection.part)
+            {
+                text += tr(" · 实例：", " · Instance: ") + selection.instance;
+            }
+            return text;
         }
 
         void status()
@@ -1301,12 +1499,12 @@ namespace morphopt::ui
                 : items.empty() && mode != Mode::Definition ? tr("暂无可显示的数据", "No geometry to display")
                 : fly->isChecked() ? tr("WASD 移动，QE 升降，拖动鼠标转向，Esc 退出",
                                         "WASD to move, QE for elevation, drag to turn, Esc to exit")
-                : !selected.isEmpty()
-                    ? selected
+                : !selection.name.isEmpty() || !selection.failure.isEmpty()
+                    ? selectionText()
                     : tr("单击表面查看面名称；单击空白处清除选择。",
                          "Click a surface to inspect its name; click the background to clear the selection.");
             info->setVisible(!snapshot && (mode == Mode::Definition || !error.isEmpty()));
-            info->setText(text.left(220));
+            info->setText(error.isEmpty() ? text : text.left(220));
             info->setToolTip(text);
         }
 
@@ -1355,25 +1553,24 @@ namespace morphopt::ui
 
         void clearHighlight()
         {
-            if (setHighlight)
+            if (!selection.setKind.isEmpty())
             {
                 for (const auto &item : items)
                 {
                     item.actor->GetProperty()->SetOpacity(item.style.opacity);
                 }
-                setHighlight = false;
             }
             if (highlight)
             {
                 renderer->RemoveActor(highlight);
             }
             highlight = nullptr;
-            selected.clear();
+            selection = {};
         }
 
-        void select(const Item &item, const QString &face)
+        void select(const Item &item, const QString &face, qsizetype pickedCell = -1)
         {
-            const auto mesh = face.isEmpty() ? item.layer.mesh : faceMesh(item.layer, face);
+            const auto mesh = face.isEmpty() ? item.layer.mesh : faceMesh(item.layer, face, pickedCell);
             highlight = actorFor(mesh);
             highlight->PickableOff();
             highlight->GetMapper()->SetResolveCoincidentTopologyToPolygonOffset();
@@ -1385,15 +1582,15 @@ namespace morphopt::ui
             highlight->GetMapper()->SetRelativeCoincidentTopologyPolygonOffsetParameters(-1., -1.);
             renderer->AddActor(highlight);
             QString names = face.isEmpty() ? item.layer.name : face;
-            if (item.layer.name.startsWith("surface_") && (face.endsWith("_Head") || face.endsWith("_Bottom")))
+            if (item.layer.overlaps.contains(pickedCell))
+            {
+                names = item.layer.overlaps.value(pickedCell).join(", ");
+            }
+            else if (item.layer.name.startsWith("surface_") && (face.endsWith("_Head") || face.endsWith("_Bottom")))
             {
                 names.prepend(item.layer.name + "_All, ");
             }
-            selected = tr("部件：", "Part: ") + item.layer.part + tr(" · 面：", " · Surface: ") + names;
-            if (item.layer.instance != item.layer.part)
-            {
-                selected += tr(" · 实例：", " · Instance: ") + item.layer.instance;
-            }
+            selection = {item.layer.part, names, item.layer.instance};
             applySection();
         }
 
@@ -1405,7 +1602,7 @@ namespace morphopt::ui
             const auto *size = renderer->GetRenderWindow()->GetSize();
             const int x = qRound(p.x() * double(size[0]) / std::max(1, canvas->width()));
             const int y = size[1] - 1 - qRound(p.y() * double(size[1]) / std::max(1, canvas->height()));
-            QString picked;
+            QString picked, part;
             if (picker->Pick(x, y, 0, renderer))
             {
                 for (const auto &item : std::as_const(items))
@@ -1414,18 +1611,19 @@ namespace morphopt::ui
                     {
                         continue;
                     }
+                    part = item.layer.part;
                     picked = item.layer.cellNames.value(picker->GetCellId());
                     if (picked.isEmpty())
                     {
                         picked = item.layer.name + (item.layer.name.startsWith("surface_") ? "_All" : "");
                     }
-                    select(item, picked);
+                    select(item, picked, picker->GetCellId());
                     break;
                 }
             }
             status();
             render();
-            emit q->facePicked(picked);
+            emit q->facePicked(picked, part);
         }
 
         Style *currentStyle()
@@ -1436,13 +1634,13 @@ namespace morphopt::ui
 
         QString title(const Layer &layer) const
         {
-            if (mode == Mode::Result && layer.name.startsWith("mesh_"))
+            if (mode == Mode::Result && layer.field == "density")
             {
-                return layer.part;
+                return layer.part + tr("-密度场", "-Density field");
             }
             if (mode == Mode::Result && (layer.name.startsWith("surface_") || layer.name.startsWith("net_")))
             {
-                auto name = tr("曲面 ", "Surface ") + layer.name.section('_', 1, 1);
+                auto name = layer.part + tr("-曲面 ", "-Surface ") + layer.name.section('_', 1, 1);
                 if (layer.kind == LayerKind::Wire)
                 {
                     name += tr(" 网格", " mesh");
@@ -1469,7 +1667,7 @@ namespace morphopt::ui
             const bool surface = layer.kind != LayerKind::Wire && layer.kind != LayerKind::Net;
             const bool field = !layer.field.isEmpty();
             const QSignalBlocker b1(opacity), b2(edges), b3(lighting), b4(lineWidth), b5(pointSize), b6(scalars),
-                b7(colormap), b8(scalarVisible);
+                b7(colormap), b8(scalarVisible), b9(threshold);
             static_cast<QLabel *>(form->labelForField(scalars))
                 ->setText(density ? tr("显示密度云图", "Density contours") : tr("显示结果云图", "Result contours"));
             form->setRowVisible(color, !field || !style->scalars);
@@ -1479,6 +1677,10 @@ namespace morphopt::ui
             form->setRowVisible(scalars, field);
             form->setRowVisible(edges, surface && field);
             form->setRowVisible(threshold, density);
+            if (density)
+            {
+                threshold->setValue(thresholds.value(layer.part, .5));
+            }
             form->setRowVisible(colormap, density && style->scalars);
             form->setRowVisible(scalarVisible, density && style->scalars);
             color->setText(style->color.name());
@@ -1495,7 +1697,7 @@ namespace morphopt::ui
             colormap->setCurrentText(style->colormap);
         }
 
-        void palette(const QString &name)
+        void palette(vtkLookupTable *table, const QString &name)
         {
             // Interpolate the perceptually uniform color scales used by the original result viewer.
             static const QMap<QString, QStringList> scales{
@@ -1515,9 +1717,9 @@ namespace morphopt::ui
                 const double t = i * (colors.size() - 1) / 255.;
                 const int base = std::min(int(t), int(colors.size()) - 2);
                 const QColor a(colors[base]), b(colors[base + 1]);
-                lookup->SetTableValue(i, std::lerp(a.redF(), b.redF(), t - base),
-                                      std::lerp(a.greenF(), b.greenF(), t - base),
-                                      std::lerp(a.blueF(), b.blueF(), t - base));
+                table->SetTableValue(i, std::lerp(a.redF(), b.redF(), t - base),
+                                     std::lerp(a.greenF(), b.greenF(), t - base),
+                                     std::lerp(a.blueF(), b.blueF(), t - base));
             }
         }
 
@@ -1536,9 +1738,37 @@ namespace morphopt::ui
             return light.value(color.name(), color);
         }
 
+        /// Use the selected visible field for the shared legend, falling back to the first enabled field.
+        void updateLegend()
+        {
+            const Item *legend = nullptr;
+            const auto *selectedStyle = currentStyle();
+            for (const auto &item : std::as_const(items))
+            {
+                const auto &style = item.style;
+                if (!item.colors || !style.visible || !style.scalars)
+                {
+                    continue;
+                }
+                if (!legend || (style.scalarBar && (!legend->style.scalarBar || &style == selectedStyle)))
+                {
+                    legend = &item;
+                }
+            }
+            if (legend)
+            {
+                scalarBar->SetLookupTable(legend->colors);
+                const auto &layer = legend->layer;
+                const auto label = layer.field == "density"                         ? layer.part + " - density"
+                                   : layer.field == "U_mag" || layer.field == "|U|" ? QString("U")
+                                                                                    : layer.field;
+                scalarBar->SetTitle(label.toUtf8().constData());
+            }
+            scalarBar->SetVisibility(legend && legend->style.scalarBar);
+        }
+
         void applyStyle()
         {
-            bool showScale = false;
             const QSignalBlocker block(list);
             for (int i = 0; i < items.size(); ++i)
             {
@@ -1559,17 +1789,16 @@ namespace morphopt::ui
                     item.accent->GetProperty()->SetColor(tint.redF(), tint.greenF(), tint.blueF());
                 }
                 auto *mapper = item.actor->GetMapper();
-                if (!item.layer.field.isEmpty() && mapper->GetLookupTable() == lookup)
+                if (item.colors)
                 {
                     mapper->SetScalarVisibility(style.scalars);
                     if (style.scalars && style.visible)
                     {
-                        palette(style.colormap);
-                        showScale |= style.scalarBar;
+                        palette(item.colors, style.colormap);
                     }
                 }
                 auto *prop = item.actor->GetProperty();
-                prop->SetOpacity(setHighlight ? std::min(.18, style.opacity) : style.opacity);
+                prop->SetOpacity(selection.setKind.isEmpty() ? style.opacity : std::min(.18, style.opacity));
                 const auto tint = item.layer.kind == LayerKind::Load ? themedColor(style.color) : style.color;
                 prop->SetColor(tint.redF(), tint.greenF(), tint.blueF());
                 prop->SetEdgeVisibility(style.edges);
@@ -1594,7 +1823,7 @@ namespace morphopt::ui
                     prop->SetRenderPointsAsSpheres(true);
                 }
             }
-            scalarBar->SetVisibility(showScale);
+            updateLegend();
             updateControls();
             render();
         }
@@ -1612,31 +1841,49 @@ namespace morphopt::ui
         {
             const QSignalBlocker block(preset);
             preset->clear();
-            preset->addItem(tr("整体曲面", "All surfaces"), "all");
+            const bool design = mode == Mode::Result && cases->currentData().toString().isEmpty();
+            QSet<QString> owners;
             for (const auto &item : std::as_const(items))
             {
                 const auto &layer = item.layer;
+                if (design && layer.field == "density")
+                {
+                    preset->addItem(title(layer), key(layer));
+                    owners.insert("material/" + layer.part);
+                    continue;
+                }
                 if (!layer.name.startsWith("surface_") || layer.kind != LayerKind::Surface)
                 {
                     continue;
                 }
+                const auto owner = "part/" + layer.part;
+                if (design && !owners.contains(owner))
+                {
+                    owners.insert(owner);
+                    preset->addItem(layer.part + tr("-整体曲面", "-All surfaces"), owner);
+                }
                 const auto name = title(layer);
-                const QString id = "surface:" + layer.name.sliced(8);
-                preset->addItem(name, id);
-                preset->setItemData(preset->count() - 1, key(layer), Qt::UserRole + 1);
+                preset->addItem(name, key(layer));
                 const auto net = netKey(layer);
                 if (std::ranges::any_of(items, [&](const Item &other) { return key(other.layer) == net; }))
                 {
-                    preset->addItem(name + tr("（控制点网格）", " (control net)"), id + ":control-net");
-                    preset->setItemData(preset->count() - 1, net, Qt::UserRole + 1);
+                    preset->addItem(name + tr("（控制点网格）", " (control net)"), net);
                 }
             }
-            preset->setVisible(preset->count() > 1);
+            if (!design || owners.isEmpty())
+            {
+                preset->insertItem(0, tr("整体曲面", "All surfaces"), "all");
+            }
+            else if (owners.size() > 1)
+            {
+                preset->insertItem(0, tr("全部组件-整体视图", "All components-Overview"), "all");
+            }
+            preset->setVisible(design ? !owners.isEmpty() : preset->count() > 1);
             preset->addItem(tr("自定义", "Custom"), "custom");
             preset->setCurrentIndex(std::max(0, preset->findData(previous)));
         }
 
-        void applyPreset()
+        void applyPreset(QTreeWidgetItem *focused = nullptr)
         {
             const auto selection = preset->currentData().toString();
             if (selection == "custom")
@@ -1668,9 +1915,13 @@ namespace morphopt::ui
                 }
                 if (selection != "all")
                 {
-                    const auto target = preset->currentData(Qt::UserRole + 1).toString();
-                    style.visible = key(layer) == target || netKey(layer) == target;
-                    style.opacity = 1.;
+                    const bool wholePart = selection == "part/" + layer.part;
+                    style.visible = wholePart ? layer.kind == LayerKind::Surface
+                                              : key(layer) == selection || netKey(layer) == selection;
+                    if (style.visible && !wholePart)
+                    {
+                        style.opacity = 1.;
+                    }
                 }
                 if (mode == Mode::Mesh && i < analysisModels.size())
                 {
@@ -1686,7 +1937,7 @@ namespace morphopt::ui
                 }
             }
             const QSignalBlocker block(list);
-            list->setCurrentItem(list->topLevelItem(chosen));
+            list->setCurrentItem(focused ? focused : list->topLevelItem(chosen));
             applyStyle();
             status();
         }
@@ -1760,7 +2011,7 @@ namespace morphopt::ui
                       QColor(analysis ? "#53a76a" : "#2e8b57"));
             colorAxis(marker->GetZAxisShaftProperty(), marker->GetZAxisTipProperty(),
                       QColor(analysis ? "#518bd4" : "#0000ff"));
-            const auto label = QColor(analysis && !preferences.lightTheme ? "#e7ebf0" : "#000000");
+            const auto label = QColor(preferences.lightTheme ? "#000000" : "#e7ebf0");
             for (auto *axis :
                  {marker->GetXAxisCaptionActor2D(), marker->GetYAxisCaptionActor2D(), marker->GetZAxisCaptionActor2D()})
             {
@@ -1778,20 +2029,12 @@ namespace morphopt::ui
                                                std::ranges::none_of(items, [&](const Item &item)
                                                                     { return key(layer) == key(item.layer); });
                                     });
-            const bool switched = mode == Mode::Result && activeComponent != component;
-            if (switched)
-            {
-                choices[activeComponent] = preset->currentData().toString();
-                for (const auto &item : std::as_const(items))
-                {
-                    savedStyles[activeComponent].insert(key(item.layer), item.style);
-                }
-                activeComponent = component;
-            }
-            const auto previous = switched   ? choices.value(component)
-                                  : preserve ? preset->currentData().toString()
-                                             : QString{};
-            const int row = keepCamera ? list->indexOfTopLevelItem(list->currentItem()) : 0;
+            // Keep the logical set, never the old mesh, through edits and asynchronous previews.
+            const auto savedSelection = selection;
+            const auto previous = preserve ? preset->currentData().toString() : QString{};
+            const int row = list->indexOfTopLevelItem(list->currentItem());
+            const auto active = preserve && mode == Mode::Result && row >= 0 ? key(items.at(row).layer) : QString{};
+            QTreeWidgetItem *focused = nullptr;
             QMap<QString, Style> styles;
             if (previous == "custom")
             {
@@ -1799,10 +2042,6 @@ namespace morphopt::ui
                 {
                     styles.insert(key(item.layer), item.style);
                 }
-            }
-            if (switched)
-            {
-                styles = savedStyles.value(component);
             }
             const QSignalBlocker block(list);
             list->clear();
@@ -1841,6 +2080,7 @@ namespace morphopt::ui
                     }
                     first = false;
                 }
+                vtkSmartPointer<vtkLookupTable> colors;
                 if (!layer.field.isEmpty() && layer.mesh->GetNumberOfPoints() &&
                     (items.size() >= analysisModels.size() || analysisModels.at(items.size()).contour))
                 {
@@ -1856,24 +2096,28 @@ namespace morphopt::ui
                     {
                         const bool vectors = data->GetNumberOfComponents() > 1;
                         auto *r = data->GetRange(vectors ? -1 : 0);
-                        range[0] = std::min(range[0], r[0]);
-                        range[1] = std::max(range[1], r[1]);
-                        if (scene.hasDensity)
+                        if (layer.field == "density")
                         {
-                            range[0] = 0.;
+                            // Different materials can have different full-density values and palettes.
+                            colors = vtkSmartPointer<vtkLookupTable>::New();
+                            colors->SetNumberOfTableValues(256);
+                            colors->Build();
                             auto *maximum = layer.mesh->GetFieldData()->GetArray("density_max");
-                            if (maximum && maximum->GetNumberOfTuples())
-                            {
-                                range[1] = std::max(range[1], maximum->GetTuple1(0));
-                            }
+                            const double upper = maximum && maximum->GetNumberOfTuples() ? maximum->GetTuple1(0) : r[1];
+                            colors->SetTableRange(0., upper);
                         }
-                        lookup->SetVectorModeToMagnitude();
-                        mapper->SetLookupTable(lookup);
+                        else
+                        {
+                            range[0] = std::min(range[0], r[0]);
+                            range[1] = std::max(range[1], r[1]);
+                            colors = lookup.GetPointer();
+                        }
+                        colors->SetVectorModeToMagnitude();
+                        mapper->SetLookupTable(colors);
                         mapper->UseLookupTableScalarRangeOn();
                         mapper->SelectColorArray(name.constData());
                         mapper->SetColorModeToMapScalars();
                         mapper->ScalarVisibilityOn();
-                        scalarBar->SetTitle(name == "U_mag" || name == "|U|" ? "U" : name.constData());
                     }
                     else
                     {
@@ -1882,7 +2126,12 @@ namespace morphopt::ui
                 }
                 renderer->AddActor(actor);
                 auto *entry = new QTreeWidgetItem(list, {title(layer)});
+                entry->setToolTip(0, entry->text(0));
                 entry->setFlags(entry->flags() | Qt::ItemIsUserCheckable);
+                if (id == active)
+                {
+                    focused = entry;
+                }
                 vtkSmartPointer<vtkActor> accent;
                 if (layer.accent && layer.accent->GetNumberOfCells())
                 {
@@ -1900,14 +2149,16 @@ namespace morphopt::ui
                     mapper->SetRelativeCoincidentTopologyLineOffsetParameters(-2., -4.);
                     renderer->AddActor(accent);
                 }
-                items.append({std::move(layer), style, actor, accent});
+                items.append({std::move(layer), style, actor, accent, colors});
             }
             if (range[0] <= range[1])
             {
                 lookup->SetTableRange(range[0], range[1]);
+            }
+            if (std::ranges::any_of(items, [](const Item &item) { return item.colors != nullptr; }))
+            {
                 renderer->AddViewProp(scalarBar);
             }
-            list->setCurrentItem(list->topLevelItem(std::min(row, int(items.size()) - 1)));
             const int height = items.empty() ? list->fontMetrics().height() : list->sizeHintForRow(0);
             list->setMaximumHeight(std::min(240, height * std::max(3, int(items.size())) + 2 * list->frameWidth()));
             const bool partView = modeCombo->currentIndex() == 0;
@@ -1925,25 +2176,31 @@ namespace morphopt::ui
             rebuildPresets(previous);
             if (previous == "custom")
             {
+                list->setCurrentItem(focused ? focused : list->topLevelItem(row < items.size() ? row : 0));
                 applyStyle();
             }
             else
             {
-                applyPreset();
+                applyPreset(focused);
             }
             applySection();
             if (!keepCamera)
             {
                 camera(0);
             }
-            else if (added || switched)
+            else if (added)
             {
                 pendingFit = canvas && !canvas->isVisible() && !items.empty();
-                renderer->ResetCamera();
+                resetCamera();
             }
             else
             {
                 renderer->ResetCameraClippingRange();
+            }
+            if (preserve && mode == Mode::Definition && partView && !savedSelection.setKind.isEmpty() &&
+                savedSelection.part == parts->currentData().toString())
+            {
+                q->showPartSet(savedSelection.part, savedSelection.setKind, savedSelection.name);
             }
             rebuilding = false;
             render();
@@ -1962,17 +2219,21 @@ namespace morphopt::ui
             }
             else if (mode == Mode::Result)
             {
-                const QSignalBlocker limitBlock(threshold);
-                threshold->setValue(thresholds.value(component, .5));
-                const QString frame = QString::number(iteration) + "/" + component + "/" + loadCase + "/" +
-                                      QString::number(scale->value()) + "/" + QString::number(threshold->value());
+                QString frame = QString::number(iteration) + "/" + loadCase + "/" + QString::number(scale->value());
+                if (loadCase.isEmpty())
+                {
+                    for (auto it = thresholds.cbegin(); it != thresholds.cend(); ++it)
+                    {
+                        frame += "/" + it.key() + "=" + QString::number(it.value());
+                    }
+                }
                 if (auto *cached = frames.object(frame))
                 {
                     scene = *cached;
                 }
                 else
                 {
-                    scene = resultScene(directory, iteration, loadCase, scale->value(), threshold->value(), component);
+                    scene = resultScene(directory, iteration, loadCase, scale->value(), thresholds);
                     if (scene.errors.isEmpty() && !scene.layers.isEmpty())
                     {
                         qsizetype cost = 1;
@@ -2010,10 +2271,6 @@ namespace morphopt::ui
                     }
                 }
                 scene.layers = std::move(ordered);
-                if (!component.isEmpty())
-                {
-                    scene.cases.clear();
-                }
             }
             else if (mode == Mode::Mesh)
             {
@@ -2022,7 +2279,7 @@ namespace morphopt::ui
             if (!loadCase.isEmpty() && !scene.cases.contains(loadCase))
             {
                 cases->clear();
-                refresh(false);
+                refresh(mode == Mode::Definition && preserve);
                 return;
             }
             cases->clear();
@@ -2098,10 +2355,7 @@ namespace morphopt::ui
                             {
                                 const auto layer = previewMesh(object);
                                 previews.insert(part, layer);
-                                if (layer.cadFaceCount)
-                                {
-                                    emit q->partFaceCountChanged(part, layer.cadFaceCount);
-                                }
+                                emit q->partPreviewReady(part, layer.cadFaceCount);
                             }
                             refresh(true);
                         }
@@ -2225,12 +2479,9 @@ namespace morphopt::ui
         const QSignalBlocker partsBlock(s.parts), caseBlock(s.cases);
         s.parts->clear();
         s.cases->clear();
-        s.savedStyles.clear();
-        s.choices.clear();
         s.thresholds.clear();
-        s.frames.clear();
+        invalidateResultCache();
         s.asset = false;
-        s.activeComponent.clear();
         s.analysisModels.clear();
         s.refresh(false);
     }
@@ -2290,14 +2541,25 @@ namespace morphopt::ui
         s.previewNext();
     }
 
+    QJsonArray Viewport::designBounds(const QJsonObject &part, const QString &baseDirectory) const
+    {
+        const auto name = part["name"].toString();
+        if (m_state->previews.contains(name) &&
+            m_state->cachedRequests.value(name) != previewRequest(part, baseDirectory))
+        {
+            return {};
+        }
+        return partBounds(part, baseDirectory, m_state->previews);
+    }
+
     std::pair<qsizetype, qsizetype> Viewport::showAsset(const QJsonObject &node, const QString &baseDirectory)
     {
         const auto params = node["params"].toObject();
         const auto type = params["type"].toString();
         Scene scene;
-        if (type == "mesh_surface")
+        if (node["kind"] == "surface")
         {
-            scene = meshScene(QDir(baseDirectory).absoluteFilePath(params["path_stl"].toString()), {}, 0.);
+            scene.layers.append(boundarySurface(params, baseDirectory, 0));
         }
         else
         {
@@ -2366,7 +2628,7 @@ namespace morphopt::ui
                         mesh = item.layer.mesh;
                         break;
                     }
-                    if (item.layer.cellNames.contains(name))
+                    if (item.layer.hasFace(name))
                     {
                         mesh = faceMesh(item.layer, name);
                         break;
@@ -2450,15 +2712,12 @@ namespace morphopt::ui
             s.highlight->GetMapper()->SetResolveCoincidentTopologyToPolygonOffset();
             s.highlight->GetMapper()->SetRelativeCoincidentTopologyPolygonOffsetParameters(-2., -2.);
             s.renderer->AddActor(s.highlight);
-            s.setHighlight = true;
-            s.selected = s.tr("部件：", "Part: ") + partName +
-                         (nodes ? s.tr(" | 节点集：", " | Node set: ") : s.tr(" | 表面集合：", " | Surface set: ")) +
-                         name;
+            s.selection = {partName, name, {}, nodes ? "nodes" : "surfaces"};
             s.applySection();
         }
         catch (const std::exception &error)
         {
-            s.selected = s.tr("无法高亮集合：", "Cannot highlight set: ") + QString::fromUtf8(error.what());
+            s.selection.failure = QString::fromUtf8(error.what());
         }
         s.status();
         s.render();
@@ -2469,9 +2728,16 @@ namespace morphopt::ui
         return m_state->panel;
     }
 
-    void Viewport::setResultComponent(const QString &name)
+    QStringList Viewport::selectedComponentPath() const
     {
-        m_state->component = name;
+        const auto &s = *m_state;
+        const auto row = s.list->indexOfTopLevelItem(s.list->currentItem());
+        if (row < 0 || row >= s.items.size())
+        {
+            return {};
+        }
+        const auto &layer = s.items.at(row).layer;
+        return {layer.field == "density" ? "Material" : "Part", layer.part};
     }
 
     void Viewport::showAnalysis(const QList<AnalysisModel> &models, const QString &field, bool deformed)
@@ -2509,6 +2775,11 @@ namespace morphopt::ui
         s.refresh(preserve);
     }
 
+    void Viewport::invalidateResultCache()
+    {
+        m_state->frames.clear();
+    }
+
     void Viewport::showMesh(const QString &filePath, const QString &scalarName, double scale)
     {
         auto &s = *m_state;
@@ -2542,7 +2813,7 @@ namespace morphopt::ui
                 s.select(item, {});
                 break;
             }
-            if (layer.cellNames.contains(name))
+            if (layer.hasFace(name))
             {
                 s.select(item, name);
                 break;
@@ -2581,13 +2852,8 @@ namespace morphopt::ui
     bool Viewport::hasContours() const
     {
         const auto &s = *m_state;
-        return std::ranges::any_of(s.items,
-                                   [&](const auto &item)
-                                   {
-                                       auto *mapper = item.actor->GetMapper();
-                                       return item.style.visible && !item.layer.field.isEmpty() &&
-                                              mapper->GetScalarVisibility() && mapper->GetLookupTable() == s.lookup;
-                                   });
+        return std::ranges::any_of(s.items, [](const auto &item)
+                                   { return item.colors && item.style.visible && item.style.scalars; });
     }
 
     FrameStyle Viewport::frameStyle() const
@@ -2705,6 +2971,10 @@ namespace morphopt::ui
         if (event->type() == QEvent::Resize || event->type() == QEvent::Show)
         {
             s.overlay->setGeometry(s.canvas->rect());
+            const int font = s.scalarBar->GetLabelTextProperty()->GetFontSize();
+            const double width = s.canvas->width() * s.canvas->devicePixelRatioF() * s.scalarBar->GetWidth();
+            s.scalarBar->SetMaximumHeightInPixels(qRound(3.6 * font));
+            s.scalarBar->SetNumberOfLabels(width < 22 * font ? 3 : 5);
         }
         if (event->type() == QEvent::Show)
         {
@@ -2713,8 +2983,8 @@ namespace morphopt::ui
                                {
                                    if (m_state->pendingFit)
                                    {
-                                       m_state->renderer->ResetCamera();
                                        m_state->pendingFit = false;
+                                       m_state->resetCamera();
                                    }
                                    m_state->render();
                                });
@@ -2755,8 +3025,22 @@ namespace morphopt::ui
                     }
                     return true;
                 }
+                if (s.flightReset)
+                {
+                    // Avoid leaking camera/representation shortcuts to the VTK interactor.
+                    if (event->type() == QEvent::KeyPress && value == Qt::Key_Escape)
+                    {
+                        window()->close();
+                    }
+                    else if (event->type() == QEvent::KeyPress && value == Qt::Key_R && !key->isAutoRepeat())
+                    {
+                        s.flightReset->click();
+                    }
+                    return true;
+                }
             }
-            if (event->type() == QEvent::Wheel)
+            if (event->type() == QEvent::Wheel || event->type() == QEvent::MouseButtonDblClick ||
+                (event->type() == QEvent::MouseMove && s.pressedButton != Qt::LeftButton))
             {
                 return true;
             }
@@ -2787,18 +3071,7 @@ namespace morphopt::ui
             }
             if (s.fly->isChecked() && s.pressedButton == Qt::LeftButton && mouse->buttons().testFlag(Qt::LeftButton))
             {
-                auto *cam = s.renderer->GetActiveCamera();
-                const auto *direction = cam->GetDirectionOfProjection();
-                const auto *eye = cam->GetPosition();
-                constexpr double angle = std::numbers::pi / 180.;
-                const auto yaw = std::atan2(direction[1], direction[0]) - delta.x() * .2 * angle;
-                const auto pitch = std::clamp(std::asin(std::clamp(direction[2], -1., 1.)) - delta.y() * .2 * angle,
-                                              -89. * angle, 89. * angle);
-                const auto distance = cam->GetDistance();
-                cam->SetFocalPoint(eye[0] + distance * std::cos(yaw) * std::cos(pitch),
-                                   eye[1] + distance * std::sin(yaw) * std::cos(pitch),
-                                   eye[2] + distance * std::sin(pitch));
-                cam->SetViewUp(0., 0., 1.);
+                CameraGestures::lookAround(s.renderer->GetActiveCamera(), delta);
                 s.renderer->ResetCameraClippingRange();
                 s.press = mouse->position();
                 s.render();
@@ -2853,14 +3126,7 @@ namespace morphopt::ui
             auto *cam = s.renderer->GetActiveCamera();
             if (key == Qt::Key_Escape && s.fly->isChecked())
             {
-                if (auto *dialog = qobject_cast<QDialog *>(window()))
-                {
-                    dialog->close();
-                }
-                else
-                {
-                    s.fly->setChecked(false);
-                }
+                s.fly->setChecked(false);
                 return true;
             }
             if (key == Qt::Key_Home)

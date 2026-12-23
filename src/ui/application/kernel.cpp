@@ -94,7 +94,7 @@ namespace morphopt::ui
 
     QString kernelText(QByteArrayView output)
     {
-        static const QRegularExpression ansi(R"(\x1b\[[0-9;]*[A-Za-z])");
+        static const QRegularExpression ansi(R"(\x1b(?:\[[0-?]*[ -/]*[@-~]|[@-_]))");
         return QString::fromUtf8(output).remove(ansi);
     }
 
@@ -109,8 +109,12 @@ namespace morphopt::ui
 #endif
     }
 
-    bool stopJob(QProcess *process)
+    bool stopJob(QProcess *process, QString *error)
     {
+        if (error)
+        {
+            error->clear();
+        }
         if (process->state() == QProcess::NotRunning)
         {
             return true;
@@ -123,7 +127,26 @@ namespace morphopt::ui
             cleanup.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args)
                                                       { args->flags |= CREATE_NO_WINDOW; });
             cleanup.start("taskkill.exe", {"/PID", QString::number(id), "/T", "/F"});
-            cleanup.waitForFinished(10000);
+            const auto finished = cleanup.waitForFinished(10000);
+            if (!finished || cleanup.exitStatus() != QProcess::NormalExit || cleanup.exitCode() != 0)
+            {
+                // The process may have exited between the confirmation and taskkill.
+                if (process->waitForFinished(0) || process->state() == QProcess::NotRunning)
+                {
+                    return true;
+                }
+                if (error)
+                {
+                    *error = finished ? QString::fromLocal8Bit(cleanup.readAllStandardError()).trimmed()
+                                      : cleanup.errorString();
+                    if (error->isEmpty())
+                    {
+                        *error = QString::fromLocal8Bit(cleanup.readAllStandardOutput()).trimmed();
+                    }
+                }
+                // Killing just the parent would leave the solver children running.
+                return false;
+            }
         }
 #else
         if (id <= 0 || ::kill(-static_cast<pid_t>(id), SIGTERM) != 0)
@@ -142,7 +165,15 @@ namespace morphopt::ui
             process->kill();
             process->waitForFinished(3000);
         }
-        return process->state() == QProcess::NotRunning;
+        if (process->state() != QProcess::NotRunning)
+        {
+            if (error)
+            {
+                *error = process->errorString();
+            }
+            return false;
+        }
+        return true;
     }
 
     void exportWithDesktop(QWidget *parent, const QStringList &arguments, bool chinese)

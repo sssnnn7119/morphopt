@@ -1,4 +1,5 @@
 #include "definition_editor.h"
+#include "../model/initial_design.h"
 #include "../application/definitions.h"
 #include "../visualization/viewport.h"
 
@@ -87,15 +88,18 @@ namespace morphopt::ui
             QTreeWidgetItem *first = nullptr;
             QTreeWidgetItem *scripts = nullptr;
             QTreeWidgetItem *geometry = nullptr;
+            QTreeWidgetItem *fields = nullptr;
             for (qsizetype i = 0; i < m_assets.size(); ++i)
             {
                 const auto &asset = m_assets.at(i);
                 const bool script = asset.format == "py";
-                auto *&group = script ? scripts : geometry;
+                const bool material = asset.node["kind"] == "material";
+                auto *&group = script ? scripts : material ? fields : geometry;
                 if (!group)
                 {
-                    group = new QTreeWidgetItem(m_tree, {script ? t("Python script (*.py)", "Python 脚本 (*.py)")
-                                                                : t("Geometry assets", "几何资产")});
+                    group = new QTreeWidgetItem(m_tree, {script     ? t("Python script (*.py)", "Python 脚本 (*.py)")
+                                                         : material ? t("Material fields", "材料场")
+                                                                    : t("Geometry assets", "几何资产")});
                     group->setFlags(Qt::ItemIsEnabled);
                     group->setExpanded(true);
                 }
@@ -152,6 +156,21 @@ namespace morphopt::ui
                                      asset.references.join(", ")));
             const bool changed = asset.content != m_previous.content || asset.node != m_previous.node ||
                                  asset.source != m_previous.source;
+            if (asset.node["kind"] == "material")
+            {
+                const auto &field = definition::initialDesign(asset.node["params"].toObject(), m_base);
+                const auto &b = field.bounds;
+                message(field.error.isEmpty() ? t("SIMP control grid · %1", "SIMP 控制网格 · %1").arg(field.fieldSize) +
+                                                    QString("\nX [%1, %2]   Y [%3, %4]   Z [%5, %6]")
+                                                        .arg(b.at(0).toDouble())
+                                                        .arg(b.at(1).toDouble())
+                                                        .arg(b.at(2).toDouble())
+                                                        .arg(b.at(3).toDouble())
+                                                        .arg(b.at(4).toDouble())
+                                                        .arg(b.at(5).toDouble())
+                                              : field.error);
+                return;
+            }
             if (asset.format == "py")
             {
                 if (!m_script)

@@ -16,7 +16,9 @@
 #include "optcore/modelparams/parts/box_part.h"
 #include "optcore/modelparams/parts/cad_part.h"
 #include "optcore/modelparams/parts/inp_part.h"
-#include "optcore/workspace.h"
+#include "optcore/objectivevars/displacement.h"
+#include "optcore/objectivevars/pythonvariable.h"
+#include "optcore/objectivevars/workspace.h"
 #include "shapeopt/objectivefuncs/boundarys.h"
 #include "shapeopt/objectivefuncs/distancesurface.h"
 #include "shapeopt/objectivefuncs/shapederivative.h"
@@ -45,7 +47,6 @@
 #include <numeric>
 #include <set>
 #include <string_view>
-#include <tuple>
 #include <typeinfo>
 
 namespace morphopt
@@ -73,9 +74,7 @@ namespace morphopt
         if (!p_objective)
         {
             const auto &settings = nodes.at("objective").at("params");
-            p_objective.emplace(settings.contains("objective_function")
-                                    ? parse_objective(settings.at("objective_function"), params.m_feamodel)
-                                    : parse_objective_terms(settings, params.m_feamodel));
+            p_objective.emplace(parse_objective(settings, params.m_feamodel));
         }
         Controller task(text(m_document, "label"), text(m_document, "result_folder"), std::move(params),
                         std::move(solver), std::move(updater), std::move(*p_objective));
@@ -142,16 +141,19 @@ namespace morphopt
         std::set<std::string> kinds{"geometry", "loads", "steps", "materials", "solver", "updater", "objective"};
         auto nodes = Json::object();
         History history;
-        const auto file = [&](const std::string &p_name)
+        const auto resolve = [&](Json &params, Json &saved, const char *key)
         {
-            const auto path = (m_directory / p_name).lexically_normal();
-            return std::tuple{path.string(), history.add_asset(path, path)};
+            const auto path = (m_directory / text(params, key)).lexically_normal();
+            require(fs::is_regular_file(path), "Missing asset: " + path.string());
+            params[key] = path.string();
+            saved[key] = history.add_asset(path, path);
         };
         for (auto &archive : children)
         {
             const auto kind = text(archive, "kind");
             require(kinds.erase(kind) == 1, "Unknown or duplicate component: " + kind);
-            if (!p_compiled && kind == "objective" && archive.at("params").contains("objective_function"))
+            if (!p_compiled && kind == "objective" && archive.at("params").contains("objective_function") &&
+                archive.at("params").at("objective_function").contains("variables"))
             {
                 auto &runtime = nodes[kind] = archive;
                 auto &variables = runtime.at("params").at("objective_function").at("variables");
@@ -176,6 +178,19 @@ namespace morphopt
                     saved["file"] = history.add_asset(filename, text(variable, "source"));
                 }
             }
+            if (kind == "materials")
+            {
+                auto &runtime = nodes[kind] = archive;
+                auto &materials = runtime.at("children");
+                for (std::size_t i = 0; i < materials.size(); ++i)
+                {
+                    auto &params = materials.at(i).at("params");
+                    if (params.contains("file"))
+                    {
+                        resolve(params, archive.at("children").at(i).at("params"), "file");
+                    }
+                }
+            }
             if (kind != "geometry")
             {
                 continue;
@@ -188,8 +203,7 @@ namespace morphopt
                 auto &copy = archive.at("children").at(i);
                 if (part.at("params").at("type") == "INPPart")
                 {
-                    std::tie(part.at("params").at("mesh_file"), copy.at("params").at("mesh_file")) =
-                        file(text(part.at("params"), "mesh_file"));
+                    resolve(part.at("params"), copy.at("params"), "mesh_file");
                 }
                 auto &features = part.at("children");
                 for (std::size_t j = 0; j < features.size(); ++j)
@@ -197,16 +211,23 @@ namespace morphopt
                     auto &child = features.at(j);
                     auto &params = child.at("params");
                     auto &saved = copy.at("children").at(j).at("params");
-                    if (child.at("kind") == "surface" && params.at("type") == "mesh_surface")
+                    if (child.at("kind") == "surface")
                     {
-                        std::tie(params.at("path_stl"), saved.at("path_stl")) = file(text(params, "path_stl"));
+                        if (params.at("type") == "mesh_surface")
+                        {
+                            resolve(params, saved, "path_stl");
+                        }
+                        else if (params.at("type") == "bsp_file" || params.at("type") == "cpgeo_file")
+                        {
+                            resolve(params, saved, "file");
+                        }
                     }
                     else if (child.at("kind") == "cad_operation" && params.at("operation_type") == "StepImport")
                     {
                         saved.erase("filename");
                         if (params.contains("file"))
                         {
-                            std::tie(params.at("file"), saved.at("file")) = file(text(params, "file"));
+                            resolve(params, saved, "file");
                         }
                         else
                         {
@@ -287,14 +308,22 @@ namespace morphopt
             }
             else if (type == "SIMP_BSPFieldMaterials")
             {
+                const auto add_field = [&](const auto &...initial)
+                {
+                    params.m_materials.add_material(std::make_shared<SIMP_BSPFieldMaterials>(
+                        name, part, parse_material(settings), density, positive(settings, "simp_ratio_min"), initial...,
+                        settings.value("voidpenalfactor", 0.), settings.at("materialpenalty").get<int>(),
+                        text(settings, "elementname")));
+                };
+                if (settings.contains("file"))
+                {
+                    add_field(fs::path(text(settings, "file")));
+                    continue;
+                }
                 const auto &bounds = settings.at("bounding_box");
                 require(bounds.is_array() && bounds.size() == 6, "Expected six bounding box coordinates");
-                params.m_materials.add_material(std::make_shared<SIMP_BSPFieldMaterials>(
-                    name, part, parse_material(settings), density, positive(settings, "simp_ratio_min"),
-                    bounds.get<std::array<double, 6>>(), positive(settings, "simp_field_resolution"),
-                    count(settings, "degree"), settings.at("initial_ratio").get<double>(),
-                    settings.value("voidpenalfactor", 0.), settings.at("materialpenalty").get<int>(),
-                    text(settings, "elementname")));
+                add_field(bounds.get<std::array<double, 6>>(), positive(settings, "simp_field_resolution"),
+                          count(settings, "degree"), settings.at("initial_ratio").get<double>());
             }
             else
             {
@@ -459,9 +488,19 @@ namespace morphopt
             require(!p_params.value("is_updatable", false), "STL surfaces are fixed");
             return MeshSurface::initialize_from_stl_file(name, text(p_params, "path_stl"));
         }
+        const bool active = p_params.value("is_updatable", true);
+        if (surface == "cpgeo_file" || surface == "bsp_file")
+        {
+            const auto path = fs::path(text(p_params, "file"));
+            const auto spacing = p_params.value("seed_size", 1.4);
+            if (surface == "cpgeo_file")
+            {
+                return CPGEOSurface::initialize_from_file(name, active, path, spacing);
+            }
+            return BspSurface::initialize_from_file(name, active, path, spacing);
+        }
         require(surface == "cpgeo_cylinder" || surface == "cpgeo_sphere" || surface == "bsp_cylinder",
                 "Unsupported surface: " + surface);
-        const bool active = p_params.value("is_updatable", true);
         const auto radius = positive(p_params, "r0"), size = positive(p_params, "seed_size");
         const auto location = xyz(p_params, "init_location");
         if (surface == "cpgeo_sphere")
@@ -515,8 +554,8 @@ namespace morphopt
                                              count(settings, "mesh_order"), std::move(p_instances));
         }
         detail::require(type == "CADPart", "Unsupported part: " + type);
-        return std::make_shared<CADPart>(name, parse_cad(p_part), count(settings, "mesh_order"),
-                                         std::move(p_instances), exterior.empty() ? "extern" : exterior);
+        return std::make_shared<CADPart>(name, parse_cad(p_part), count(settings, "mesh_order"), std::move(p_instances),
+                                         exterior.empty() ? "extern" : exterior);
     }
 
     torchfea::api::CADHistory TaskParser::parse_cad(const Json &p_part)
@@ -777,9 +816,12 @@ namespace morphopt
                 }
                 else if (type == "VolFrac")
                 {
+                    const auto block = settings.value("elementname", "");
+                    require(block.empty() || block == material->m_elementname,
+                            "VolFrac must target the SIMP material block: " + material->m_elementname);
                     updater->add_constraint(std::make_unique<VolFrac>(
                         settings.at("volfrac_min").get<double>(), settings.at("volfrac_max").get<double>(),
-                        text(settings, "elementname"), positive(settings, "penalty")));
+                        material->m_elementname, positive(settings, "penalty")));
                 }
                 else
                 {
@@ -920,168 +962,28 @@ namespace morphopt
         return update;
     }
 
-    std::vector<std::pair<char, std::string>> TaskParser::parse_terms(const std::string &p_expression,
-                                                                      const Json &p_variables)
+    ObjectiveFunction TaskParser::parse_objective(const Json &p_settings, const FEAParams &p_fea)
     {
-        std::vector<std::pair<char, std::string>> terms;
-        std::size_t pos = p_expression.find_first_not_of(" \t\r\n");
-        char op = '+';
-        if (pos != std::string::npos && p_expression[pos] == '-')
+        const auto definition = p_settings.value("objective_function", Json::object());
+        const auto variables = definition.value("variables", Json::object());
+        const auto native = p_settings.value("objective_terms", Json::array());
+        require(variables.is_object() && native.is_array(), "Invalid objective declaration");
+        ObjectiveFunction::Variables responses;
+        std::string sum;
+        auto add_variable = [&](const std::string &name, std::unique_ptr<ObjectiveVariable> variable)
         {
-            op = p_expression[pos++];
-        }
-        std::set<std::string> used;
-        while (true)
-        {
-            pos = p_expression.find_first_not_of(" \t\r\n", pos);
-            require(pos != std::string::npos &&
-                        (std::isalpha(static_cast<unsigned char>(p_expression[pos])) || p_expression[pos] == '_'),
-                    "Expected variable in expression: " + p_expression);
-            const auto begin = pos++;
-            while (pos < p_expression.size() &&
-                   (std::isalnum(static_cast<unsigned char>(p_expression[pos])) || p_expression[pos] == '_'))
-            {
-                ++pos;
-            }
-            const auto name = p_expression.substr(begin, pos - begin);
-            require(p_variables.contains(name), "Unknown objective variable: " + name);
-            used.insert(name);
-            terms.emplace_back(op, name);
-            pos = p_expression.find_first_not_of(" \t\r\n", pos);
-            if (pos == std::string::npos)
-            {
-                break;
-            }
-            op = p_expression[pos++];
-            require(op == '+' || op == '-', "Only scalar + and - are implemented");
-        }
-
-        for (const auto &[name, variable] : p_variables.items())
-        {
-            require(used.contains(name), "Unused objective variable: " + name);
-        }
-        return terms;
-    }
-
-    ObjectiveFunction TaskParser::parse_objective(const Json &p_definition, const FEAParams &p_fea)
-    {
-        const auto &variables = p_definition.at("variables");
-        require(variables.is_object() && !variables.empty(), "Missing objective variables");
-        const auto expression = text(p_definition, "expression");
-        auto terms = parse_terms(expression, variables);
+            require(responses.emplace(name, std::move(variable)).second, "Duplicate objective variable: " + name);
+            sum += (sum.empty() ? "" : " + ") + name;
+        };
         std::vector<std::string> steps;
-        std::map<std::string, Displacement> displacements;
-        std::map<std::string, PythonVariable> python;
-        const auto append_step = [&steps](const std::string &p_name)
+        const auto append_step = [&steps, &p_fea](const std::string &p_name)
         {
+            require(p_fea.m_work_conditions.contains(p_name), "Unknown objective step: " + p_name);
             if (std::ranges::find(steps, p_name) == steps.end())
             {
                 steps.push_back(p_name);
             }
         };
-        for (const auto &[name, variable] : variables.items())
-        {
-            const auto type = text(variable, "type");
-            if (type == "displacement")
-            {
-                const std::array<std::string, 6> components{"ux", "uy", "uz", "rx", "ry", "rz"};
-                const auto component = std::ranges::find(components, text(variable, "component"));
-                require(component != components.end(), "Invalid component: " + name);
-                const auto step = text(variable, "step");
-                const auto point = text(variable, "reference_point");
-                require(p_fea.has_interface<ReferencePoint>(point), "Unknown reference point: " + point);
-                append_step(step);
-                displacements.emplace(name,
-                                      Displacement{step, point, static_cast<int>(component - components.begin())});
-            }
-            else if (type == "python")
-            {
-                PythonVariable callback;
-                callback.m_function = text(variable, "function");
-                callback.m_source = text(variable, "source");
-                callback.m_steps = variable.at("steps").get<std::vector<std::string>>();
-                std::set<std::string> seen_steps;
-                require(!callback.m_steps.empty(), "Expected distinct steps: " + name);
-                for (const auto &step : callback.m_steps)
-                {
-                    require(seen_steps.insert(step).second, "Expected distinct steps: " + name);
-                    append_step(step);
-                }
-                std::set<std::pair<std::string, std::size_t>> seen_loads;
-                const auto &parameters = variable.at("loads");
-                require(parameters.is_array(), "Expected loads array: " + name);
-                for (const auto &pair : parameters)
-                {
-                    require(pair.is_array() && pair.size() == 2 && pair.at(0).is_string() &&
-                                pair.at(1).is_number_integer(),
-                            "Expected [load, index] in " + name);
-                    const auto load = pair.at(0).get<std::string>();
-                    require(pair.at(1) >= 0, "Invalid load parameter: " + load);
-                    const auto index = pair.at(1).get<std::size_t>();
-                    require(seen_loads.emplace(load, index).second, "Repeated load parameter: " + load);
-                    callback.m_loads.emplace_back(load, index);
-                }
-                python.emplace(name, std::move(callback));
-            }
-            else
-            {
-                throw std::invalid_argument("Unsupported variable type: " + type);
-            }
-        }
-        if (!python.empty())
-        {
-            ObjectiveFunction objective(std::move(steps), std::move(python), std::move(displacements),
-                                        std::move(terms));
-            objective.m_expression = expression;
-            return objective;
-        }
-
-        // Resolve each name once. Capture only owned data so the parser can be destroyed before the solve.
-        std::vector<Displacement> responses;
-        std::vector<std::pair<char, std::size_t>> operations;
-        std::map<std::string, std::size_t> indices;
-        for (const auto &[op, name] : terms)
-        {
-            const auto [it, inserted] = indices.emplace(name, responses.size());
-            if (inserted)
-            {
-                responses.push_back(displacements.at(name));
-            }
-            operations.emplace_back(op, it->second);
-        }
-        auto function = [responses = std::move(responses), operations = std::move(operations)](
-                            const ObjectiveFunction::States &p_states, const DesignVariables &)
-        {
-            std::vector<at::Tensor> values;
-            values.reserve(responses.size());
-            for (const auto &response : responses)
-            {
-                values.push_back(response(p_states));
-            }
-            at::Tensor total;
-            std::vector<double> contributions;
-            contributions.reserve(operations.size());
-            for (const auto &[op, index] : operations)
-            {
-                const auto term = op == '-' ? -values[index] : values[index];
-                contributions.push_back(term.item<double>());
-                total = total.defined() ? total + term : term;
-            }
-            return ObjectiveFunction::Result(std::move(total), std::move(contributions));
-        };
-        ObjectiveFunction objective(std::move(steps), std::move(function));
-        objective.m_expression = expression;
-        return objective;
-    }
-
-    ObjectiveFunction TaskParser::parse_objective_terms(const Json &p_settings, const FEAParams &p_fea)
-    {
-        using Scalar = std::function<at::Tensor(const ObjectiveFunction::States &)>;
-        const auto &terms = p_settings.at("objective_terms");
-        require(terms.is_array() && !terms.empty(), "Missing objective terms");
-        std::vector<Scalar> functions;
-        std::vector<std::pair<std::string, Displacement>> measurements;
-        std::set<std::string> names;
         std::vector<std::string> loads;
         auto request = [&](const std::string &p_load)
         {
@@ -1090,55 +992,42 @@ namespace morphopt
                 loads.push_back(p_load);
             }
         };
-        for (const auto &load : p_settings.value("jacobian_needed", std::vector<std::string>{}))
-        {
-            request(load);
-        }
-        auto displacement = [&](const Json &p_term) -> std::optional<Displacement>
+        constexpr std::array<std::string_view, 6> components{"ux", "uy", "uz", "rx", "ry", "rz"};
+        auto displacement = [&](const Json &p_term) -> std::unique_ptr<Displacement>
         {
             const auto step = p_term.value("step_name", "");
             const auto point = p_term.value("reference_point_name", "");
-            const std::array<std::string_view, 6> components{"ux", "uy", "uz", "rx", "ry", "rz"};
             const auto name = p_term.value("component", "");
             const auto component = std::ranges::find(components, name);
             if (!p_fea.m_work_conditions.contains(step) || !p_fea.has_interface<ReferencePoint>(point) ||
                 component == components.end())
             {
-                return std::nullopt;
+                return nullptr;
             }
-            return Displacement{step, point, static_cast<int>(component - components.begin())};
+            return std::make_unique<Displacement>(step, point, static_cast<int>(component - components.begin()));
         };
-        bool positive_weight = false;
-        std::string expression;
-        for (const auto &term : terms)
+        bool positive_weight = !variables.empty();
+        for (std::size_t i = 0; i < native.size(); ++i)
         {
+            const auto &term = native.at(i);
+            const auto symbol = "term_" + std::to_string(i);
             const auto type = text(term, "type");
             const auto weight = term.value("weight", 1.);
             require(std::isfinite(weight) && weight >= 0., "Invalid objective weight");
             positive_weight |= weight > 0.;
-            names.insert("objective_" + std::to_string(functions.size()));
-            if (!expression.empty())
-            {
-                expression += " + ";
-            }
             if (type == "displacement")
             {
-                const auto response = displacement(term);
-                require(response.has_value(), "Invalid displacement objective: " + term.dump());
+                auto response = displacement(term);
+                require(response != nullptr, "Invalid displacement objective: " + term.dump());
                 const auto direction = term.value("direction", "target");
                 require(direction == "target" || direction == "maximize" || direction == "minimize",
                         "Unknown displacement direction: " + direction);
-                const double target = direction == "target" ? term.value("target", 0.) : 0.;
-                const double coefficient = direction == "maximize" ? -weight : weight;
-                functions.emplace_back(
-                    [response = *response, coefficient, target,
-                     squared = direction == "target"](const ObjectiveFunction::States &p_states)
-                    {
-                        auto value = response(p_states);
-                        return coefficient * (squared ? (value - target).square() : value);
-                    });
-                expression += direction + "(" + response->m_step + ", " + response->m_reference_point + ", " +
-                              text(term, "component") + ")";
+                response->m_coefficient = direction == "maximize" ? -weight : weight;
+                if (direction == "target")
+                {
+                    response->m_target = term.value("target", 0.);
+                }
+                add_variable(symbol, std::move(response));
             }
             else if (type == "workspace")
             {
@@ -1180,23 +1069,74 @@ namespace morphopt
                 const int order = term.contains("gauss_order") ? count(term, "gauss_order") : 2;
                 const auto point = text(term, "reference_point_name");
                 require(p_fea.has_interface<ReferencePoint>(point), "Unknown reference point: " + point);
-                Workspace workspace(kinds.at(kind), point, std::move(inputs), std::move(steps), order);
-                functions.emplace_back(
-                    [workspace = std::move(workspace), weight, scale](const ObjectiveFunction::States &p_states)
-                    { return -weight * workspace(p_states) / scale; });
-                expression += kind + "(" + point + ")";
+                auto workspace =
+                    std::make_unique<Workspace>(kinds.at(kind), point, std::move(inputs), std::move(steps), order);
+                workspace->m_coefficient = -weight;
+                workspace->m_normalization = scale;
+                add_variable(symbol, std::move(workspace));
             }
             else
             {
                 throw std::invalid_argument("Unsupported objective term: " + type);
             }
         }
+        for (const auto &[name, variable] : variables.items())
+        {
+            const auto type = text(variable, "type");
+            if (type == "displacement")
+            {
+                const auto component = std::ranges::find(components, text(variable, "component"));
+                require(component != components.end(), "Invalid component: " + name);
+                const auto step = text(variable, "step");
+                const auto point = text(variable, "reference_point");
+                require(p_fea.has_interface<ReferencePoint>(point), "Unknown reference point: " + point);
+                append_step(step);
+                add_variable(name, std::make_unique<Displacement>(step, point,
+                                                                  static_cast<int>(component - components.begin())));
+            }
+            else if (type == "python")
+            {
+                auto callback = std::make_unique<PythonVariable>();
+                callback->m_function = text(variable, "function");
+                callback->m_source = text(variable, "source");
+                callback->m_steps = variable.at("steps").get<std::vector<std::string>>();
+                std::set<std::string> seen_steps;
+                require(!callback->m_steps.empty(), "Expected distinct steps: " + name);
+                for (const auto &step : callback->m_steps)
+                {
+                    require(seen_steps.insert(step).second, "Expected distinct steps: " + name);
+                    append_step(step);
+                }
+                std::set<std::pair<std::string, std::size_t>> seen_loads;
+                const auto &parameters = variable.at("loads");
+                require(parameters.is_array(), "Expected loads array: " + name);
+                for (const auto &pair : parameters)
+                {
+                    require(pair.is_array() && pair.size() == 2 && pair.at(0).is_string() &&
+                                pair.at(1).is_number_integer(),
+                            "Expected [load, index] in " + name);
+                    const auto load = pair.at(0).get<std::string>();
+                    require(pair.at(1) >= 0, "Invalid load parameter: " + load);
+                    const auto index = pair.at(1).get<std::size_t>();
+                    require(seen_loads.emplace(load, index).second, "Repeated load parameter: " + load);
+                    callback->m_loads.emplace_back(load, index);
+                }
+                add_variable(name, std::move(callback));
+            }
+            else
+            {
+                throw std::invalid_argument("Unsupported variable type: " + type);
+            }
+        }
+        require(!responses.empty(), "Missing objective variables");
         require(positive_weight, "Expected a positive objective weight");
+        ObjectiveFunction::Observations observations;
+        std::set<std::string> names;
         for (const auto &term : p_settings.value("metrics_terms", Json::array()))
         {
             require(text(term, "type") == "displacement", "Unsupported metric term");
             // Optional editor entries may still be missing their step, point or component.
-            const auto response = displacement(term);
+            auto response = displacement(term);
             if (!response)
             {
                 continue;
@@ -1204,31 +1144,24 @@ namespace morphopt
             auto name = term.value("name", "");
             if (name.empty())
             {
-                name = std::to_string(measurements.size());
+                name = std::to_string(observations.size());
             }
             require(names.insert(name).second, "Duplicate metric: " + name);
-            measurements.emplace_back(name, *response);
+            append_step(response->m_step);
+            observations.emplace_back(name, std::move(response));
         }
-        auto function = [functions = std::move(functions), measurements = std::move(measurements)](
-                            const ObjectiveFunction::States &p_states, const DesignVariables &)
+        if (!native.empty())
         {
-            at::Tensor total;
-            std::vector<double> contributions;
-            for (const auto &evaluate : functions)
-            {
-                auto value = evaluate(p_states);
-                contributions.push_back(value.item<double>());
-                total = total.defined() ? total + value : value;
-            }
-            ObjectiveFunction::Result result(std::move(total), std::move(contributions));
-            for (const auto &[name, response] : measurements)
-            {
-                result.m_measurements.emplace_back(name, response(p_states).item<double>());
-            }
-            return result;
-        };
-        ObjectiveFunction objective(p_fea.m_steps, std::move(function), std::move(loads));
-        objective.m_expression = std::move(expression);
+            steps = p_fea.m_steps;
+        }
+        ObjectiveFunction objective(std::move(steps), std::move(responses), definition.value("expression", sum));
+        for (std::size_t i = 0; i < objective.m_expression.m_references.size(); ++i)
+        {
+            const auto key = "objective_" + std::to_string(i);
+            require(!names.contains(key), "Duplicate metric: " + key);
+        }
+        objective.m_loads = std::move(loads);
+        objective.m_observations = std::move(observations);
         return objective;
     }
 

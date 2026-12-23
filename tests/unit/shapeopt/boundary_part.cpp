@@ -10,6 +10,8 @@
 #include <iterator>
 #include <random>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 
 /// Check that a fixed triangular cavity takes no design rows between two different control nets.
 ///
@@ -46,6 +48,21 @@ int main()
         throw std::runtime_error("Mixed surface controls are out of order");
     }
 
+    // Only the BSP wall has matched UV coordinates. Both disks, including their rims, stay fixed.
+    const auto ids = at::tensor(inner.m_volume_ids, at::kLong);
+    const auto z = original.index_select(0, ids).select(1, 2);
+    const auto wall = z.abs() < 6. - 1.e-5;
+    const auto side = ids.masked_select(wall);
+    for (const auto &[name, height] : {std::pair{"surface_2_Bottom", -6.}, std::pair{"surface_2_Head", 6.}})
+    {
+        const auto end = ids.masked_select((z - height).abs() < .001);
+        const auto members = to_aten(mesh.get_node_set(name));
+        if (!end.numel() || !std::get<0>(end.sort()).equal(std::get<0>(members.sort())))
+        {
+            throw std::runtime_error("BSP cap set lost its volume node correspondence");
+        }
+    }
+
     torchfea::api::AssemblyDefinition model;
     model.set_part(part.m_name, mesh);
     const auto shift = at::tensor({.1, .2, .3, -.2, .3, .1}, at::kDouble).view({2, 3}).requires_grad_(true);
@@ -55,14 +72,15 @@ int main()
     auto expected = original.clone();
     expected.index_add_(0, at::tensor(outer.m_volume_ids, at::kLong),
                         shift[0].expand({static_cast<int64_t>(outer.m_nodes.size()), 3}));
-    expected.index_add_(0, at::tensor(inner.m_volume_ids, at::kLong),
-                        shift[1].expand({static_cast<int64_t>(inner.m_nodes.size()), 3}));
-    if (!at::allclose(nodes, expected, 1e-10, 1e-10))
+    expected.index_add_(0, side, shift[1].expand({side.numel(), 3}));
+    const auto caps = ids.masked_select(~wall);
+    if (!at::allclose(nodes, expected, 1e-10, 1e-10) ||
+        !nodes.index_select(0, caps).equal(original.index_select(0, caps)))
     {
         throw std::runtime_error("Design motion reached the wrong boundary nodes");
     }
     const auto gradient = torch::autograd::grad({nodes.sum()}, {shift}).front();
-    const auto counts = at::tensor({double(outer.m_nodes.size()), double(inner.m_nodes.size())}, at::kDouble);
+    const auto counts = at::tensor({double(outer.m_nodes.size()), double(side.numel())}, at::kDouble);
     if (!at::allclose(gradient, counts.view({2, 1}).expand_as(gradient), 1e-10, 1e-10))
     {
         throw std::runtime_error("Unexpected translation gradient for a mixed boundary");

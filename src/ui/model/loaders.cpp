@@ -9,67 +9,11 @@ namespace morphopt::ui::definition
     {
         const QStringList sections{"geometry", "loads", "steps", "materials", "objective", "solver", "updater"};
 
-        QJsonObject item(const QString &family, const QString &type)
-        {
-            QJsonObject result{{"type", type}, {"params", defaults(family, type)}};
-            if (family == "surface_constraint")
-            {
-                result["surface_index"] = QJsonValue::Null;
-                if (type.endsWith("Relation"))
-                {
-                    result["related_surface_index"] = QJsonValue::Null;
-                }
-            }
-            return result;
-        }
-
-        QJsonObject updaterDefaults(bool material)
-        {
-            QJsonArray penalties;
-            for (const auto &type : material ? QStringList{"MinValue", "MaxValue", "VolFrac"}
-                                             : QStringList{"Fairness", "Distance", "Cylinder"})
-            {
-                penalties.append(item("penalty_term", type));
-            }
-            return {{material ? "material_name" : "part_name", ""},
-                    {"max_step_iter", 50},
-                    {"max_step_length", material ? 1. : .5},
-                    {"update_strategy", item("strategy", material ? "FixedUpdate" : "AdaptiveShapeUpdate")},
-                    {"objective_functions",
-                     QJsonArray{item("objective_term", material ? "Sensitivity" : "ShapeDerivative")}},
-                    {"constraints", penalties},
-                    {material ? "if_update" : "symmetry_constraints",
-                     material ? QJsonValue(true) : QJsonValue(QJsonArray{})}};
-        }
-
-        // Surface indices are local to the target part. Preserve existing entries, including symbolic constants.
-        QJsonValue distances(const QJsonValue &value, int count)
-        {
-            if (!value.isArray())
-            {
-                return value;
-            }
-            const auto rows = value.toArray();
-            QJsonArray result;
-            for (int i = 0; i < count; ++i)
-            {
-                const auto row = rows.at(i);
-                const auto source = row.isDouble() ? QJsonArray{row} : row.toArray();
-                QJsonArray next;
-                for (int j = 0; j < count; ++j)
-                {
-                    next.append(j < source.size() ? source.at(j) : QJsonValue(2.5));
-                }
-                result.append(next);
-            }
-            return result;
-        }
-
         struct Reader
         {
             bool chinese;
             QStringList issues;
-            QHash<QString, int> surfaces;
+            QHash<QString, QJsonObject> parts;
             int total = 0;
 
             void missing(const QString &path, const QString &fields)
@@ -157,7 +101,7 @@ namespace morphopt::ui::definition
                 {
                     base["reference_point_name"] = "";
                     base["component"] = "";
-                    base["step_name"] = QJsonValue::Null;
+                    base["step_name"] = "";
                     if (!metric)
                     {
                         base["direction"] = "target";
@@ -194,7 +138,9 @@ namespace morphopt::ui::definition
 
             QJsonObject updater(const QJsonObject &entry, const QString &path, bool material)
             {
-                const auto base = updaterDefaults(material);
+                const auto part = parts.value(entry["part_name"].toString());
+                const auto count = part.isEmpty() ? total : static_cast<int>(surfaceTypes(part).size());
+                const auto base = updaterDefaults(material, part);
                 auto config = mapping(entry, base, path);
                 const auto strategy = config.value("update_strategy").toObject();
                 const auto name = strategy["type"].toString();
@@ -206,13 +152,12 @@ namespace morphopt::ui::definition
                 }
                 else
                 {
-                    const auto schema = item("strategy", name);
+                    const auto schema = updaterItem("strategy", name);
                     auto policy = mapping(strategy, schema, policyPath);
                     policy["params"] =
                         mapping(policy.value("params"), schema["params"].toObject(), policyPath + ".params");
                     config["update_strategy"] = policy;
                 }
-                const auto count = surfaces.value(config.value("part_name").toString(), total);
                 const auto group = [&](const QString &key, const QString &family)
                 {
                     const auto fallback = base[key].toArray().at(0)["type"].toString(
@@ -227,13 +172,13 @@ namespace morphopt::ui::definition
                                          skip(where, type);
                                          return {};
                                      }
-                                     const auto schema = item(family, type);
+                                     const auto schema = updaterItem(family, type, count);
                                      auto result = mapping(source, schema, where);
                                      auto params = mapping(result.value("params"), schema["params"].toObject(),
                                                            where + ".params");
                                      if (type == "Distance" && !material)
                                      {
-                                         params["min_distance"] = distances(params.value("min_distance"), count);
+                                         params["min_distance"] = distanceMatrix(params.value("min_distance"), count);
                                      }
                                      result["params"] = params;
                                      return result;
@@ -276,7 +221,7 @@ namespace morphopt::ui::definition
                 QStringList optional;
                 if (kind == "material")
                 {
-                    schema = defaults(kind, type, raw["material_model"].toString());
+                    schema = defaults(kind, type, raw["material_model"].toString(), raw.contains("file"));
                     schema["type"] = type;
                     // Saved editor definitions may include coefficients from the other material laws.
                     for (const QJsonValue field : spec(kind, type)["fields"].toArray())
@@ -289,11 +234,10 @@ namespace morphopt::ui::definition
                     schema["step_values"] = QJsonObject{{"load_case_1", QJsonObject{}}};
                     optional << "generated_by";
                 }
-                if (kind == "objective" && !raw.contains("objective_function"))
+                if (kind == "objective")
                 {
-                    schema = {{"objective_terms", QJsonArray{}},
-                              {"metrics_terms", QJsonArray{}},
-                              {"jacobian_needed", QJsonArray{}}};
+                    schema = {};
+                    optional << "objective_function" << "objective_terms" << "metrics_terms";
                 }
                 if (type == "StepImport")
                 {
@@ -319,10 +263,14 @@ namespace morphopt::ui::definition
                                      { return updater(entry, where, group == "materials"); });
                     }
                 }
-                if (kind == "objective" && !params.contains("objective_function"))
+                if (kind == "objective")
                 {
                     for (const QString field : {"objective_terms", "metrics_terms"})
                     {
+                        if (!params.contains(field))
+                        {
+                            continue;
+                        }
                         params[field] =
                             sequence(params.value(field), path + "." + field, [&](const auto &entry, const auto &where)
                                      { return term(entry, where, field == "metrics_terms"); });
@@ -372,13 +320,8 @@ namespace morphopt::ui::definition
                 result["children"] = children;
                 if (kind == "part")
                 {
-                    int count = 0;
-                    for (const QJsonValue child : children)
-                    {
-                        count += child["kind"] == "surface";
-                    }
-                    surfaces.insert(result.value("name").toString(), count);
-                    total += count;
+                    parts.insert(result.value("name").toString(), result);
+                    total += surfaceTypes(result).size();
                 }
                 return result;
             }

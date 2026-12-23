@@ -7,6 +7,7 @@
 #include "utils/tensor.h"
 
 #include <ATen/ATen.h>
+#include <cmath>
 #include <torch/csrc/autograd/autograd.h>
 
 namespace
@@ -16,10 +17,11 @@ namespace
 
     /// Exercise a two-layer liner with a fixed external surface.
     ///
+    /// @param[in] p_thickness Total thickness across both layers.
     /// @return Lined part with control meshes ready for tetrahedralization.
-    std::shared_ptr<OffsetBoundaryPart> make_liner()
+    std::shared_ptr<OffsetBoundaryPart> make_liner(double p_thickness = .05)
     {
-        auto part = std::make_shared<OffsetBoundaryPart>("actuator", "surface_0_All", 1., 2, .05, 2);
+        auto part = std::make_shared<OffsetBoundaryPart>("actuator", "surface_0_All", 1., 2, p_thickness, 2);
         part->add_surface(CPGEOSurface::initialize_cylinder("surface_0", false, 4., 14., 1., {0., 0., 0.}, -1., false));
         part->add_surface(CPGEOSurface::initialize_cylinder("surface_1", true, 2., 10., .8, {0., 0., 2.}, -1., false));
         part->reinitialize(std::filesystem::temp_directory_path(), 0);
@@ -99,6 +101,37 @@ namespace
         }
     }
 
+    /// Compare automatic limits at t = 1.2 with explicit values on a narrow cavity.
+    void check_default_limits()
+    {
+        const auto part = make_liner(1.2);
+        UpdaterOffsetBoundaryPart update(part, 2, .1, make_unique<FixedUpdate>());
+        update.add_objective(make_unique<ShapeDerivative>());
+        update.add_constraint(make_unique<InwardCurvatureRadius>());
+        update.add_constraint(make_unique<OffsetSurfaceMinThickness>());
+
+        auto radius = make_unique<InwardCurvatureRadius>();
+        radius->m_margin_ratio = 0.;
+        radius->m_margin = .94; // 0.4 + 0.45 * 1.2
+        update.add_constraint(std::move(radius));
+        auto gap = make_unique<OffsetSurfaceMinThickness>();
+        gap->m_min_distance = 2.4;
+        update.add_constraint(std::move(gap));
+
+        const auto controls = part->obtain_design_sensitivity_vars();
+        update.reinitialize("cpu", at::ones_like(controls));
+        const auto values = update.closure(at::zeros_like(controls));
+        for (int i : {1, 2})
+        {
+            const double loss = values[i].item<double>();
+            if (!std::isfinite(loss) || loss <= 0 || !at::allclose(values[i], values[i + 2], 1e-9, 0.))
+            {
+                throw std::runtime_error("Incorrect thickness-based limit for " +
+                                         update.m_constraint_weights[i - 1].m_name);
+            }
+        }
+    }
+
     /// Check the two active shell penalties against centered finite differences.
     ///
     /// @param[in] p_part Geometry with current volume correspondence.
@@ -145,5 +178,6 @@ int main()
     auto part = make_liner();
     check_mesh(*part);
     check_constraints(part);
+    check_default_limits();
     return 0;
 }

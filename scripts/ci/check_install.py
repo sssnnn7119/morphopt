@@ -10,6 +10,7 @@ from pathlib import Path
 import cpgeo
 import morphopt
 import torchfea
+from packaging.requirements import Requirement
 from morphopt.cli import _environment, _executable
 
 
@@ -91,12 +92,20 @@ def main() -> None:
     assert (installed / "py.typed").is_file()
     assert not (installed / "_vendor").exists()
     assert not (installed / "postprocess").exists()
-    assert f"gmsh=={distribution('gmsh').version}" in package.requires
+    requirements = {}
+    for value in package.requires or ():
+        requirement = Requirement(value)
+        requirements[requirement.name.lower().replace("_", "-")] = requirement
+    for name in ("gmsh", "cpgeo", "torchfea"):
+        requirement = requirements[name]
+        assert distribution(name).version in requirement.specifier, (
+            f"Installed {name} {distribution(name).version} does not satisfy "
+            f"MorphOpt requirement {requirement}"
+        )
     library = Path(_environment(engine)["TORCHFEA_GMSH_LIBRARY"])
     assert library.is_file() and library.is_relative_to(installed / "bin"), library
     for dependency in (cpgeo, torchfea):
         name = dependency.__name__
-        assert f"{name}=={distribution(name).version}" in package.requires
         root = Path(dependency.__file__).resolve().parent
         assert not root.is_relative_to(installed)
         assert (root / "include" / f"{name}.hpp").is_file()

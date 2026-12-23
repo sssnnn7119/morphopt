@@ -142,7 +142,7 @@ def verify(root: Path, count: int, *, python_asset: bool = False) -> None:
             float(row["objective"]), angles[1] - angles[0], atol=1e-10
         )
         metrics = json.loads(row["metrics"])
-        terms = [angles[1] - angles[0]] if python_asset else [-angles[0], angles[1]]
+        terms = [angles[1] - angles[0]] if python_asset else angles
         assert list(metrics) == [f"objective_{i}" for i in range(len(terms))]
         np.testing.assert_allclose(list(metrics.values()), terms, atol=1e-10)
         state = json.loads(

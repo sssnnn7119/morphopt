@@ -5,10 +5,35 @@ extern "C"
 #include <gmshc.h>
 }
 
+#include <span>
 #include <type_traits>
 
 namespace morphopt::gmsh
 {
+    // The Gmsh C API allocates every output vector, including the nested boolean maps.
+    template <class T> struct Buffer
+    {
+        T *data = nullptr;
+        size_t size = 0;
+        Buffer() = default;
+        Buffer(const Buffer &) = delete;
+        Buffer &operator=(const Buffer &) = delete;
+        ~Buffer()
+        {
+            if (data)
+            {
+                if constexpr (std::is_pointer_v<T>)
+                {
+                    for (const auto entry : std::span(data, size))
+                    {
+                        gmshFree(entry);
+                    }
+                }
+                gmshFree(data);
+            }
+        }
+    };
+
     /// Raise the last Gmsh diagnostic on failure.
     /// @param[in] p_status Error code returned by the C API.
     void check(int p_status);
@@ -33,7 +58,7 @@ namespace morphopt::gmsh
         }
     }
 
-    /// Own the Gmsh model for one CAD operation or BSP export.
+    /// Own the Gmsh runtime for a single CAD operation.
     class Session
     {
     public:

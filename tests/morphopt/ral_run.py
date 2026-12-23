@@ -14,7 +14,7 @@ from cpgeo import CPGEO
 
 
 def check_objective(settings: dict, row: dict, motion: dict) -> None:
-    """Compare recorded metrics and signed terms with the solved reference points.
+    """Compare recorded variables and the total objective with the solved reference points.
 
     Args:
         settings (dict): Objective node parameters from the original task.
@@ -34,7 +34,7 @@ def check_objective(settings: dict, row: dict, motion: dict) -> None:
         negative = motion["load_case_2", "RP_1"][4]
         np.testing.assert_allclose(
             [metrics["objective_0"], metrics["objective_1"], float(row["objective"])],
-            [-positive, negative, -positive + negative],
+            [positive, negative, -positive + negative],
             rtol=1e-10,
             atol=1e-15,
         )

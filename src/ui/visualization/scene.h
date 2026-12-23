@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
 #include <QStringList>
@@ -35,6 +36,10 @@ namespace morphopt::ui
         QJsonObject load;
         vtkSmartPointer<vtkPolyData> accent;
         int cadFaceCount = 0;
+        /// Only INP triangles belonging to multiple surface sets need extra names.
+        QMap<qsizetype, QStringList> overlaps;
+
+        bool hasFace(const QString &name) const;
     };
 
     struct Scene
@@ -42,8 +47,14 @@ namespace morphopt::ui
         QList<Layer> layers;
         QStringList cases;
         QStringList errors;
-        bool hasDensity = false;
     };
+
+    /// Build a single surface in its local coordinates for either asset or assembly preview.
+    Layer boundarySurface(const QJsonObject &params, const QString &directory, int index);
+
+    /// Local design domain before instance placement, excluding loads and material overlays.
+    QJsonArray partBounds(const QJsonObject &part, const QString &baseDirectory,
+                          const QMap<QString, Layer> &previews = {});
 
     /// Read part definitions, apply assembly transforms and attach named loads.
     Scene definitionScene(const QJsonObject &document, const QString &baseDirectory,
@@ -51,7 +62,7 @@ namespace morphopt::ui
 
     /// Load an archived design or the requested deformed assembly.
     Scene resultScene(const QString &runDirectory, int iteration, const QString &loadCase, double deformationScale,
-                      double densityThreshold, const QString &component = {});
+                      const QMap<QString, double> &densityThresholds = {});
 
     /// Build a standalone mesh or finite-element field scene.
     Scene meshScene(const QString &filePath, const QString &scalarName, double scale = 1.);
@@ -59,6 +70,6 @@ namespace morphopt::ui
     /// Decode the local CAD or INP triangle mesh returned by the desktop worker.
     Layer previewMesh(const QJsonObject &preview);
 
-    /// Extract cells sharing a stable face name with the picked cell.
-    vtkSmartPointer<vtkPolyData> faceMesh(const Layer &layer, const QString &name);
+    /// Highlight the full named set or the exact combination of sets at a picked triangle.
+    vtkSmartPointer<vtkPolyData> faceMesh(const Layer &layer, const QString &name, qsizetype pickedCell = -1);
 }

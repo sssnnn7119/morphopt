@@ -1,14 +1,14 @@
 #include "shapeopt/surfaces/bsp_surface.h"
 
 #include "shapeopt/surfaces/base_constraints.h"
-#include "utils/bsp_basis.h"
+#include "utils/bsp_archive.h"
+#include "utils/bsp_solid.h"
 #include "utils/npz.h"
 #include "utils/validation.h"
 
 #include <ATen/ATen.h>
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <numbers>
 #include <numeric>
 #include <type_traits>
@@ -16,6 +16,20 @@
 
 namespace morphopt
 {
+    std::unique_ptr<BspSurface> BspSurface::initialize_from_file(const std::string &p_name, bool p_updatable,
+                                                                 const std::filesystem::path &p_path,
+                                                                 double p_seed_size)
+    {
+        detail::require(p_seed_size > 0, "BSP sampling spacing must be positive");
+        const auto net = detail::read_bsp_archive(p_path);
+        auto surface = std::unique_ptr<BspSurface>(new BspSurface(p_name, p_updatable, p_seed_size));
+        surface->m_rows = net.m_rows;
+        surface->m_columns = net.m_columns;
+        surface->m_degree = net.m_degree;
+        surface->m_controls = at::tensor(net.m_controls, at::kDouble).view({-1, 3});
+        return surface;
+    }
+
     std::unique_ptr<BspSurface> BspSurface::initialize_cylinder(const std::string &p_name, bool p_updatable,
                                                                 double p_r0, double p_length, double p_seed_size,
                                                                 int p_num_u_ratio, int p_num_v_ratio, int p_degree,
@@ -67,51 +81,45 @@ namespace morphopt
 
     BspSurface::Caps BspSurface::cap_nodes() const
     {
-        Caps caps;
-        const auto &ids = this->m_volume_ids;
-        detail::require(ids.size() == static_cast<std::size_t>(this->control_count() + 2),
-                        "Missing volume node correspondence");
-        for (std::size_t i = 0; i < caps.size(); ++i)
+        detail::require(m_volume_ids.size() == m_nodes.size(), "Missing volume node correspondence");
+        Caps caps = m_caps;
+        for (auto &cap : caps)
         {
-            const auto start = i == 0 ? ids.begin() : ids.end() - 2 - this->m_columns;
-            caps[i].assign(start, start + this->m_columns);
-            caps[i].push_back(ids[ids.size() - 2 + i]);
+            for (auto &id : cap)
+            {
+                id = m_volume_ids[id];
+            }
+            std::ranges::sort(cap);
         }
         return caps;
     }
 
     at::Tensor BspSurface::map_design_nodes(const at::Tensor &p_controls) const
     {
-        const auto side = Basis{this->m_indices, this->m_weights.narrow(0, 0, 1)}(p_controls).squeeze(1);
-        const auto n = this->m_columns;
-        return at::cat({side, side.narrow(0, 0, n).mean(0, true), side.narrow(0, side.size(0) - n, n).mean(0, true)});
+        const auto nodes =
+            at::from_blob(const_cast<Point *>(m_nodes.data()), {static_cast<int64_t>(m_nodes.size()), 3}, at::kDouble);
+        const Basis positions{m_side_basis.m_indices, m_side_basis.m_weights.narrow(0, 0, 1)};
+        return nodes.index_copy(0, m_side_ids, positions(p_controls).squeeze(1));
     }
 
     at::Tensor BspSurface::node_normals(const at::Tensor &p_controls) const
     {
-        const auto field = Basis{this->m_indices, this->m_weights.narrow(0, 0, 3)}(p_controls);
-        auto normals = at::cross(field.select(1, 2), field.select(1, 1), 1);
-        normals = normals / normals.norm(2, 1, true);
+        const auto field = m_side_basis(p_controls);
+        const auto side = at::cross(field.select(1, 2), field.select(1, 1), 1);
         // A rigid follower can tilt the cylinder, so its cap normals follow the initial axis.
-        const auto &initial = this->m_initial_controls;
-        const auto width = this->m_columns;
-        auto axis = initial.narrow(0, initial.size(0) - width, width).mean(0) - initial.narrow(0, 0, width).mean(0);
-        axis = (axis / axis.norm()).to(normals.options());
-        return at::cat({normals, at::stack({axis, -axis})});
+        const auto &initial = m_initial_controls;
+        auto axis =
+            initial.narrow(0, initial.size(0) - m_columns, m_columns).mean(0) - initial.narrow(0, 0, m_columns).mean(0);
+        axis = (axis / axis.norm()).to(side.options());
+        auto normals = axis.expand({static_cast<int64_t>(m_nodes.size()), 3}).clone();
+        normals.index_copy_(0, at::tensor(m_caps[1], at::kLong), -axis.expand({int64_t(m_caps[1].size()), 3}));
+        return normals.index_copy(0, m_side_ids, side / side.norm(2, 1, true));
     }
 
-    void BspSurface::sample_nodes()
+    void BspSurface::reinitialize(const std::filesystem::path &p_checkpoint, double p_mesh_size)
     {
-        const auto points = this->map_design_nodes(this->m_controls).contiguous();
-        this->m_nodes.resize(points.size(0));
-        std::memcpy(this->m_nodes.data(), points.data_ptr<double>(), points.nbytes());
-    }
-
-    void BspSurface::reinitialize(const std::filesystem::path &p_checkpoint)
-    {
-        if (!this->m_indices.defined())
+        if (!this->m_initial_controls.defined())
         {
-            const int rows = this->m_rows, columns = this->m_columns;
             this->m_initial_controls = this->project(this->m_controls);
             if (p_checkpoint.empty())
             {
@@ -119,32 +127,17 @@ namespace morphopt
             }
             else
             {
-                const auto state = load_npz(p_checkpoint);
-                const auto &controls = state.at("control_points");
-                detail::require(controls.sizes() == this->m_controls.sizes() &&
-                                    state.at("degree").item<int>() == this->m_degree &&
-                                    state.at("size").equal(at::tensor({rows, columns}, at::kLong)),
+                const auto restored = initialize_from_file(m_name, m_is_updatable, p_checkpoint, m_init_size);
+                detail::require(restored->m_rows == m_rows && restored->m_columns == m_columns &&
+                                    restored->m_degree == m_degree,
                                 "Mismatched BSP control net");
-                this->m_controls = controls.to(at::kDouble);
-            }
-            std::tie(this->m_indices, this->m_weights) = this->basis(rows, columns);
-            // Clockwise rings close without a duplicate seam. The final two vertices are cap centers.
-            this->m_faces.reserve(2 * rows * columns);
-            for (int j = 0; j < columns; ++j)
-            {
-                const int next = (j + 1) % columns;
-                for (int i = 0; i < rows - 1; ++i)
-                {
-                    const int a = i * columns + j, b = i * columns + next;
-                    this->m_faces.push_back({a, a + columns, b + columns});
-                    this->m_faces.push_back({a, b + columns, b});
-                }
-                const int top = (rows - 1) * columns;
-                this->m_faces.push_back({rows * columns, j, next});
-                this->m_faces.push_back({rows * columns + 1, top + next, top + j});
+                this->m_controls = std::move(restored->m_controls);
             }
         }
-        this->sample_nodes();
+        const auto controls = m_controls.contiguous();
+        detail::mesh_bsp_solid({controls.const_data_ptr<double>(), static_cast<size_t>(controls.numel())}, m_rows,
+                               m_columns, m_degree, p_mesh_size > 0 ? p_mesh_size : m_init_size, m_nodes, m_faces);
+        match_coordinates();
     }
 
     void BspSurface::follow(const ControlPointSurface &p_source, const SurfaceRelationConstraint &p_relation)
@@ -159,67 +152,26 @@ namespace morphopt
         this->m_init_size = source.m_init_size;
         this->m_initial_controls = p_relation.apply(source.m_initial_controls);
         this->m_controls = p_relation.apply(source.m_controls);
-        this->m_indices = source.m_indices;
-        this->m_weights = source.m_weights;
-        this->sample_nodes();
+        m_side_ids = source.m_side_ids;
+        m_side_basis = source.m_side_basis;
+        m_caps = source.m_caps;
+        m_nodes = source.m_nodes;
+        auto nodes = at::from_blob(m_nodes.data(), {static_cast<int64_t>(m_nodes.size()), 3}, at::kDouble);
+        nodes.copy_(p_relation.apply(nodes));
     }
 
     void BspSurface::save(const std::filesystem::path &p_path) const
     {
         const auto degree = this->m_degree;
         const auto rows = this->m_rows, columns = this->m_columns;
-        const auto axial = at::arange(-degree, rows + 1, at::kDouble) / (rows - degree);
-        const auto angular = at::arange(-degree, columns + degree + 1, at::kDouble) / columns;
+        const auto [axial, angular] = detail::uniform_bsp_knots(rows, columns, degree);
         save_npz(p_path,
                  {{"control_points", this->m_controls},
                   {"size", at::tensor({rows, columns}, at::kLong)},
                   {"degree", at::tensor({degree}, at::kLong)},
-                  {"knots_0", axial.clamp(0, 1)},
-                  {"knots_1", angular}},
+                  {"knots_0", at::tensor(axial, at::kDouble)},
+                  {"knots_1", at::tensor(angular, at::kDouble)}},
                  {{"basis_types", {"BasisClamped", "BasisCircular"}}});
-    }
-
-    std::tuple<at::Tensor, at::Tensor> BspSurface::basis(int p_rows, int p_columns) const
-    {
-        detail::require(p_rows > 1 && p_columns > 0 && this->m_rows > this->m_degree &&
-                            this->m_columns > this->m_degree,
-                        "Invalid B-spline sampling grid");
-        const int64_t count = int64_t(p_rows) * p_columns;
-        const int64_t side = this->m_degree + 1, support = side * side;
-        auto indices = at::empty({support, count}, at::kLong);
-        auto weights = at::empty({6, support, count}, at::kDouble);
-        auto ids = indices.accessor<int64_t, 2>();
-        auto values = weights.accessor<double, 3>();
-        std::vector<BspBasis> angular(p_columns);
-        for (int j = 0; j < p_columns; ++j)
-        {
-            angular[j].evaluate(double(j + 1) / p_columns, 0, 1, this->m_columns, this->m_degree, true);
-        }
-        BspBasis u;
-        for (int i = 0; i < p_rows; ++i)
-        {
-            u.evaluate(double(i) / (p_rows - 1), 0, 1, this->m_rows, this->m_degree);
-            for (int j = 0; j < p_columns; ++j)
-            {
-                const auto &v = angular[j];
-                const auto sample = int64_t(i) * p_columns + j;
-                for (int a = 0; a < side; ++a)
-                {
-                    for (int b = 0; b < side; ++b)
-                    {
-                        const auto k = a * side + b;
-                        ids[k][sample] = (u.m_first + a) * this->m_columns + (v.m_first + b) % this->m_columns;
-                        values[0][k][sample] = u.m_values[a] * v.m_values[b];
-                        values[1][k][sample] = u.m_slopes[a] * v.m_values[b];
-                        values[2][k][sample] = u.m_values[a] * v.m_slopes[b];
-                        values[3][k][sample] = u.m_curvatures[a] * v.m_values[b];
-                        values[4][k][sample] = u.m_slopes[a] * v.m_slopes[b];
-                        values[5][k][sample] = u.m_values[a] * v.m_curvatures[b];
-                    }
-                }
-            }
-        }
-        return {std::move(indices), std::move(weights)};
     }
 
     void BspSurface::add_constraint(BspConstraint p_constraint)

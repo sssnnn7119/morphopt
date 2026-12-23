@@ -70,8 +70,15 @@
 | [Cylinder](../../src/include/shapeopt/objectivefuncs/boundarys.h) | `radius`、`height`、`bottom` | 圆柱包络的半径、高度和底部位置 |
 | `MinRadius` | `radius` | 径向下限 |
 | [VolumeMaximization](../../src/include/shapeopt/objectivefuncs/volumemaximization.h) | `surf_idx`、`weight` | 指定 CPGEO 曲面的有向体积，权重默认 1 |
-| [InwardCurvatureRadius](../../src/include/codesign/constraints.h) | `margin`、`margin_ratio` | 偏置层的内向曲率半径裕量 |
-| `OffsetSurfaceMinThickness` | `min_distance`、`search_ratio` | 偏置曲面的最小厚度和搜索范围，距离为单个正数 |
+| [InwardCurvatureRadius](../../src/include/codesign/constraints.h) | `margin`、`margin_ratio` | 向内偏置曲率约束，限制内腔原曲面的向内主曲率 |
+| `OffsetSurfaceMinThickness` | `min_distance`、`search_ratio` | 偏置后同一内腔相向区域的最小间距和搜索范围 |
+
+在界面中新建 `OffsetBoundaryPart` 的几何优化器时，系统在 `Fairness`、`Distance` 和 `Cylinder` 之后添加两项偏置约束。两项约束默认作用于编号从 1 开始的内腔。计算采用偏置层总厚度 $t$（`shell_thickness`），分层数 `num_layers` 只影响网格分层。
+
+- **向内偏置曲率约束**的默认最小曲率半径为 $R_{\min}=t+0.45t+0.4$，向内主曲率上限为 $1/R_{\min}$。厚度余量系数 `margin_ratio` 和半径余量 `margin` 分别对应 0.45 和 0.4。
+- **偏置后曲面最小距离约束**的默认间距为 $2t$。`min_distance` 留空（JSON 中为 `null`）时随总厚度更新。填写正数后，系统采用指定的固定间距。
+
+已有任务保留文件中列出的约束。两项均缺失时，可通过“几何罚函数约束 → 添加 → 补齐两项偏置约束”一次添加。
 
 ## 材料罚项
 

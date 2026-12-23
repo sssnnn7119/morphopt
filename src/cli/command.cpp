@@ -3,7 +3,6 @@
 #include "cli/preview.h"
 
 #include "optcore/modelparams/materials/base_material.h"
-#include "optcore/python_variable.h"
 #include "optcore/task_parser.h"
 #include "postprocess/sample.h"
 #include "postprocess/step_export.h"
@@ -358,14 +357,14 @@ int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
             task.optimize(device, count, start_step, keep_original);
             return 0;
         }
-        PythonVariables::check(task.m_objfun);
+        task.m_objfun.check_callbacks();
         std::cout << "Task: " << task.m_label << '\n';
         for (const auto &part : task.m_params.m_geometry.interfaces())
         {
             std::cout << "Part: " << part->m_name << " (" << part->m_surface_sets.size() << " surfaces)\n";
         }
         std::cout << "Groups: " << Json(task.m_solver.m_task_step_list).dump()
-                  << "\nObjective: " << task.m_objfun.m_expression
+                  << "\nObjective: " << task.m_objfun.m_expression.m_text
                   << "\nConfiguration checked. No user code or optimization was run.\n";
         return 0;
     }

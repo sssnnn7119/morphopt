@@ -2,7 +2,7 @@
 
 #include "postprocess/snapshots.h"
 #include "utils/bsp_basis.h"
-#include "utils/npz_reader.h"
+#include "utils/simp_field.h"
 #include "utils/validation.h"
 
 #include <cpgeo.hpp>
@@ -36,29 +36,7 @@ namespace morphopt
 
         // A density image samples the physical material law on the original grid.
         // A voxel surface thresholds the unpenalized fraction at the centers of a new grid.
-        const auto archive = detail::read_npz(checkpoint);
-        const auto &data = archive.at("cps");
-        std::vector<double> decoded;
-        if (data.m_type == "<f2")
-        {
-            // SIMP checkpoints use IEEE binary16, including signed zeros and subnormals.
-            const auto packed = data.values<uint16_t>();
-            decoded.reserve(packed.size());
-            for (const auto bits : packed)
-            {
-                const int exponent = (bits >> 10) & 31;
-                require(exponent < 31, "Non-finite SIMP control");
-                const auto mantissa = (bits & 1023) + (exponent ? 1024 : 0);
-                decoded.push_back(std::ldexp((bits & 0x8000) ? -mantissa : mantissa, std::max(1, exponent) - 25));
-            }
-        }
-        const auto cp = data.m_type == "<f2" ? std::span<const double>(decoded) : data.values<double>();
-        const auto size = archive.at("bsp_size").values<int64_t>();
-        const auto bounds = archive.at("bounding_box").values<double>();
-        const auto degree = archive.at("degree").scalar<int64_t>();
-        require(size.size() == 3 && bounds.size() == 6 && degree >= 0 && degree < int64_t(cp.size()) &&
-                    degree < std::numeric_limits<int>::max(),
-                "Invalid SIMP checkpoint");
+        const auto [bounds, size, degree, cp] = detail::read_simp_field(checkpoint);
         const bool voxels = p_request.contains("voxel_size");
         const auto voxel = p_request.value("voxel_size", 1.);
         const auto minimum = p_request.value("simp_ratio_min", 0.);
@@ -67,12 +45,10 @@ namespace morphopt
         require(voxel > 0 && penalty >= 0 && minimum >= 0 && minimum <= 1, "Invalid material sampling parameters");
         int32_t dimensions[3];
         std::array<std::vector<BspBasis>, 3> axes;
-        int64_t remaining = cp.size(), total = 1;
+        int64_t total = 1;
         for (int d = 0; d < 3; ++d)
         {
             const double lo = bounds[2 * d], hi = bounds[2 * d + 1];
-            require(lo < hi && size[d] > degree && remaining % size[d] == 0, "Invalid B-spline control grid");
-            remaining /= size[d];
             const double n = voxels ? std::ceil((hi - lo) / voxel) : p_request.at("shape").at(d).get<int>();
             require(n > 0 && n <= std::numeric_limits<int32_t>::max() - 1 &&
                         total <= std::numeric_limits<int32_t>::max() / n,
@@ -80,7 +56,6 @@ namespace morphopt
             dimensions[d] = int32_t(n);
             total *= dimensions[d];
         }
-        require(remaining == 1, "Incorrect number of SIMP controls");
         for (int d = 0; d < 3; ++d)
         {
             const double lo = bounds[2 * d], hi = bounds[2 * d + 1];

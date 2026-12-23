@@ -69,5 +69,8 @@ namespace morphopt
         /// @param[in] p_folder Geometry archive for this part.
         /// @param[in] p_step Completed iteration.
         void save(const std::filesystem::path &p_folder, int p_step) const override;
+
+    private:
+        double m_mesh_size; ///< One sampled FE spacing shared by the BRep faces and volume.
     };
 }

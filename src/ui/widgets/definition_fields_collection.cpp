@@ -1,7 +1,10 @@
 #include "definition_editor.h"
 #include "../model/definition.h"
 
+#include <QApplication>
 #include <QComboBox>
+#include <QKeyEvent>
+#include <QPlainTextEdit>
 #include <QEvent>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -52,11 +55,6 @@ namespace morphopt::ui
     {
         card->setObjectName(path);
         card->setProperty("collectionSelected", m_path == path);
-        card->installEventFilter(this);
-        for (auto *widget : card->findChildren<QWidget *>())
-        {
-            widget->installEventFilter(this);
-        }
     }
 
     void DefinitionEditor::focusCard(const QString &path)
@@ -101,7 +99,22 @@ namespace morphopt::ui
 
     bool DefinitionEditor::eventFilter(QObject *watched, QEvent *event)
     {
-        if (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress)
+        const auto type = event->type();
+        if (type != QEvent::FocusIn && type != QEvent::MouseButtonPress && type != QEvent::FocusOut &&
+            type != QEvent::KeyPress && type != QEvent::ShortcutOverride)
+        {
+            return false;
+        }
+        auto *widget = qobject_cast<QWidget *>(watched);
+        if (!widget || !isAncestorOf(widget) || widget->window() != window() || !isVisible())
+        {
+            return false;
+        }
+        if (type == QEvent::FocusOut)
+        {
+            m_coalescing.clear();
+        }
+        else if (type == QEvent::FocusIn || type == QEvent::MouseButtonPress)
         {
             for (auto *node = watched; node && node != this; node = node->parent())
             {
@@ -112,7 +125,37 @@ namespace morphopt::ui
                 }
             }
         }
-        return QWidget::eventFilter(watched, event);
+        else
+        {
+            auto *key = static_cast<QKeyEvent *>(event);
+            auto *line = qobject_cast<QLineEdit *>(widget);
+            if (line && type == QEvent::KeyPress && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter))
+            {
+                m_coalescing.clear();
+            }
+            const bool redoKey = key->matches(QKeySequence::Redo);
+            if (redoKey || key->matches(QKeySequence::Undo))
+            {
+                // Leave native undo to the active input until its own stack is exhausted.
+                if (line && !line->isReadOnly() && (redoKey ? line->isRedoAvailable() : line->isUndoAvailable()))
+                {
+                    return false;
+                }
+                auto *code = qobject_cast<QPlainTextEdit *>(widget);
+                if (code && !code->isReadOnly() &&
+                    (redoKey ? code->document()->isRedoAvailable() : code->document()->isUndoAvailable()))
+                {
+                    return false;
+                }
+                key->accept();
+                if (type == QEvent::KeyPress)
+                {
+                    redoKey ? redo() : undo();
+                }
+                return true;
+            }
+        }
+        return false;
     }
 
     void DefinitionEditor::addOptions(QMenu *menu, const QString &owner, const QString &family, bool treeMenu)
@@ -185,8 +228,7 @@ namespace morphopt::ui
                         [append] { append("StepImport"); });
     }
 
-    void DefinitionEditor::orderControls(QVBoxLayout *layout, const QString &path, int index, int count,
-                                         bool allowDelete)
+    void DefinitionEditor::orderControls(QVBoxLayout *layout, const QString &path, int index, int count)
     {
         auto *actions = new QHBoxLayout;
         actions->addStretch();
@@ -211,86 +253,8 @@ namespace morphopt::ui
                 removeItem();
             },
             true);
-        remove->setEnabled(allowDelete);
         actions->addWidget(remove);
         layout->addLayout(actions);
-    }
-
-    void DefinitionEditor::addUpdater(const QString &target, bool material)
-    {
-        const auto path = section(m_document, "updater") + (material ? "/params/materials" : "/params/geometry");
-        auto configs = get(m_document, path).toArray();
-        const QString strategy = material ? "FixedUpdate" : "AdaptiveShapeUpdate";
-        QJsonObject config{
-            {material ? "material_name" : "part_name", target},
-            {"max_step_iter", 50},
-            {"max_step_length", material ? 1.0 : 0.5},
-            {"update_strategy", QJsonObject{{"type", strategy}, {"params", defaults("strategy", strategy)}}},
-            {"objective_functions", QJsonArray{QJsonObject{{"type", material ? "Sensitivity" : "ShapeDerivative"},
-                                                           {"params", QJsonObject{}}}}},
-            {"constraints", QJsonArray{}}};
-        if (material)
-        {
-            config["if_update"] = true;
-        }
-        else
-        {
-            config["symmetry_constraints"] = QJsonArray{};
-        }
-        QJsonArray constraints;
-        QString partName = target;
-        if (material)
-        {
-            for (const QJsonValue item : get(m_document, section(m_document, "materials") + "/children").toArray())
-            {
-                if (item["name"] == target)
-                {
-                    partName = item["params"]["part_name"].toString();
-                }
-            }
-        }
-        QJsonObject part;
-        for (const QJsonValue entry : get(m_document, section(m_document, "geometry") + "/children").toArray())
-        {
-            if (entry["name"] == partName)
-            {
-                part = entry.toObject();
-            }
-        }
-        for (const auto &kind : material ? QStringList{"MinValue", "MaxValue", "VolFrac"}
-                                         : QStringList{"Fairness", "Distance", "Cylinder"})
-        {
-            auto values = defaults("penalty_term", kind);
-            if (kind == "VolFrac")
-            {
-                const auto elements = partSets(part, m_base).elements;
-                if (elements.size() == 1)
-                {
-                    values["elementname"] = elements.first();
-                }
-            }
-            if (kind == "Distance")
-            {
-                QJsonArray row, matrix;
-                for (const QJsonValue item : part.value("children").toArray())
-                {
-                    if (item["kind"] == "surface")
-                    {
-                        row.append(2.5);
-                    }
-                }
-                for (int j = 0; j < row.size(); ++j)
-                {
-                    matrix.append(row);
-                }
-                values["min_distance"] = matrix;
-            }
-            constraints.append(QJsonObject{{"type", kind}, {"params", values}});
-        }
-        config["constraints"] = constraints;
-        configs.append(config);
-        commit(put(m_document, path, configs), t("Add updater", "添加优化器"),
-               child(path, QString::number(configs.size() - 1)));
     }
 
     int DefinitionEditor::faceCount(const QJsonObject &part) const
@@ -343,24 +307,37 @@ namespace morphopt::ui
         view->setMaximumHeight(260);
         view->setHeaderLabel(t("Sets (click to highlight)", "集合（点击以高亮显示）"));
         const auto part = get(m_document, path).toObject();
-        const auto sets = partSets(part, m_base, faceCount(part));
+        const auto updates = get(m_document, section(m_document, "updater") + "/params/geometry").toArray();
+        const auto sets = partSets(part, m_base, faceCount(part), updates);
+        const auto id = part["name"].toString();
+        QTreeWidgetItem *selected = nullptr;
         for (bool nodes : {false, true})
         {
-            const auto &names = nodes ? sets.nodes : sets.surfaces;
+            const QString kind = nodes ? "node" : "surface";
+            auto names = nodes ? sets.nodes : sets.surfaces;
+            names.removeDuplicates();
             auto *group = new QTreeWidgetItem(
                 view, {(nodes ? t("Node sets (%1)", "节点集（%1）") : t("Surface sets (%1)", "表面集合（%1）"))
                            .arg(names.size())});
             for (const auto &name : names)
             {
                 auto *entry = new QTreeWidgetItem(group, {name});
-                entry->setData(0, Qt::UserRole, nodes ? "node" : "surface");
+                entry->setData(0, Qt::UserRole, kind);
+                if (m_selectedSet.part == id && m_selectedSet.kind == kind && m_selectedSet.name == name)
+                {
+                    selected = entry;
+                }
             }
             group->setExpanded(true);
         }
-        auto select = [this, id = part["name"].toString()](QTreeWidgetItem *entry)
+        // Restore before connecting signals. A refresh must not switch the active preview mode.
+        view->setCurrentItem(selected);
+        auto select = [this, id](QTreeWidgetItem *entry)
         {
             const auto kind = entry ? entry->data(0, Qt::UserRole).toString() : QString();
-            emit partSetSelected(id, kind, kind.isEmpty() ? QString() : entry->text(0));
+            const auto name = kind.isEmpty() ? QString() : entry->text(0);
+            m_selectedSet = {id, kind, name};
+            emit partSetSelected(id, kind, name);
         };
         connect(view, &QTreeWidget::currentItemChanged, this, select);
         connect(view, &QTreeWidget::itemPressed, this,
@@ -458,7 +435,7 @@ namespace morphopt::ui
             const auto &key = paths.at(i);
             auto *card = new QGroupBox(titleFor(key));
             auto *contents = new QVBoxLayout(card);
-            orderControls(contents, key, i, paths.size(), !instances || paths.size() > 1);
+            orderControls(contents, key, i, paths.size());
             properties(contents, key, family);
             trackCard(card, key);
             column->addWidget(card);
@@ -485,8 +462,8 @@ namespace morphopt::ui
         auto *hint =
             new QLabel(parts ? t("Select a part in the model tree to edit its instances, boundary surfaces and mesh.",
                                  "在模型树中选择部件，编辑实例位置、边界曲面和网格。")
-                       : materials ? t("Select a material in the model tree to edit its properties and assignment.",
-                                       "在模型树中选择材料以编辑属性和指派。")
+                       : materials ? t("Edit material properties and assign each material to a part and element block.",
+                                       "设置各材料的本构参数、所属部件和单元集。")
                        : loads ? t("Add and configure loads, boundary conditions, reference points and couplings.",
                                    "在此添加并编辑载荷、边界条件、参考点和耦合。")
                                : t("Select a load case in the model tree to edit its name and load values. Cases are "
@@ -545,7 +522,7 @@ namespace morphopt::ui
         for (int i = 0; i < paths.size(); ++i)
         {
             const auto &target = paths.at(i);
-            if ((parts || materials) && target != m_path && !m_path.startsWith(target + "/"))
+            if (parts && target != m_path && !m_path.startsWith(target + "/"))
             {
                 continue;
             }
@@ -609,7 +586,7 @@ namespace morphopt::ui
                 }
                 column->addLayout(row);
             }
-            orderControls(column, target, i, paths.size(), !materials || paths.size() > 1);
+            orderControls(column, target, i, paths.size());
             properties(column, target, family);
             if (parts)
             {
@@ -629,10 +606,9 @@ namespace morphopt::ui
         }
         if (layout->count() == 0)
         {
-            layout->addWidget(new QLabel(paths.isEmpty()
-                                             ? t("No items have been added.", "尚未添加项目。")
-                                             : t("Select a part, load or material in the model tree to edit it.",
-                                                 "在模型树中选择部件、载荷或材料以编辑。")));
+            layout->addWidget(new QLabel(
+                paths.isEmpty() ? t("No items have been added.", "尚未添加项目。")
+                                : t("Select a part in the model tree to edit it.", "在模型树中选择部件以编辑。")));
         }
         layout->addStretch();
         scroll->setWidget(body);

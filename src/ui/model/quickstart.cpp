@@ -157,8 +157,7 @@ namespace morphopt::ui::definition
                 }
                 else
                 {
-                    const auto index =
-                        QStringList{"ux", "uy", "uz", "rx", "ry", "rz"}.indexOf(term["component"].toString());
+                    const auto index = displacementComponents.indexOf(term["component"].toString());
                     source += "    start, _ = assembly.get_rgc_slice('RP_tip')\n    response = "
                               "assembly.gc_to_rgc(state.gc)[start + " +
                               QString::number(index) + "]\n";
@@ -318,7 +317,7 @@ namespace morphopt::ui::definition
             load("ConcentratedForce", "tip_force", {{"rp_name", "RP_tip"}});
         }
 
-        QJsonArray terms, metrics, needed;
+        QJsonArray terms, metrics;
         QJsonObject steps;
         bool contact = false, positive = false;
         for (int g = 0; g < goals.size(); ++g)
@@ -346,10 +345,6 @@ namespace morphopt::ui::definition
                         {
                             const auto name = "pressure_" + QString::number(i + 1);
                             entries.append(QJsonArray{name, 0});
-                            if (!needed.contains(name))
-                            {
-                                needed.append(name);
-                            }
                         }
                     }
                     if (entries.empty() || seen.contains(channel.toInt()))
@@ -490,7 +485,7 @@ namespace morphopt::ui::definition
             sectionWith("steps", "Load steps", {{"step_values", steps}}),
             sectionWith("materials", "Materials", {}, materials),
             sectionWith("objective", "Objective Function",
-                        {{"objective_terms", terms}, {"metrics_terms", metrics}, {"jacobian_needed", needed}}),
+                        {{"objective_terms", terms}, {"metrics_terms", metrics}}),
             node("solver", "Solver"),
             sectionWith("updater", "Updater", updater)};
         QJsonObject result{{"label", label}, {"result_folder", folder}, {"quickstart", options}, {"root", root}};
@@ -505,7 +500,9 @@ namespace morphopt::ui::definition
         }
         if (contact)
         {
-            result = put(result, objective, contactObjective(get(result, path).toArray()));
+            auto params = contactObjective(get(result, path).toArray());
+            params["metrics_terms"] = metrics;
+            result = put(result, objective, params);
         }
         return result;
     }

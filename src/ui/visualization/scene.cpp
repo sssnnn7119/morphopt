@@ -1,4 +1,6 @@
 #include "scene.h"
+#include "../model/definition.h"
+#include "../model/initial_design.h"
 
 #include <QDir>
 #include <QFile>
@@ -138,46 +140,86 @@ namespace morphopt::ui
             return reader->GetOutput();
         }
 
-        Layer boundarySurface(const QJsonObject &params, const QString &directory, int index)
+    }
+
+    Layer boundarySurface(const QJsonObject &params, const QString &directory, int index)
+    {
+        Layer layer;
+        layer.name = "surface_" + QString::number(index);
+        const auto type = params["type"].toString();
+        const auto point = vector(params["init_location"]);
+        const double radius = params["r0"].toDouble();
+        if (type == "mesh_surface")
         {
-            Layer layer;
-            layer.name = "surface_" + QString::number(index);
-            const auto type = params["type"].toString();
-            const auto point = vector(params["init_location"]);
-            const double radius = params["r0"].toDouble();
-            if (type == "mesh_surface")
+            layer.mesh = readPoly(QDir(directory).absoluteFilePath(params["path_stl"].toString()));
+        }
+        else if (type == "cpgeo_file" || type == "bsp_file")
+        {
+            const auto &data = definition::initialDesign(params, directory);
+            if (!data.error.isEmpty())
             {
-                layer.mesh = readPoly(QDir(directory).absoluteFilePath(params["path_stl"].toString()));
+                return layer;
             }
-            else if (radius > 0 && type == "cpgeo_sphere")
+            vtkNew<vtkPoints> points;
+            points->SetDataTypeToDouble();
+            for (const auto &vertex : data.vertices)
             {
-                layer.mesh = ball(point, radius);
+                points->InsertNextPoint(vertex.data());
             }
-            else if (radius > 0 && type.endsWith("_cylinder") && params["length"].toDouble() > 0.)
+            vtkNew<vtkCellArray> cells;
+            for (const auto &face : data.triangles)
+            {
+                const vtkIdType ids[]{face[0], face[1], face[2]};
+                cells->InsertNextCell(3, ids);
+            }
+            layer.mesh = Mesh::New();
+            layer.mesh->SetPoints(points);
+            layer.mesh->SetPolys(cells);
+        }
+        else if (radius > 0 && type == "cpgeo_sphere")
+        {
+            layer.mesh = ball(point, radius);
+        }
+        else if (radius > 0 && type.endsWith("_cylinder") && params["length"].toDouble() > 0.)
+        {
+            const double length = params["length"].toDouble();
+            const bool rounded = !definition::hasEndCaps(params);
+            const double barrel = rounded ? length - 2 * radius : length;
+            const auto center = point + QVector3D(0., 0., length * .5);
+            if (barrel == 0.)
+            {
+                layer.mesh = ball(center, radius);
+            }
+            else if (barrel > 0.)
             {
                 vtkNew<vtkCylinderSource> cylinder;
-                const double length = params["length"].toDouble();
                 cylinder->SetRadius(radius);
-                cylinder->SetHeight(length);
+                cylinder->SetHeight(barrel);
+                cylinder->SetCapsuleCap(rounded);
                 cylinder->SetResolution(64);
                 cylinder->Update();
-                layer.mesh = transformed(cylinder->GetOutput(), point + QVector3D(0., 0., length * .5),
-                                         QVector3D(std::numbers::pi * .5, 0., 0.));
-                if (type == "bsp_cylinder" || params["fix_end_caps"].toBool(true))
-                {
-                    for (vtkIdType i = 0; i < layer.mesh->GetNumberOfCells(); ++i)
-                    {
-                        double bounds[6];
-                        layer.mesh->GetCellBounds(i, bounds);
-                        const auto cap = bounds[5] - bounds[4] <= length * 1e-6;
-                        layer.cellNames.append(
-                            layer.name + (cap ? (bounds[4] > point.z() + length * .5 ? "_Head" : "_Bottom") : "_All"));
-                    }
-                }
+                layer.mesh = transformed(cylinder->GetOutput(), center, QVector3D(std::numbers::pi * .5, 0., 0.));
             }
-            return layer;
         }
+        if (layer.mesh && definition::hasEndCaps(params, directory))
+        {
+            const auto *extent = layer.mesh->GetBounds();
+            const auto tolerance = (extent[5] - extent[4]) * 1e-6;
+            for (vtkIdType i = 0; i < layer.mesh->GetNumberOfCells(); ++i)
+            {
+                double bounds[6];
+                layer.mesh->GetCellBounds(i, bounds);
+                const auto suffix = bounds[5] <= extent[4] + tolerance   ? "_Bottom"
+                                    : bounds[4] >= extent[5] - tolerance ? "_Head"
+                                                                         : "_All";
+                layer.cellNames.append(layer.name + suffix);
+            }
+        }
+        return layer;
+    }
 
+    namespace
+    {
         QList<Layer> localGeometry(const QJsonObject &part, const QJsonArray &updates, const QString &base,
                                    const QMap<QString, Layer> &previews)
         {
@@ -200,43 +242,21 @@ namespace morphopt::ui
                                    "surface_ymax", "surface_zmin", "surface_zmax"};
                 return {layer};
             }
-            QMap<int, QJsonObject> relations;
-            for (const QJsonValue update : updates)
-            {
-                if (update["part_name"].toString() != name)
-                {
-                    continue;
-                }
-                for (const QJsonValue rule : update["symmetry_constraints"].toArray())
-                {
-                    if (rule["type"].toString().endsWith("Relation"))
-                    {
-                        relations.insert(rule["related_surface_index"].toInt(), rule.toObject());
-                    }
-                }
-            }
-            const auto surfaces = children(part, "surface");
+            const auto surfaces = definition::boundarySurfaces(part, updates);
             QList<Layer> layers;
             for (int i = 0; i < surfaces.size(); ++i)
             {
-                int source = i;
-                QList<QJsonArray> poses;
-                while (relations.contains(source) && poses.size() < relations.size())
-                {
-                    const auto rule = relations.value(source);
-                    poses.prepend(rule["params"]["pose"].toArray());
-                    source = rule["surface_index"].toInt();
-                }
-                if (relations.contains(source) || source < 0 || source >= surfaces.size())
+                const auto &surface = surfaces.at(i);
+                if (surface.params.isEmpty())
                 {
                     continue;
                 }
-                auto layer = boundarySurface(surfaces[source]["params"].toObject(), base, i);
+                auto layer = boundarySurface(surface.params, base, i);
                 if (!layer.mesh || !layer.mesh->GetNumberOfPoints())
                 {
                     continue;
                 }
-                for (const auto &pose : poses)
+                for (const auto &pose : surface.poses)
                 {
                     layer.mesh =
                         transformed(layer.mesh, vector(pose), vector(QJsonArray{pose.at(3), pose.at(4), pose.at(5)}));
@@ -314,6 +334,7 @@ namespace morphopt::ui
                 return .5 * (values[values.size() / 2] + values[(values.size() - 1) / 2]);
             };
             vtkBoundingBox bounds;
+            QMap<QString, vtkBoundingBox> instanceBounds;
             QList<double> widths;
             for (const auto &layer : scene.layers)
             {
@@ -323,6 +344,7 @@ namespace morphopt::ui
                 }
                 const auto *box = layer.mesh->GetBounds();
                 bounds.AddBounds(box);
+                instanceBounds[layer.instance].AddBounds(box);
                 QList<double> extents;
                 for (int j = 0; j < 6; j += 2)
                 {
@@ -342,6 +364,10 @@ namespace morphopt::ui
             auto targetMesh = [&](const QJsonObject &params) -> Mesh
             {
                 auto set = params["set_nodes_name"].toString(params["surface_name"].toString());
+                if (set.isEmpty())
+                {
+                    return {};
+                }
                 if (set.startsWith("face_") && set.endsWith("_nodes"))
                 {
                     set.chop(6);
@@ -356,11 +382,12 @@ namespace morphopt::ui
                     {
                         continue;
                     }
-                    if (set.isEmpty() || set == "extern" || set == "all" || set == layer.name + "_All")
+                    if (set == "extern" || set == "part_extern" || set == "all" || set == "surface_all" ||
+                        set == layer.name + "_All")
                     {
                         return layer.mesh;
                     }
-                    if (layer.cellNames.contains(set))
+                    if (layer.hasFace(set))
                     {
                         return faceMesh(layer, set);
                     }
@@ -373,6 +400,13 @@ namespace morphopt::ui
                 const auto params = node["params"].toObject();
                 const auto type = params["type"].toString();
                 const auto rp = params["rp_name"].toString(params["obj_name"].toString());
+                // An unfinished reference must never draw a load at the world origin.
+                if ((type == "ConcentratedForce" || type == "ConcentratedMoment" || type == "BoundaryConditionRP" ||
+                     type == "SpringToGround" || type == "Couple") &&
+                    !references.contains(rp))
+                {
+                    continue;
+                }
                 const auto center = references.value(rp);
                 const auto args = values[name].toArray();
                 const auto direction = vector(values[name]);
@@ -412,7 +446,7 @@ namespace morphopt::ui
                     border->BoundaryEdgesOn();
                     border->Update();
                     layer.accent = border->GetOutput();
-                    if (type == "Couple" && references.contains(rp))
+                    if (type == "Couple")
                     {
                         vtkNew<vtkAppendPolyData> links;
                         links->AddInputData(layer.accent);
@@ -449,16 +483,16 @@ namespace morphopt::ui
                     layer.color = QColor("#4aa3df");
                     layer.mesh = ball(center, length * .008);
                 }
-                else if (type.endsWith("Joint"))
-                {
-                    layer.mesh =
-                        lines({references[params["rp_name1"].toString()], references[params["rp_name2"].toString()]});
-                }
                 else if (args.isEmpty())
                 {
                     continue;
                 }
-                else if (type == "Pressure" && args.first().toDouble() != 0.)
+                else if (type.endsWith("Joint") && args.size() >= 4)
+                {
+                    layer.color = QColor("#ec4899");
+                    layer.mesh = ball(vector(QJsonArray{args.at(1), args.at(2), args.at(3)}), length * .008);
+                }
+                else if (type == "Pressure" && std::abs(args.first().toDouble()) > 1e-12)
                 {
                     const auto mesh = targetMesh(params);
                     if (!mesh || mesh->GetNumberOfCells() == 0)
@@ -504,9 +538,16 @@ namespace morphopt::ui
                 }
                 else if (type.startsWith("Spring"))
                 {
-                    auto start = type == "SpringToGround" ? center : references[params["rp_name1"].toString()];
-                    auto end = type == "SpringToGround" ? vector(QJsonArray{args.at(2), args.at(3), args.at(4)})
-                                                        : references[params["rp_name2"].toString()];
+                    const bool ground = type == "SpringToGround";
+                    const auto first = params["rp_name1"].toString(), second = params["rp_name2"].toString();
+                    if (args.size() < (ground ? 5 : 2) || std::abs(args.first().toDouble()) <= 1e-12 ||
+                        (!ground && (!references.contains(first) || !references.contains(second))))
+                    {
+                        continue;
+                    }
+                    const auto start = ground ? center : references.value(first);
+                    const auto end =
+                        ground ? vector(QJsonArray{args.at(2), args.at(3), args.at(4)}) : references.value(second);
                     const auto axis = end - start;
                     if (axis.isNull())
                     {
@@ -526,8 +567,18 @@ namespace morphopt::ui
                 }
                 else if (type == "PenaltyDoF" && args.size() >= 2)
                 {
+                    const auto targetType = params["obj_type"].toString();
                     layer.color = QColor("#ec4899");
-                    layer.mesh = ball(center, length * .008);
+                    if (targetType != "instance" && references.contains(rp))
+                    {
+                        layer.mesh = ball(center, length * .008);
+                    }
+                    else if (targetType != "rp" && instanceBounds.contains(rp))
+                    {
+                        double location[3];
+                        instanceBounds[rp].GetCenter(location);
+                        layer.mesh = ball(point(location), length * .008);
+                    }
                 }
                 else if (type == "ConcentratedMoment" && !direction.isNull())
                 {
@@ -550,9 +601,20 @@ namespace morphopt::ui
                 }
                 else if ((type == "ConcentratedForce" || type == "Bodyforce") && !direction.isNull())
                 {
-                    const auto target = type == "Bodyforce" ? targetMesh(params) : Mesh{};
+                    auto start = center;
+                    if (type == "Bodyforce")
+                    {
+                        const auto instance = params["instance_name"].toString();
+                        if (!instanceBounds.contains(instance))
+                        {
+                            continue;
+                        }
+                        double location[3];
+                        instanceBounds[instance].GetCenter(location);
+                        start = point(location);
+                    }
                     layer.color = QColor(type == "Bodyforce" ? "#ff8c42" : "#e74c3c");
-                    layer.mesh = arrow(target ? point(target->GetCenter()) : center, direction, scale);
+                    layer.mesh = arrow(start, direction, scale);
                 }
                 if (layer.mesh)
                 {
@@ -680,9 +742,22 @@ namespace morphopt::ui
                 }
             }
             cells->InsertNextCell(3, ids);
-            layer.cellNames << (tag.isString()   ? tag.toString()
-                                : tag.isDouble() ? faceNames.value(tag.toInt())
-                                                 : "extern");
+            if (tag.isArray())
+            {
+                QStringList names;
+                for (const auto &entry : tag.toArray())
+                {
+                    names.append(entry.toString());
+                }
+                layer.overlaps.insert(layer.cellNames.size(), names);
+                layer.cellNames << names.value(0, "extern");
+            }
+            else
+            {
+                layer.cellNames << (tag.isString()   ? tag.toString()
+                                    : tag.isDouble() ? faceNames.value(tag.toInt())
+                                                     : "extern");
+            }
         }
         layer.mesh = Mesh::New();
         layer.mesh->SetPoints(cad ? patches.GetPointer() : points.GetPointer());
@@ -701,7 +776,13 @@ namespace morphopt::ui
         return layer;
     }
 
-    Mesh faceMesh(const Layer &layer, const QString &name)
+    bool Layer::hasFace(const QString &name) const
+    {
+        return cellNames.contains(name) ||
+               std::ranges::any_of(overlaps, [&](const auto &names) { return names.contains(name); });
+    }
+
+    Mesh faceMesh(const Layer &layer, const QString &name, qsizetype pickedCell)
     {
         if (layer.cellNames.isEmpty())
         {
@@ -710,9 +791,13 @@ namespace morphopt::ui
         Mesh mesh = Mesh::New();
         mesh->SetPoints(layer.mesh->GetPoints());
         vtkNew<vtkCellArray> cells;
+        const auto pickedNames = layer.overlaps.value(pickedCell);
         for (qsizetype i = 0; i < layer.cellNames.size(); ++i)
         {
-            if (layer.cellNames[i] != name)
+            const auto names = layer.overlaps.value(i);
+            const bool matches = pickedCell >= 0 ? layer.cellNames[i] == name && names == pickedNames
+                                                 : layer.cellNames[i] == name || names.contains(name);
+            if (!matches)
             {
                 continue;
             }
@@ -726,6 +811,41 @@ namespace morphopt::ui
         clean->SetInputData(mesh);
         clean->Update();
         return clean->GetOutput();
+    }
+
+    QJsonArray partBounds(const QJsonObject &part, const QString &baseDirectory, const QMap<QString, Layer> &previews)
+    {
+        const auto params = part["params"].toObject();
+        const auto surfaces = children(part, "surface");
+        Mesh mesh;
+        if (params["type"] == "BoxPart")
+        {
+            return {0., params["length"], 0., params["height"], 0., params["depth"]};
+        }
+        if (!surfaces.empty())
+        {
+            // Use only the outer boundary, in part coordinates before instance placement.
+            const auto outer = surfaces.first().value("params").toObject();
+            const auto center = outer["init_location"].toArray();
+            const auto r = outer["r0"].toDouble();
+            if (r > 0 && center.size() == 3)
+            {
+                const auto x = center.at(0).toDouble(), y = center.at(1).toDouble(), z = center.at(2).toDouble();
+                const bool sphere = outer["type"] == "cpgeo_sphere";
+                return {x - r, x + r, y - r, y + r, sphere ? z - r : z, z + (sphere ? r : outer["length"].toDouble())};
+            }
+            mesh = boundarySurface(outer, baseDirectory, 0).mesh;
+        }
+        else
+        {
+            mesh = previews.value(part["name"].toString()).mesh;
+        }
+        if (!mesh || !mesh->GetNumberOfPoints())
+        {
+            return {};
+        }
+        const auto *bounds = mesh->GetBounds();
+        return {bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]};
     }
 
     Scene definitionScene(const QJsonObject &document, const QString &baseDirectory,
@@ -754,7 +874,8 @@ namespace morphopt::ui
             for (const auto &material : materials)
             {
                 const auto params = material["params"].toObject();
-                const auto bounds = params["bounding_box"].toArray();
+                const auto bounds = params.contains("file") ? definition::initialDesign(params, baseDirectory).bounds
+                                                            : params["bounding_box"].toArray();
                 if (params["part_name"] != name || bounds.size() != 6)
                 {
                     continue;
@@ -831,7 +952,7 @@ namespace morphopt::ui
     }
 
     Scene resultScene(const QString &runDirectory, int iteration, const QString &loadCase, double deformationScale,
-                      double densityThreshold, const QString &component)
+                      const QMap<QString, double> &densityThresholds)
     {
         Scene scene;
         const auto folder = QDir(runDirectory + "/log/views");
@@ -877,7 +998,7 @@ namespace morphopt::ui
             const auto path = folder.filePath(file);
             const auto category = groups.first();
             const bool displacement = category == "Displacement";
-            if (displacement == loadCase.isEmpty() || (!component.isEmpty() && groups.value(1) != component))
+            if (displacement == loadCase.isEmpty())
             {
                 continue;
             }
@@ -892,11 +1013,9 @@ namespace morphopt::ui
             }
             if (category == "Material")
             {
-                scene.hasDensity = true;
-                layer.mesh = densitySurface(path, densityThreshold);
+                layer.mesh = densitySurface(path, densityThresholds.value(layer.part, .5));
                 layer.kind = LayerKind::Field;
                 layer.field = "density";
-                layer.name = layer.part;
             }
             else
             {

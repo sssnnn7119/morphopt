@@ -3,9 +3,11 @@
 #include <ATen/ATen.h>
 #include <torch/csrc/autograd/autograd.h>
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 #include <random>
+#include <set>
 #include <stdexcept>
 
 namespace
@@ -62,60 +64,132 @@ namespace
         }
     }
 
-    /// Check volume-node order, differentiable cap centers and the retained fairness reference after restart.
+    /// Check the closed cylinder without assuming a particular Gmsh node or triangle order.
+    void check_shell(BspSurface &p_surface, double p_center_x)
+    {
+        std::set<std::pair<int, int>> edges;
+        for (const auto &face : p_surface.m_faces)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                const int a = face[i], b = face[(i + 1) % 3];
+                if (a == b || !edges.emplace(a, b).second)
+                {
+                    throw std::runtime_error("BSP shell has a collapsed edge or inconsistent winding");
+                }
+            }
+        }
+        for (const auto &[a, b] : edges)
+        {
+            if (!edges.contains({b, a}))
+            {
+                throw std::runtime_error("BSP shell has a free edge at a cap or periodic seam");
+            }
+        }
+        if (edges.empty() || p_surface.m_nodes.size() + p_surface.m_faces.size() != edges.size() / 2 + 2)
+        {
+            throw std::runtime_error("Expected a connected BSP shell with Euler characteristic two");
+        }
+        p_surface.m_volume_ids.resize(p_surface.m_nodes.size());
+        std::iota(p_surface.m_volume_ids.begin(), p_surface.m_volume_ids.end(), int64_t{31});
+        const auto caps = p_surface.cap_nodes();
+        for (int end = 0; end < 2; ++end)
+        {
+            std::vector<int64_t> expected;
+            int interior = 0;
+            for (std::size_t i = 0; i < p_surface.m_nodes.size(); ++i)
+            {
+                const auto &[x, y, z] = p_surface.m_nodes[i];
+                if (std::abs(z - 16. * end) < .001)
+                {
+                    expected.push_back(p_surface.m_volume_ids[i]);
+                    // Exclude the shared rim. A single triangle fan would have only its center.
+                    const auto radius = std::hypot(x - p_center_x, y);
+                    if (radius > 4. + 1.e-5)
+                    {
+                        throw std::runtime_error("BSP end disk did not follow the translated control net");
+                    }
+                    interior += radius < 3.5;
+                }
+            }
+            if (interior < 3 || !std::ranges::is_permutation(caps[end], expected))
+            {
+                throw std::runtime_error("BSP end set must include the entire meshed disk and rim");
+            }
+        }
+    }
+
+    /// Check side projection, fixed caps and the retained fairness reference after restart.
     void check_sampling()
     {
-        auto surface = BspSurface::initialize_cylinder("boundary", true, 2., 16., 1.);
+        auto surface = BspSurface::initialize_cylinder("boundary", true, 4., 16., 1.);
         surface->reinitialize();
-        const auto count = surface->control_count();
-        const auto width = surface->m_columns;
-        check(count, 17 * 12);
-        check(surface->m_nodes.size(), count + 2);
-        check(surface->m_faces.size(), 2 * count);
-
-        surface->m_volume_ids.resize(surface->m_nodes.size());
-        std::iota(surface->m_volume_ids.begin(), surface->m_volume_ids.end(), int64_t{31});
-        const auto [bottom, head] = surface->cap_nodes();
-        const auto cap_size = static_cast<std::size_t>(width + 1);
-        if (!surface->has_caps() || bottom.size() != cap_size || head.size() != cap_size || bottom.front() != 31 ||
-            head.front() != 31 + count - width || bottom.back() != 31 + count || head.back() != 31 + count + 1)
-        {
-            throw std::runtime_error("BSP cap selections lost the volume node order");
-        }
+        check_shell(*surface, 0.);
+        const auto original = surface->control_points();
         const auto controls = surface->control_points().requires_grad_(true);
         const auto nodes = surface->map_design_nodes(controls);
-        // At the periodic seam the bottom ring uses cubic weights [1, 4, 1] / 6 across the wrap.
-        const auto loss = nodes[width - 1][0] + nodes[-2][2] - nodes[-1][2];
-        const auto derivative = torch::autograd::grad({loss}, {controls}).front();
-        auto expected = at::zeros_like(controls);
-        expected.narrow(0, 0, 3).select(1, 0).copy_(at::tensor({1., 4., 1.}, at::kDouble) / 6.);
-        expected.narrow(0, 0, width).select(1, 2).fill_(1. / width);
-        expected.narrow(0, count - width, width).select(1, 2).fill_(-1. / width);
-        check((derivative - expected).abs().max().item<double>(), 0.);
-        const auto normals = surface->node_normals(controls);
-        const auto radial = nodes.narrow(0, 0, count).slice(1, 0, 2);
-        const auto inward = -radial / radial.norm(2, 1, true);
-        check((normals.narrow(0, 0, count).slice(1, 0, 2) - inward).abs().max().item<double>(), 0.);
-        check(normals[-2][2].item<double>(), 1.);
-        check(normals[-1][2].item<double>(), -1.);
+        const auto mesh = at::from_blob(surface->m_nodes.data(), {int64_t(surface->m_nodes.size()), 3}, at::kDouble);
+        // The Newton projection stops at a tangential residual of .01. Both tangent lengths exceed 10 here.
+        if (!at::allclose(nodes, mesh, 0., .001))
+        {
+            throw std::runtime_error("Projected BSP nodes disagree with the Gmsh boundary");
+        }
+        const auto z = mesh.select(1, 2);
+        const auto side = (z > 1.e-5) & (z < 16. - 1.e-5);
+        const auto cap_loss = nodes.index({~side}).sum();
+        const auto derivative = torch::autograd::grad({cap_loss}, {controls}).front();
+        check(derivative.abs().max().item<double>(), 0.);
 
-        const auto original = surface->control_points();
+        // Uniform axial controls at z = 0, 1, ..., 16 reproduce the linear coordinate
+        // on the interior spans. Moving row 8 by one unit therefore gives the cardinal
+        // cubic basis B3(z - 8) at each matched node, independent of circumferential angle.
+        auto shifted = original.clone();
+        shifted.view({surface->m_rows, surface->m_columns, 3})[8].select(1, 0).add_(1.);
+        const auto distance = (nodes.select(1, 2) - 8.).abs();
+        const auto expected = ((2. - distance).relu().pow(3) - 4. * (1. - distance).relu().pow(3)) / 6.;
+        const auto displacement = (surface->map_design_nodes(shifted) - nodes).select(1, 0);
+        check((displacement - expected).abs().max().item<double>(), 0.);
+
+        const auto normals = surface->node_normals(controls);
+        check((normals.norm(2, 1) - 1).abs().max().item<double>(), 0.);
+        const auto radial = nodes.index({side}).slice(1, 0, 2);
+        const auto inward = -radial / radial.norm(2, 1, true);
+        if (!(normals.index({side}).slice(1, 0, 2) * inward).sum(1).gt(.999).all().item<bool>())
+        {
+            throw std::runtime_error("BSP wall normals must point towards the axis");
+        }
+        check((normals.index({z < 1.e-5}).select(1, 2) - 1).abs().max().item<double>(), 0.);
+        check((normals.index({z > 16. - 1.e-5}).select(1, 2) + 1).abs().max().item<double>(), 0.);
+
+        const auto coarse_count = surface->m_nodes.size();
         surface->set_control_points(original + at::tensor({3., 0., 0.}, at::kDouble));
-        surface->reinitialize();
-        check(surface->m_faces.size(), 2 * count);
-        check(surface->m_nodes.at(count)[0], 3.);
+        surface->reinitialize({}, .6);
+        check_shell(*surface, 3.);
+        if (surface->m_nodes.size() <= coarse_count)
+        {
+            throw std::runtime_error("A finer FE mesh size must refine the BSP shell independently of its controls");
+        }
         const auto path =
             fs::temp_directory_path() / ("morphopt-bsp-" + std::to_string(std::random_device{}()) + ".npz");
         surface->save(path);
-        auto restored = BspSurface::initialize_cylinder("boundary", true, 2., 16., 1.);
+        auto restored = BspSurface::initialize_cylinder("boundary", true, 4., 16., 1.);
         restored->reinitialize(path);
+        auto imported = BspSurface::initialize_from_file("imported", false, path, 1.3);
         fs::remove(path);
-        if (!surface->m_initial_controls.equal(original) || !restored->m_initial_controls.equal(original) ||
-            !restored->m_controls.equal(surface->m_controls) || restored->m_faces != surface->m_faces)
+        imported->reinitialize();
+        if (imported->m_is_updatable || imported->m_rows != surface->m_rows ||
+            imported->m_columns != surface->m_columns || imported->m_degree != surface->m_degree ||
+            !imported->m_initial_controls.equal(surface->m_controls))
         {
-            throw std::runtime_error("BSP refresh or restart changed the reference net or topology");
+            throw std::runtime_error("Imported BSP must use the archived control net as the new fairness reference");
         }
-        check(restored->m_nodes.at(count)[0], 3.);
+        check_shell(*imported, 3.);
+        if (!surface->m_initial_controls.equal(original) || !restored->m_initial_controls.equal(original) ||
+            !restored->m_controls.equal(surface->m_controls))
+        {
+            throw std::runtime_error("BSP refresh or restart changed the current or reference control net");
+        }
+        check_shell(*restored, 3.);
     }
 
     /// Check fixed rows, reflection, rotation and the differentiability of projected controls.

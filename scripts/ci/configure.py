@@ -22,18 +22,9 @@ subprocess.run(
     check=True,
 )
 
-build = Path("build").resolve()
-deps = build / "deps"
-qhull = next(
-    (build / "qhull").rglob(
-        "*qhullstatic_r.lib" if sys.platform == "win32" else "libqhullstatic_r.a"
-    )
-)
 paths = {
     "Python3_EXECUTABLE": Path(sys.executable),
     "MORPHOPT_UI_SDK": Path(os.environ["MORPHOPT_UI_SDK"]).resolve(),
-    "MORPHOPT_QHULL_INCLUDE": deps / "qhull/src",
-    "MORPHOPT_QHULL": qhull,
     "MORPHOPT_TEST_PYTHON": Path(sys.executable),
 }
 subprocess.run(

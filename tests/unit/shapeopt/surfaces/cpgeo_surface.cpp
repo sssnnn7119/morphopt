@@ -5,8 +5,10 @@
 #include <ATen/ATen.h>
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <random>
 #include <set>
+#include <utility>
 
 /// Check a spherical cavity's winding, optional symmetry and cap-free restart.
 ///
@@ -93,6 +95,18 @@ int main()
         }
         // Save the accepted model while the equilibrium still holds the previous coordinates.
         sphere.save(file);
+        auto imported = CPGEOSurface::initialize_from_file("surface_0", false, file, 1.);
+        if (symmetric)
+        {
+            imported->add_constraint(CPGEOMirrorConstraint("xz", -2.));
+        }
+        imported->reinitialize();
+        if (imported->m_is_updatable || imported->has_caps() || imported->m_rebuilt ||
+            !at::allclose(imported->control_points(), moved) ||
+            !std::ranges::equal(imported->reference_nodes(), sphere.reference_nodes()))
+        {
+            throw std::runtime_error("Imported CPGEO must retain the knots and the accepted controls");
+        }
         sphere.reinitialize();
         if (sphere.m_rebuilt || !at::allclose(sphere.control_points(), moved) ||
             sphere.m_evaluated != sphere.evaluate(sphere.reference_nodes()))
@@ -114,6 +128,74 @@ int main()
             !at::allclose(restored->control_points(), moved))
         {
             throw std::runtime_error("Sphere checkpoint lost the updated design");
+        }
+    }
+
+    // The distance to the centerline segment is the radius, including both poles.
+    for (const auto &[length, seed] : {std::pair{8., 1.}, {8.01, 1.}, {16., 1.}, {20., 32.}})
+    {
+        auto free = CPGEOSurface::initialize_cylinder("surface_1", true, 4., length, seed, {1., 2., 3.}, -1., false);
+        const auto &mesh = free->m_initial;
+        if (free->has_caps() || !free->m_fixed.empty() || mesh.m_faces.size() != 2 * mesh.m_vertices.size() - 4)
+        {
+            throw std::runtime_error("A free cylinder must be closed and have no pinned controls");
+        }
+        int poles = 0;
+        for (const auto &[x, y, z] : mesh.m_vertices)
+        {
+            const double center = std::clamp(z, 7., 3. + length - 4.);
+            if (std::abs(std::hypot(x - 1., y - 2., z - center) - 4.) > 1e-10)
+            {
+                throw std::runtime_error("Unexpected radius or length of a free cylinder");
+            }
+            poles += z == 3. || z == 3. + length;
+        }
+        if (poles != 2)
+        {
+            throw std::runtime_error("The two poles must span the total cylinder length");
+        }
+    }
+    // Even at coarse spacing the rounded caps need enough sites for a CPGEO fit.
+    auto small = CPGEOSurface::initialize_cylinder("surface_1", true, 2., 4., 1.4, {}, -1., false);
+    small->add_constraint(CPGEOMirrorConstraint("xz", 0.));
+    small->add_constraint(CPGEOMirrorConstraint("xy", 2.));
+    small->reinitialize();
+    if (small->m_init_size != 2. / 3. || small->m_nodes.empty() || !small->fixed_indices().empty())
+    {
+        throw std::runtime_error("Failed to reconstruct a small free cylinder");
+    }
+    try
+    {
+        (void)CPGEOSurface::initialize_cylinder("surface_1", true, 4., 7., 1., {}, -1., false);
+        throw std::runtime_error("Accepted hemispherical ends shorter than the diameter");
+    }
+    catch (const std::invalid_argument &)
+    {
+    }
+
+    // A file-backed task still needs the cylinder's fixed end selections before meshing.
+    auto cylinder = CPGEOSurface::initialize_cylinder("surface_0", true, 4., 10., 1.5, {1., 2., 0.}, -1., true);
+    cylinder->reinitialize();
+    cylinder->save(file);
+    auto model = definition;
+    model["children"][0]["params"] = {{"type", "cpgeo_file"}, {"file", file.string()}, {"seed_size", 1.5}};
+    const auto part = TaskParser::parse_part(model);
+    const auto &boundary = dynamic_cast<const BoundaryPart &>(*part);
+    auto &imported = dynamic_cast<CPGEOSurface &>(*boundary.m_surfaceinterfaces.at(0));
+    fs::remove(file);
+    if (!boundary.m_node_sets.contains("surface_0_Bottom") || !boundary.m_node_sets.contains("surface_0_Head") ||
+        !std::ranges::equal(imported.fixed_indices(), cylinder->fixed_indices()))
+    {
+        throw std::runtime_error("Imported cylinder lost its fixed end selections");
+    }
+    imported.reinitialize();
+    imported.m_volume_ids.resize(imported.m_nodes.size());
+    std::iota(imported.m_volume_ids.begin(), imported.m_volume_ids.end(), int64_t{0});
+    for (const auto &cap : imported.cap_nodes())
+    {
+        if (cap.size() < 3)
+        {
+            throw std::runtime_error("Imported cylinder cap does not provide enough coupling nodes");
         }
     }
 }

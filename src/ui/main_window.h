@@ -1,5 +1,6 @@
 #pragma once
 #include <QMainWindow>
+#include <QSet>
 #include <QTemporaryDir>
 #include <optional>
 
@@ -74,12 +75,15 @@ namespace morphopt::ui
         QString m_runStatus;
         QString m_taskLabel;
         QByteArray m_partial;
+        QSet<QString> m_consoleHeaders;
+        bool m_appending = false;
         bool m_chinese;
         bool m_checking = false;
         bool m_stopping = false;
 
         QString text(const char *en, const char *zh) const;
         void language(bool chinese);
+        void setHeaderText(QLabel *label, const QString &value);
         void updateStatus();
         void updateIssues();
         void convertPart(const QString &name);
