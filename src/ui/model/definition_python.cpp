@@ -11,6 +11,12 @@ namespace morphopt::ui::definition
 {
     namespace
     {
+        bool isCommentLiteral(const QString &source, qsizetype position)
+        {
+            const auto lineStart = position == 0 ? 0 : source.lastIndexOf('\n', position - 1) + 1;
+            return source.mid(lineStart, position - lineStart).trimmed().startsWith('#');
+        }
+
         // Without an interpreter, locate the function and its outer statements.
         // Keep line numbers intact while ignoring comments and string contents.
         Callback locateCallback(QString source, const QString &function, int cursor)
@@ -26,7 +32,8 @@ namespace morphopt::ui::definition
                 const auto start = match.capturedStart();
                 // Without Python, only rewrite simple, unprefixed strings with unambiguous spelling.
                 const auto token = match.captured(2);
-                if (!token.isEmpty() && (!start || !source.at(start - 1).isLetterOrNumber()))
+                if (!token.isEmpty() && !isCommentLiteral(source, start) &&
+                    (!start || !source.at(start - 1).isLetterOrNumber()))
                 {
                     // A previous rename may have added JSON-escaped quotes to the name.
                     const auto value =
