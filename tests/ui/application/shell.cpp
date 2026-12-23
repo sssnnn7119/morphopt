@@ -242,9 +242,13 @@ int main(int argc, char **argv) try
     check(tabs->currentIndex() == 1 && original.startsWith(QFileInfo(scratch.path()).canonicalFilePath() + "/") &&
               history->iteration() == 1 && viewport && viewport->layerCount() > 0,
           "Missing first saved result");
-    check(run->sizeHint().width() == stop->sizeHint().width() &&
-              run->width() >= run->fontMetrics().horizontalAdvance(run->text()) + 12,
-          "Continue and stop buttons must fit the full label at the same width");
+    check(run->width() == stop->width(), "Continue and stop buttons must have the same width");
+    for (auto *button : {run, stop})
+    {
+        const int required = button->fontMetrics().horizontalAdvance(button->text()) + 12;
+        check(button->width() >= required,
+              QString("%1 requires %2 px, got %3 px").arg(button->text()).arg(required).arg(button->width()));
+    }
     render("initial-result");
     if (show)
     {

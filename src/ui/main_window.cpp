@@ -510,7 +510,11 @@ namespace morphopt::ui
         themes->addSeparator();
         themes->addAction(text("Visualization", "可视化设置"), this,
                           [this] { Viewport::editSettings(this, m_chinese); });
-        settings->addAction(text("Font settings", "字体设置"), this, [this] { editFonts(this, m_chinese); });
+        settings->addAction(text("Font settings", "字体设置"), this, [this]
+                            {
+                                editFonts(this, m_chinese);
+                                updateStatus();
+                            });
         auto *design = settings->addMenu(text("Design options", "设计选项"));
         design->addAction(
             text("Maximum history nodes…", "最大历史节点数…"), this,
@@ -716,6 +720,9 @@ namespace morphopt::ui
         m_run->setText(results ? text("Continue optimization", "继续优化")
                                : (running ? text("Optimization running", "优化正在运行")
                                           : text("Start optimization", "开始优化")));
+        const int actionWidth = qMax(m_run->sizeHint().width(), m_stop->sizeHint().width());
+        m_run->setFixedWidth(actionWidth);
+        m_stop->setFixedWidth(actionWidth);
         m_run->setToolTip(results ? text("Continue the current result from the last or a selected saved iteration.",
                                          "继续当前结果的优化，可选择从最后一步或指定迭代开始。")
                                   : tooltip);
