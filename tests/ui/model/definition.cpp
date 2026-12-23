@@ -34,6 +34,7 @@
 #include <QSettings>
 #include <QTreeWidget>
 
+#include <cstdio>
 #include <stdexcept>
 
 namespace
@@ -114,7 +115,7 @@ namespace
     }
 }
 
-int main(int argc, char **argv)
+int main(int argc, char **argv) try
 {
     using namespace morphopt::ui;
     using namespace morphopt::ui::definition;
@@ -137,6 +138,7 @@ int main(int argc, char **argv)
     check(tree && tabs && scroll && history, "Missing editor panes");
     for (const auto &name : files)
     {
+        std::fprintf(stderr, "Checking %s\n", qUtf8Printable(name));
         QFile file(directory.filePath(name));
         check(file.open(QIODevice::ReadOnly), file.errorString());
         const auto document = QJsonDocument::fromJson(file.readAll()).object();
@@ -337,7 +339,7 @@ int main(int argc, char **argv)
             editor.setDocument(put(editor.document(), params + "/metrics_terms/0/name", "objective_1"),
                                directory.absolutePath());
             check(!editor.issues().isEmpty(), "Duplicate automatic metric name accepted");
-            auto invalid = put(document, variable + "/loads", QJsonArray{QJsonArray{"pressure_1", 1}});
+            auto invalid = put(document, variable + "/loads", QJsonArray{QJsonValue(QJsonArray{"pressure_1", 1})});
             editor.setDocument(invalid, directory.absolutePath());
             check(!editor.issues().isEmpty(), "Invalid Jacobian column");
         }
@@ -450,7 +452,8 @@ int main(int argc, char **argv)
             auto components = get(generated, loads).toArray();
             components.append(node("fea_component", "joint", "SingleDoFJoint"));
             auto shared = put(generated, loads, components);
-            shared = put(shared, solver, QJsonArray{QJsonArray{ids.last()}});
+            // Older Clang versions copy the inner array for QJsonArray{QJsonArray{...}}.
+            shared = put(shared, solver, QJsonArray{QJsonValue(QJsonArray{ids.last()})});
             shared = put(shared, objective + "/metrics_terms", QJsonArray{QJsonObject{{"step_name", ids.first()}}});
             shared = put(shared, objective + "/objective_function/variables/python/steps", QJsonArray{ids.at(1)});
             shared = put(shared, objective + "/objective_function/variables/position/step", ids.at(2));
@@ -482,8 +485,10 @@ int main(int argc, char **argv)
             const auto samples = get(sampled, term + "/case_names").toArray();
             const auto values = get(sampled, steps + "/step_values").toObject();
             const auto owners = get(sampled, steps + "/generated_by").toObject();
-            check(samples.size() == 6 && owners.size() == 6 && values.size() == 12,
-                  "Resampling must replace only unshared cases");
+            check(samples.size() == 6 && owners.size() == 6, "Resampling must create six workspace-owned cases");
+            check(values.size() == 12,
+                  QString("Resampling must retain six shared cases and create six samples; found %1 cases")
+                      .arg(values.size()));
             for (int i : {0, 1, 2, 3, 4, 23})
             {
                 const auto id = ids.at(i).toString();
@@ -882,4 +887,9 @@ int main(int argc, char **argv)
                   "Mixed workspace and contact objectives");
         }
     }
+}
+catch (const std::exception &error)
+{
+    std::fprintf(stderr, "%s\n", error.what());
+    return 1;
 }
