@@ -44,7 +44,7 @@ class _CPGEOSymmetryConstraint(BaseSurfaceConstraints["CPGEOSurface"]):
 
     @abstractmethod
     def transform(self) -> np.ndarray:
-        """Return the homogeneous transform for one application of this generator."""
+        """Return the 3-by-4 affine transform for one application of this generator."""
 
     def reinitialize(self, surface: CPGEOSurface) -> None:
         """Construct the constrained native surface once all generators are registered."""
@@ -87,7 +87,7 @@ class CPGEOMirrorConstraint(_CPGEOSymmetryConstraint):
         self.offset = float(offset)
 
     def transform(self) -> np.ndarray:
-        """Return the homogeneous reflection about the offset mirror plane."""
+        """Return the affine reflection about the offset mirror plane."""
         return cpgeo.symmetry_mirror(self.plane, offset=self.offset)
 
 
@@ -166,11 +166,17 @@ class CPGEOSurfaceRelationConstraint(SurfaceRelationConstraint["CPGEOSurface"]):
         state = source.snapshot()
         points = surface.control_points.detach()
         transformed = points @ points.new_tensor(rotation.T) + points.new_tensor(shift)
-        pose = np.eye(4)
-        pose[:3, :3], pose[:3, 3] = rotation, shift
-        inverse = np.linalg.inv(pose)
-        generators = pose @ state.generators @ inverse
-        transforms = pose @ state.transforms @ inverse
+        inverse = np.eye(4)
+        inverse[:3, :3] = rotation.T
+        inverse[:3, 3] = -rotation.T @ shift
+
+        def in_related_frame(maps: np.ndarray) -> np.ndarray:
+            """Conjugate CPGEO's 3-by-4 affine maps by the source-to-follower pose."""
+            result = rotation @ maps @ inverse
+            result[:, :, 3] += shift
+            return result
+
+        generators = in_related_frame(state.generators)
         self.related.model = cpgeo.CPGEO(
             transformed.cpu().numpy(), state.triangles, state.influence_count,
             reference_nodes=state.reference_nodes,
@@ -178,7 +184,8 @@ class CPGEOSurfaceRelationConstraint(SurfaceRelationConstraint["CPGEOSurface"]):
             primary_direction=rotation @ state.primary_direction, seed_size=state.symmetry_spacing,
             min_triangle_angle_degrees=state.min_triangle_angle_degrees,
             max_normal_angle_degrees=state.max_normal_angle_degrees,
-            restored_map=(state.correspondence, transforms) if len(generators) else None,
+            restored_map=(state.correspondence, in_related_frame(state.transforms))
+            if len(generators) else None,
         )
         self.related.control_points = transformed
         self.related._bind_native_controls()

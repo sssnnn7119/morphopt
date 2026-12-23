@@ -1,6 +1,7 @@
 """Surface projections preserve derivatives throughout shape subproblems."""
 
 import math
+from zipfile import ZipFile
 
 import cpgeo
 import numpy as np
@@ -308,7 +309,8 @@ def test_cpgeo_end_controls_survive_design_updates_reconstruction_and_restart(tm
         torch.testing.assert_close(grad[free], torch.ones_like(grad[free]))
         np.testing.assert_array_equal(surface.control_points.detach()[surface._fixed_indices], anchors)
     surface.save(tmp_path / "surface")
-    native = cpgeo.CPGEO.load(tmp_path / "surface.npz")
+    with ZipFile(tmp_path / "surface.npz") as archive, archive.open("model.cpgeo") as entry:
+        native = cpgeo.CPGEO.load(entry)
     np.testing.assert_array_equal(native.control_points, surface.control_points.detach().numpy())
     np.testing.assert_array_equal(native.triangles, surface.model.triangles)
     np.testing.assert_allclose(native.evaluate_reference(native.reference_nodes), surface.model.evaluate_reference(surface.model.reference_nodes))
@@ -341,7 +343,7 @@ def test_cpgeo_cylinder_with_free_ends_remains_closed_and_updates_after_restart(
 
 def test_cpgeo_native_archive_keeps_fixed_controls_without_named_disks(tmp_path):
     surface = cylinder(CPGEOSurface)
-    path = tmp_path / "native.surface.npz"
+    path = tmp_path / "native.surface.cpgeo"
     surface.model.save(path)
     surface.load(path)
     assert surface.end_node_set_names == ()
@@ -350,8 +352,37 @@ def test_cpgeo_native_archive_keeps_fixed_controls_without_named_disks(tmp_path)
     surface.save(path)
     native = cpgeo.CPGEO.load(path)
     np.testing.assert_array_equal(native.control_points, surface.control_points.numpy())
-    with np.load(path) as state:
-        assert "cap_indices" not in state
+    np.testing.assert_array_equal(native.fixed_control_indices, surface._fixed_indices)
+
+
+def test_cpgeo_array_checkpoint_with_homogeneous_symmetry(tmp_path):
+    surface = CPGEOSurface.initialize_cylinder(2, 4, 1, symmetries=(CPGEOSurface.mirror("xz"),))
+    state = surface.model.snapshot()
+
+    def homogeneous(maps):
+        matrices = np.tile(np.eye(4), (len(maps), 1, 1))
+        matrices[:, :3] = maps
+        return matrices
+
+    path = tmp_path / "legacy.npz"
+    np.savez(
+        path, control_points=state.control_points, cp_faces=state.triangles,
+        knot_influence_num=state.influence_count, reference_nodes=state.reference_nodes,
+        fixed_control_indices=state.fixed_control_indices, cap_disks=surface._cap_disks,
+        symmetry_generators=homogeneous(state.generators), symmetry_spacing=state.symmetry_spacing,
+        primary_direction=state.primary_direction, min_triangle_angle_degrees=state.min_triangle_angle_degrees,
+        max_normal_angle_degrees=state.max_normal_angle_degrees, correspondence=state.correspondence,
+        transforms=homogeneous(state.transforms),
+    )
+    restored = cylinder(CPGEOSurface)
+    restored.load(path)
+    np.testing.assert_array_equal(restored._cap_disks, surface._cap_disks)
+    actual = restored.model.snapshot()
+    np.testing.assert_array_equal(actual.control_points, state.control_points)
+    np.testing.assert_array_equal(actual.fixed_control_indices, state.fixed_control_indices)
+    np.testing.assert_array_equal(actual.generators, state.generators)
+    np.testing.assert_array_equal(actual.correspondence, state.correspondence)
+    np.testing.assert_array_equal(actual.transforms, state.transforms)
 
 
 @pytest.mark.parametrize("order", [1, 2])
@@ -518,6 +549,22 @@ def test_reinitialize_derives_orientation_after_removing_outer_surface():
     part.surface_interfaces().pop(0)
     part.reinitialize(iteration=1)
     assert [surface.flip for surface in part.surface_interfaces()] == [False, True]
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_related_cpgeo_surface_preserves_symmetry_in_follower_frame(mirror):
+    symmetries = (CPGEOSurface.mirror("xz"),) if mirror else ()
+    source = CPGEOSurface.initialize_cylinder(2, 4, 1, symmetries=symmetries)
+    target = cylinder(CPGEOSurface)
+    source.relate(target, pose=[1, -2, 3, 0, 0, math.pi / 2]).reinitialize(source)
+    points = source.control_points
+    expected = torch.stack((1 - points[:, 1], points[:, 0] - 2, points[:, 2] + 3), dim=1)
+    torch.testing.assert_close(target.control_points, expected)
+    if mirror:
+        state = target.model.snapshot()
+        np.testing.assert_allclose(state.generators[0], cpgeo.symmetry_mirror("yz", offset=1), atol=1e-12)
+        target.set_surface_parameters(expected)
+        torch.testing.assert_close(target.control_points, expected)
 
 
 @pytest.mark.parametrize("factory", [BspSurface, CPGEOSurface])

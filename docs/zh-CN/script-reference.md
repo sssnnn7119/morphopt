@@ -273,7 +273,9 @@ class Actuator(morphopt.BoundaryPart):
 
 球面工厂名称为 `initialize_Sphere`，保留该大小写。脚本名称与 UI 中的 `cpgeo_sphere` 类型标签不同。各曲面的参数说明与示意见 [UI 曲面参考](ui-reference.md#surface_types-bsp-cylinder)。
 
-`surface.save("surface.npz")` 保存当前 CPGEO 几何。圆柱默认启用 `fix_end_caps=True`，此时存档以 `cap_disks` 记录两个端盖的中心和半径。创建圆柱时，MorphOpt 在两个端面上按采样间距布点，并在首次重建前固定端面的内部控制点和边缘控制点。重建与设计更新保持这些点的初始坐标，`cap_indices` 记录它们在当前网格中的编号。原生 `cpgeo.CPGEO.load("surface.npz")` 可直接读取几何，MorphOpt 的 `surface.load("surface.npz")` 同时恢复端盖约束。 内腔可在 `initialize_cylinder` 中指定 `fix_end_caps=False`，两端随曲面更新，载荷仍可引用闭合曲面的 `surface_i_All`。
+`surface.save("surface.npz")` 将原生模型 `model.cpgeo` 和可选的端盖数据 `cap_disks.npy` 写入同一份 MorphOpt 存档。`surface.load("surface.npz")` 恢复几何、固定控制点和端盖节点集的定义，也可读取旧版数组存档。单独交换几何时，`surface.save("surface.cpgeo")` 生成可由 `cpgeo.CPGEO.load("surface.cpgeo")` 直接读取的原生模型。原生模型保留固定控制点，端盖节点集的定义由 MorphOpt 存档保存。
+
+圆柱默认启用 `fix_end_caps=True`。MorphOpt 按采样间距在两个端面布点，在首次重建前固定端面内部和边缘的控制点。重建与设计更新保持这些点的初始坐标。`cap_disks` 记录两个端盖的中心和半径。内腔可在 `initialize_cylinder` 中指定 `fix_end_caps=False`，两端随曲面更新，载荷仍可引用闭合曲面的 `surface_i_All`。
 
 <a id="brep-topology"></a>
 

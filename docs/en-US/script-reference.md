@@ -273,7 +273,9 @@ The surface only stores geometry; the curvature threshold is defined by the `Fai
 
 The name of the spherical factory is `initialize_Sphere`, and this case is retained in uppercase. The script name differs from the `cpgeo_sphere` type label in the UI. The parameter descriptions and examples for each surface can be found in [UI Surface Reference](ui-reference.md#surface_types-bsp-cylinder).
 
-`surface.save("surface.npz")` saves the current CPGEO geometry. With `fix_end_caps=True` (the default), cylinder archives store each end disk’s center and radius in `cap_disks`. Cylinder construction samples both planar disks at the specified spacing and fixes their interior and rim controls before the first reconstruction. Reconstruction and design updates preserve their initial coordinates. The archive stores their current indices in `cap_indices`. Use `cpgeo.CPGEO.load("surface.npz")` to read the geometry directly, or `surface.load("surface.npz")` in MorphOpt to restore the end-cap constraints as well. For a free-ended cavity, pass `fix_end_caps=False` to `initialize_cylinder`. The closed surface retains its `surface_i_All` set.
+`surface.save("surface.npz")` stores the native model `model.cpgeo` and optional end-cap data `cap_disks.npy` in a single MorphOpt checkpoint. `surface.load("surface.npz")` restores the geometry, fixed controls and end-cap node set definitions. It also reads earlier array-based checkpoints. For geometry exchange, `surface.save("surface.cpgeo")` writes a native model that `cpgeo.CPGEO.load("surface.cpgeo")` reads directly. The native model retains the fixed controls. The MorphOpt checkpoint also retains the end-cap node set definitions.
+
+With the default `fix_end_caps=True`, MorphOpt samples both cylinder ends at the specified spacing and fixes their interior and rim controls before the first reconstruction. Reconstruction and design updates preserve their initial coordinates. `cap_disks` records the center and radius of each end disk. For a free-ended cavity, pass `fix_end_caps=False` to `initialize_cylinder`. The closed surface retains its `surface_i_All` set.
 
 <a id="brep-topology"></a>
 

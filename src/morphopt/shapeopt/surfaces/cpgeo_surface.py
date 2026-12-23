@@ -106,7 +106,7 @@ class CPGEOSurface(ControlPointSurface):
             ).T
             self._primary = primary
             self._images = images
-            self._maps = self._cps.new_tensor(state.transforms[:, :3])[actions]
+            self._maps = self._cps.new_tensor(state.transforms)[actions]
         if len(indices) == 0 and self._cap_disks is None:
             self._fixed_indices = self._fixed_points = None
         else:
@@ -417,7 +417,7 @@ class CPGEOSurface(ControlPointSurface):
         path = self._surface_path(stem, fmt)
         self.synchronize()
         if fmt == SurfaceExportFormat.STEP:
-            self.model.fit_spline_patches().write_step(path)
+            self.model.export_step(path)
             return path
         # STL sampling redistributes vertices over the whole surface. Only control
         # mesh reconstruction needs to preserve the initial cap control points.
@@ -454,33 +454,66 @@ class CPGEOSurface(ControlPointSurface):
 
     @staticmethod
     def _archive_path(filename: str | Path) -> Path:
-        """Accept either the checkpoint stem or the full NPZ filename."""
+        """Use NPZ for MorphOpt checkpoints and .cpgeo for standalone geometry."""
         path = Path(filename)
-        return path if path.suffix == ".npz" else Path(f"{path}.npz")
+        return path if path.suffix in {".npz", ".cpgeo"} else Path(f"{path}.npz")
 
     def save(self, filename: str | Path) -> None:
         """Save native geometry and the optional named end disks.
 
         Args:
-            filename: Checkpoint stem or NPZ path.
+            filename: Checkpoint stem or NPZ path. An explicit .cpgeo path saves
+                only the native model, including its fixed control indices.
         """
         path = self._archive_path(filename)
         self.synchronize()
+        if path.suffix == ".cpgeo":
+            self.model.save(path)
+            return
         with TemporaryDirectory(dir=path.parent) as directory:
             archive = Path(directory) / path.name
-            self.model.save(archive)
-            if self._cap_disks is not None:
-                with ZipFile(archive, "a", compression=ZIP_DEFLATED) as npz:
+            with ZipFile(archive, "w", compression=ZIP_DEFLATED) as npz:
+                with npz.open("model.cpgeo", "w") as entry:
+                    self.model.save(entry)
+                if self._cap_disks is not None:
                     with npz.open("cap_disks.npy", "w") as entry:
                         np.save(entry, self._cap_disks, allow_pickle=False)
             archive.replace(path)
 
+    @staticmethod
+    def _load_checkpoint(state: np.lib.npyio.NpzFile) -> cpgeo.CPGEO:
+        """Restore a native model or the array-based checkpoints written before CPGEO 2.1.8."""
+        if "model.cpgeo" in state.files:
+            with state.zip.open("model.cpgeo") as entry:
+                return cpgeo.CPGEO.load(entry)
+
+        symmetry = {}
+        if "symmetry_generators" in state:
+            # Earlier checkpoints include the homogeneous fourth row.
+            symmetry = dict(
+                generators=state["symmetry_generators"][:, :3],
+                seed_size=state["symmetry_spacing"].item(),
+                primary_direction=state["primary_direction"],
+                min_triangle_angle_degrees=state["min_triangle_angle_degrees"].item(),
+                max_normal_angle_degrees=state["max_normal_angle_degrees"].item(),
+                restored_map=(state["correspondence"], state["transforms"][:, :3]),
+            )
+        return cpgeo.CPGEO(
+            state["control_points"], state["cp_faces"], state["knot_influence_num"].item(),
+            reference_nodes=state.get("reference_nodes"),
+            fixed_control_indices=state.get("fixed_control_indices", state.get("cap_indices")),
+            **symmetry,
+        )
+
     def load(self, filename: str | Path) -> None:
         """Load native CPGEO geometry and restore end controls when the archive declares them."""
-        with self._archive_path(filename).open("rb") as archive:
-            self.model = cpgeo.CPGEO.load(archive)
-            archive.seek(0)
-            with np.load(archive, allow_pickle=False) as state:
+        path = self._archive_path(filename)
+        if path.suffix == ".cpgeo":
+            self.model = cpgeo.CPGEO.load(path)
+            self._cap_disks = None
+        else:
+            with np.load(path, allow_pickle=False) as state:
+                self.model = self._load_checkpoint(state)
                 self._cap_disks = state.get("cap_disks")
         self.control_points = self.model.control_points
         self._bind_native_controls()

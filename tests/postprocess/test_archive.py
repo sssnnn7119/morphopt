@@ -490,3 +490,32 @@ def test_shared_exteriors_follow_instance_activation_and_node_order(tmp_path):
             sorted(map(tuple, mesh.points)), sorted(map(tuple, expected))
         )
     assert snapshot.deformation_mesh("missing") is None
+
+
+def test_history_inp_exports_parameterized_ground_spring(iteration_model, tmp_path):
+    """The old Abaqus converter receives its native spring type with active case values."""
+    import torchfea
+    from morphopt import FEAParams
+    from morphopt.postprocess import cpu_torch_defaults
+
+    model, controller, result = iteration_model
+    with cpu_torch_defaults():
+        declarations = FEAParams()
+        declarations.add_interface(declarations.ReferencePoint([1, 0.5, 0.5]), "tip")
+        spring = declarations.SpringToGround("tip")
+        declarations.add_interface(spring, "spring")
+        declarations.add_step("working", {"spring": [3, 1, 2, 0.5, 0.5]})
+        for name, interface in declarations.interfaces.items():
+            interface.modify_fea(controller, name)
+        declarations.process_fea(controller, "working")
+        controller.initialize()
+        result.work_conditions = controller.assembly.get_work_conditions()
+        result.model_hash = controller.get_model_hash()
+        controller.save_model(str(model.model_path), if_save_source_code=False)
+        result.save(str(model.result_path))
+        output = tmp_path / "spring.inp"
+        export_history_inp(model.folder, model.iteration, model.case, str(output))
+    text = output.read_text()
+    assert "*SPRING, elset=" in text
+    assert ", 2, 0.5, 0.5\n" in text
+    assert "\n\n3\n" in text

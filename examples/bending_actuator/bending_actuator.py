@@ -68,14 +68,12 @@ class ThisController(morphopt.Controller):
             class BoundaryPart(morphopt.BoundaryPart):
 
                 def define_surfaces(self) -> None:
-                    surface_0 = self.CPGEO.initialize_cylinder(r0=8.0, length=80.0, seed_size=1.0, fix_end_caps=True, init_location=[0.0, 0.0, 0.0], perturbation_L=10.0)
+                    surface_0 = self.CPGEO.initialize_cylinder(r0=8.0, length=80.0, seed_size=1.0, fix_end_caps=True, init_location=[0.0, 0.0, 0.0], perturbation_L=10.0, symmetries=(self.CPGEO.mirror(plane='xz', offset=0.0),))
                     surface_0.is_updatable = True
                     self.add_surface_interface(surface_0)
-                    surface_1 = self.CPGEO.initialize_cylinder(r0=4.0, length=74.0, seed_size=1.0, fix_end_caps=False, init_location=[0.0, 0.0, 3.0], perturbation_L=10.0)
+                    surface_1 = self.CPGEO.initialize_cylinder(r0=4.0, length=74.0, seed_size=1.0, fix_end_caps=False, init_location=[0.0, 0.0, 3.0], perturbation_L=10.0, symmetries=(self.CPGEO.mirror(plane='xz', offset=0.0),))
                     surface_1.is_updatable = True
                     self.add_surface_interface(surface_1)
-                    surface_1.add_constraint(surface_1.mirror(plane='xz', offset=0.0))
-                    surface_0.add_constraint(surface_0.mirror(plane='xz', offset=0.0))
 
                 def define_instance(self) -> None:
 
