@@ -1230,6 +1230,10 @@ namespace morphopt::ui
         const QString name = kind == "surface" ? QString() : uniqueName(names(m_document, kind), prefix);
         auto next = node(kind, name, type);
         auto params = next.value("params").toObject();
+        if (type == "cpgeo_cylinder")
+        {
+            params["fix_end_caps"] = surfaceTypes(get(m_document, m_path).toObject()).isEmpty();
+        }
         if (kind == "material")
         {
             const auto parts = names(m_document, "part");

@@ -67,7 +67,7 @@ int main(int, char **p_argv)
     };
     if (boundary.m_fea_seed_size != 1.0 || boundary.m_mesh_order != 1 || boundary.m_surfaceinterfaces.size() != 2 ||
         outer.m_initial.m_vertices.at(0) != first_site(8. * 1.04, 48, 0.) ||
-        inner.m_initial.m_vertices.at(0) != first_site(4. * 1.04, 24, 3.) || outer.m_disks.size() != 2 ||
+        inner.m_initial.m_vertices.at(0) != first_site(4., 24, 7.) || outer.m_disks.size() != 2 ||
         outer.m_fixed.empty() || !inner.m_disks.empty() || !inner.m_fixed.empty() || outer.m_generators.size() != 2 ||
         inner.m_generators.size() != 2 || inner.m_name != "surface_1")
     {

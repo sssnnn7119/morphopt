@@ -100,16 +100,25 @@ namespace morphopt
                                                                     double p_perturbation, bool p_fixed)
     {
         detail::require(p_radius > 0 && p_length > 0 && p_seed > 0, "Invalid cylinder dimensions");
+        const double cap = p_fixed ? 0. : p_radius;
+        const double barrel = p_length - 2 * cap;
+        detail::require(barrel >= 0., "A cylinder with hemispherical ends requires length >= 2 * r0. "
+                                      "Increase the length or reduce the radius.");
+        // Keep enough samples on each hemisphere for reconstruction after symmetry reduction.
+        if (!p_fixed)
+        {
+            p_seed = std::min(p_seed, p_radius / 3.);
+        }
         auto surface = std::unique_ptr<CPGEOSurface>(new CPGEOSurface(p_name, p_updatable, p_seed));
         const double tau = 2 * std::numbers::pi;
-        // Six sites on the first ring give a regular fan. Add six per radial
-        // step so the rim and the interior have comparable edge lengths.
         const int rings = std::max(1, int(std::nearbyint(p_radius / p_seed)));
         const int n = 6 * rings;
-        const int layers = std::max(1, int(std::nearbyint(p_length / p_seed)));
+        // Round caps use meridian arc length. A sphere or a sub-spacing barrel shares one waist ring.
+        const int cap_rings = p_fixed ? rings : int(std::nearbyint(.5 * std::numbers::pi * cap / p_seed));
+        const int layers = std::max(p_fixed ? 1 : 0, int(std::nearbyint(barrel / p_seed)));
         auto &points = surface->m_initial.m_vertices;
         auto &faces = surface->m_initial.m_faces;
-        const auto point_count = size_t(n) * (layers + 1 + rings) + 2;
+        const auto point_count = size_t(n) * (layers + 1 + cap_rings) + 2;
         points.reserve(point_count);
         faces.reserve(2 * point_count - 4);
         auto ring = [&](double p_z, double p_r, int p_count)
@@ -128,14 +137,17 @@ namespace morphopt
             double radius = p_radius;
             if (p_perturbation > 0)
             {
-                radius *= 1 + 0.04 * std::cos(2 * (z / p_length) * std::numbers::pi * (p_length / p_perturbation));
+                // Fade both the wave and its slope to zero at the equators.
+                const double t = p_fixed ? 1. : std::clamp((std::min(z, p_length - z) - cap) / p_radius, 0., 1.);
+                const double amplitude = .04 * t * t * (3 - 2 * t);
+                radius *= 1 + amplitude * std::cos(2 * (z / p_length) * std::numbers::pi * (p_length / p_perturbation));
             }
             return radius;
         };
         for (int i = 0; i <= layers; ++i)
         {
-            const double z = p_length * i / layers;
-            ring(z, radius_at(z), n);
+            const double z = layers ? cap + barrel * i / layers : p_length / 2;
+            ring(z, layers ? radius_at(z) : p_radius, n);
             if (i < layers)
             {
                 for (int j = 0; j < n; ++j)
@@ -147,18 +159,27 @@ namespace morphopt
             }
         }
         const gmsh::Session session;
-        for (int i : {0, layers})
+        for (bool top : {false, true})
         {
-            const double z = i ? p_length : 0;
-            const double radius = radius_at(z);
+            const double z = top ? p_length - cap : cap;
+            const double radius = p_fixed ? radius_at(z) : p_radius;
             const int start = points.size();
-            ring(z, 0, 1);
-            for (int k = 1; k < rings; ++k)
+            ring(top ? p_length : 0., 0., 1);
+            for (int k = 1; k < cap_rings; ++k)
             {
-                ring(z, radius * k / rings, 6 * k);
+                if (p_fixed)
+                {
+                    ring(z, radius * k / rings, 6 * k);
+                }
+                else
+                {
+                    const double angle = .5 * std::numbers::pi * k / cap_rings;
+                    const double fraction = std::sin(angle);
+                    ring(z + (top ? cap : -cap) * std::cos(angle), radius * fraction, int(std::lround(n * fraction)));
+                }
             }
             std::vector<int> ids(n + points.size() - start);
-            std::iota(ids.begin(), ids.begin() + n, i * n);
+            std::iota(ids.begin(), ids.begin() + n, top ? layers * n : 0);
             std::iota(ids.begin() + n, ids.end(), start);
             if (p_fixed)
             {
@@ -170,8 +191,18 @@ namespace morphopt
             xy.reserve(2 * ids.size());
             for (int j : ids)
             {
-                xy.push_back(points[j][0]);
-                xy.push_back(points[j][1]);
+                const auto &point = points[j];
+                if (p_fixed)
+                {
+                    xy.insert(xy.end(), {point[0], point[1]});
+                }
+                else
+                {
+                    // Stereographic projection avoids flattening triangles next to the shared equator.
+                    const double height = j < start ? 0. : std::abs(point[2] - (p_location[2] + z));
+                    const double scale = radius + height;
+                    xy.insert(xy.end(), {(point[0] - p_location[0]) / scale, (point[1] - p_location[1]) / scale});
+                }
             }
             gmsh::Buffer<size_t> triangles;
             gmsh::call(gmshAlgorithmTriangulate, xy.data(), xy.size(), &triangles.data, &triangles.size, nullptr, 0);
@@ -190,7 +221,7 @@ namespace morphopt
                 const auto &c = points[triangle[2]];
                 const double area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
                 detail::require(area2 != 0, "Degenerate cylinder cap triangle");
-                if ((area2 > 0) == (i != 0))
+                if ((area2 > 0) == top)
                 {
                     std::swap(triangle[0], triangle[2]);
                 }

@@ -289,11 +289,11 @@
             "fields": [
                 {"key": "is_updatable", "type": "bool", "default": true, "label": ["Include in shape updates", "参与形状更新"]},
                 {"key": "r0", "type": "float", "default": 4.0, "label": ["Radius r0", "半径 r0"], "minimum": 0.0, "help": ["Initial radius.", "初始构型的内/外半径。"]},
-                {"key": "length", "type": "float", "default": 74.0, "label": ["Length", "长度"], "minimum": 0.0, "help": ["Cylinder length along z.", "圆柱沿 Z 轴的长度。"]},
-                {"key": "seed_size", "type": "float", "default": 1.4, "label": ["Surface sampling spacing", "曲面采样间距"], "minimum": 0.0001, "help": ["Spacing for the initial control mesh and surface presampling (seed_size / init_size). The Part fea_seed_size separately controls the volume FE mesh.", "用于初始控制网格和曲面预采样的间距，对应 seed_size / init_size。体有限元网格由 Part 的 fea_seed_size 单独控制。"]},
-                {"key": "fix_end_caps", "type": "bool", "default": true, "label": ["Fix both end caps", "固定两个端面"], "help": ["Keep the end-cap control points fixed and create Bottom and Head node sets. Clear to allow both ends to change shape.", "固定两端的几何控制点，并生成 Bottom 和 Head 节点集。取消勾选后，两端均可参与形状更新。"]},
-                {"key": "init_location", "type": "vec3", "default": [0.0, 0.0, 0.0], "label": ["init_location", "初始位置"], "components": [["X coordinate", "X 坐标"], ["Y coordinate", "Y 坐标"], ["Z coordinate", "Z 坐标"]], "help": ["Offset of the surface.", "表面的初始偏移位置。"]},
-                {"key": "perturbation_L", "type": "float", "default": -1.0, "label": ["perturbation_L", "初始扰动波长"], "help": ["Wavelength of initial imperfection (<=0 none).", "初始缺陷波长；小于等于 0 表示不添加缺陷。"]}
+                {"key": "length", "type": "float", "default": 74.0, "label": ["Total length", "总长"], "minimum": 0.0, "help": ["Total axial length including both hemispheres for free ends. Free ends require length ≥ 2 × r0.", "沿 Z 轴的总长。自由端盖的两个半球计入总长，此时总长须大于或等于直径。"]},
+                {"key": "seed_size", "type": "float", "default": 1.4, "label": ["Surface sampling spacing", "曲面采样间距"], "minimum": 0.0001, "help": ["Control mesh and surface sampling spacing. Free ends use at most one third of the radius. The Part fea_seed_size controls the volume mesh.", "初始控制网格和曲面预采样的间距。自由端盖圆柱的实际间距上限为半径的三分之一。体有限元网格由 Part 的 fea_seed_size 单独控制。"]},
+                {"key": "fix_end_caps", "type": "bool", "default": true, "label": ["Fix both end caps", "固定两个端面"], "help": ["Select to fix planar end caps and create Bottom and Head node sets. Clear to generate free hemispherical ends.", "勾选时固定两个平面端盖的控制点，并生成 Bottom 和 Head 节点集。取消勾选时两端为自由半球面。"]},
+                {"key": "init_location", "type": "vec3", "default": [0.0, 0.0, 0.0], "label": ["init_location", "初始位置"], "components": [["X coordinate", "X 坐标"], ["Y coordinate", "Y 坐标"], ["Z coordinate", "Z 坐标"]], "help": ["Center of the bottom disk or lower pole of the hemisphere.", "底面中心或下半球的最低点。"]},
+                {"key": "perturbation_L", "type": "float", "default": -1.0, "label": ["perturbation_L", "初始扰动波长"], "help": ["A positive wavelength enables radial perturbation. The amplitude fades to zero at each hemisphere.", "正值启用径向扰动。直筒与半球相接时，扰动振幅平滑衰减至零。"]}
             ],
             "class": "CPGEOSurface"
         },

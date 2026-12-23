@@ -35,6 +35,7 @@
 #include <vtkRenderer.h>
 #include <vtkRendererCollection.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
@@ -115,6 +116,20 @@ int main(int argc, char **argv)
         !scene.layers.at(1).cellNames.isEmpty())
     {
         throw std::runtime_error("Incorrect fixed or free cap selections");
+    }
+    const auto &cavity = scene.layers.at(1).mesh;
+    const auto *bounds = cavity->GetBounds();
+    if (std::abs(bounds[4] - 3.) > 1e-5 || std::abs(bounds[5] - 77.) > 1e-5)
+    {
+        throw std::runtime_error("The preview must include both hemispheres in the specified length");
+    }
+    for (vtkIdType i = 0; i < cavity->GetNumberOfPoints(); ++i)
+    {
+        const auto *p = cavity->GetPoint(i);
+        if (std::abs(std::hypot(p[0], p[1], p[2] - std::clamp(p[2], 7., 73.)) - 4.) > 1e-5)
+        {
+            throw std::runtime_error("The cavity preview must have hemispherical ends");
+        }
     }
     const auto bottom = faceMesh(exterior, "surface_0_Bottom");
     if (bottom->GetNumberOfCells() != 1 || std::abs(bottom->GetCenter()[2]) > 1e-5)

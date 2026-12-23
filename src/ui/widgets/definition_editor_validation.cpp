@@ -376,13 +376,19 @@ namespace morphopt::ui
                             {
                                 continue;
                             }
-                            const auto sphere = params["type"] == "cpgeo_sphere";
+                            const bool rounded = params["type"] == "cpgeo_cylinder" && !hasEndCaps(params.toObject());
+                            const bool sphere = params["type"] == "cpgeo_sphere" ||
+                                                (rounded && params["length"].toDouble() == 2 * radius);
                             const auto wavelength = params["perturbation_L"].toDouble();
                             double curvature = (sphere ? 2. : 1.) / (radius * radius);
                             if (!sphere && wavelength > 0)
                             {
                                 const auto axial = radius * .04 * std::pow(2 * std::numbers::pi / wavelength, 2);
                                 curvature = 1 / std::pow(radius * 1.04, 2) + axial * axial;
+                            }
+                            if (rounded)
+                            {
+                                curvature = std::max(curvature, 2. / (radius * radius));
                             }
                             if (curvature > limit * (1 + 1e-9))
                             {
@@ -575,6 +581,13 @@ namespace morphopt::ui
                 owner = path;
                 const auto params = obj["params"].toObject();
                 const auto kind = obj["kind"].toString();
+                if (params["type"] == "cpgeo_cylinder" && !hasEndCaps(params) &&
+                    params["length"].toDouble() < 2 * params["r0"].toDouble())
+                {
+                    errors.append({owner, t("Free ends require a total length at least equal to the diameter. "
+                                            "Increase the length or reduce the radius.",
+                                            "自由端盖圆柱的总长须大于或等于直径。请增大长度或减小半径。")});
+                }
                 if (kind == "material")
                 {
                     const auto block = params["elementname"].toString();

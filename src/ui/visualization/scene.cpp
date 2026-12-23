@@ -182,14 +182,24 @@ namespace morphopt::ui
         }
         else if (radius > 0 && type.endsWith("_cylinder") && params["length"].toDouble() > 0.)
         {
-            vtkNew<vtkCylinderSource> cylinder;
             const double length = params["length"].toDouble();
-            cylinder->SetRadius(radius);
-            cylinder->SetHeight(length);
-            cylinder->SetResolution(64);
-            cylinder->Update();
-            layer.mesh = transformed(cylinder->GetOutput(), point + QVector3D(0., 0., length * .5),
-                                     QVector3D(std::numbers::pi * .5, 0., 0.));
+            const bool rounded = !definition::hasEndCaps(params);
+            const double barrel = rounded ? length - 2 * radius : length;
+            const auto center = point + QVector3D(0., 0., length * .5);
+            if (barrel == 0.)
+            {
+                layer.mesh = ball(center, radius);
+            }
+            else if (barrel > 0.)
+            {
+                vtkNew<vtkCylinderSource> cylinder;
+                cylinder->SetRadius(radius);
+                cylinder->SetHeight(barrel);
+                cylinder->SetCapsuleCap(rounded);
+                cylinder->SetResolution(64);
+                cylinder->Update();
+                layer.mesh = transformed(cylinder->GetOutput(), center, QVector3D(std::numbers::pi * .5, 0., 0.));
+            }
         }
         if (layer.mesh && definition::hasEndCaps(params, directory))
         {

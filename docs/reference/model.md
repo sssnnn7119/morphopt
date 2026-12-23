@@ -40,12 +40,14 @@
 
 | `params.type` | 字段 | 含义 |
 | --- | --- | --- |
-| [cpgeo_cylinder](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `r0`、`length`、`seed_size`、`init_location`、`fix_end_caps`、`perturbation_L` | 初始半径、轴向长度、采样间距、底面中心、端盖固定开关与扰动波长 |
+| [cpgeo_cylinder](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `r0`、`length`、`seed_size`、`init_location`、`fix_end_caps`、`perturbation_L` | 初始半径、轴向总长、采样间距、轴向起点、端盖固定开关与扰动波长 |
 | [cpgeo_sphere](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `r0`、`seed_size`、`init_location` | 半径、采样间距、球心 |
 | [cpgeo_file](../../src/include/shapeopt/surfaces/cpgeo_surface.h) | `file`、`seed_size`、`is_updatable` | 从 `.cpgeo` 读取控制网与约束，依据固定控制点识别圆柱端盖 |
 | [bsp_file](../../src/include/shapeopt/surfaces/bsp_surface.h) | `file`、`seed_size`、`is_updatable` | 从曲面 `.npz` 读取控制网及次数，轴向采用均匀夹持节点，周向采用均匀周期节点 |
 | [bsp_cylinder](../../src/include/shapeopt/surfaces/bsp_surface.h) | `r0`、`length`、`seed_size`、`init_location`、`degree`、`perturbation_L` | 周向周期、轴向夹持的 B 样条圆柱，默认次数为 3 |
 | [mesh_surface](../../src/include/shapeopt/surfaces/mesh_surface.h) | `path_stl` | 固定的 STL 三角面 |
+
+CPGEO 圆柱沿局部 Z 轴正向延伸。`fix_end_caps = true` 时，`init_location` 为底面中心，两个平面端盖的控制点固定。`fix_end_caps = false` 时，`init_location` 为下半球最低点，两个半球的半径均为 `r0`，直筒长为 `length - 2 × r0`。总长等于直径时，两个半球共用赤道，构成球面。总长小于直径时，需增大长度或减小半径。自由端盖圆柱的曲面采样间距取 `min(seed_size, r0 / 3)`，以保留曲面重建所需的采样点。启用径向扰动时，直筒上的扰动振幅在靠近半球处平滑衰减至零。
 
 BSP 圆柱的 `seed_size` 指定控制点间距，部件的 `fea_seed_size` 指定有限元网格尺寸。剖分前，周期 B 样条侧壁与两个平面端盖缝合成闭合实体。端盖节点集包含端面内部和轮廓上的节点。侧壁节点通过参数坐标与控制网关联，端盖保持固定。
 

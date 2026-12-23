@@ -344,6 +344,12 @@ int main(int argc, char **argv)
         if (name == "03_bending_actuator.morph")
         {
             const auto updater = section(document, "updater") + "/params/geometry/0";
+            const auto cavity = section(document, "geometry") + "/children/0/children/2";
+            editor.setDocument(put(document, cavity + "/params/length", 7.), directory.absolutePath());
+            check(!editor.issues().isEmpty() && editor.diagnostics().first().first == cavity,
+                  "A short cylinder with free ends must be reported at the surface");
+            editor.setDocument(put(document, cavity + "/params/length", 8.), directory.absolutePath());
+            check(editor.issues().isEmpty(), "Two hemispheres may share an equator");
             const auto invalid = put(document, updater + "/update_strategy/params/weight_change_limit", 1);
             editor.setDocument(invalid, directory.absolutePath());
             check(!editor.issues().isEmpty() && editor.diagnostics().first().first == updater,
@@ -648,6 +654,24 @@ int main(int argc, char **argv)
         auto part = node("part", "body", "OffsetBoundaryPart");
         const auto instance = node("instance", "body-1");
         const auto outer = node("surface", {}, "bsp_cylinder");
+        for (const auto &children : {QJsonArray{instance}, QJsonArray{instance, outer}})
+        {
+            part["children"] = children;
+            editor.setDocument(put(empty, geometry, QJsonArray{part}), directory.absolutePath());
+            editor.selectPath(partPath);
+            for (auto *action : scroll->widget()->findChildren<QAction *>())
+            {
+                if (action->data() == "cpgeo_cylinder")
+                {
+                    action->trigger();
+                    break;
+                }
+            }
+            const auto added = get(editor.document(), entries).toArray();
+            check(added.size() == children.size() + 1 &&
+                      added.last()["params"]["fix_end_caps"] == QJsonValue(children.size() == 1),
+                  "A new CPGEO cylinder should default to fixed ends only at surface index zero");
+        }
         const auto cavity = put(node("surface", {}, "cpgeo_cylinder"), "/params/fix_end_caps", false);
         part["children"] = QJsonArray{instance, outer, cavity};
         auto model = put(empty, geometry, QJsonArray{part, node("part", "box", "BoxPart")});
