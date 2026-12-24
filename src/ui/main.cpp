@@ -141,6 +141,13 @@ int main(int argc, char **argv)
     // Keep the taskbar identity stable across native and Python launchers.
     SetCurrentProcessExplicitAppUserModelID(L"MorphOpt.MorphOpt");
 #endif
+#ifdef Q_OS_LINUX
+    // Prefer native Wayland while preserving explicit QPA overrides and SSH X11 forwarding.
+    if (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY") && !qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+    {
+        qputenv("QT_QPA_PLATFORM", "wayland;xcb");
+    }
+#endif
     QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
     // Keep localized buttons and default actions on the same Qt dialog across platforms.
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);

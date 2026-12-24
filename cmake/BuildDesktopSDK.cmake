@@ -70,6 +70,11 @@ build_sdk(qtbase "${qt_url}/qtbase-everywhere-src-${qt_version}.tar.xz"
     -DFEATURE_icu=OFF -DFEATURE_openssl=OFF -DINPUT_libmd4c=qt -DFEATURE_system_textmarkdownreader=OFF)
 build_sdk(qtsvg "${qt_url}/qtsvg-everywhere-src-${qt_version}.tar.xz"
     db76aa3358cbbe6fce7da576ff4669cb9801920188c750d3b12783bbe97026e2 ${qt_flags})
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    build_sdk(qtwayland "${qt_url}/qtwayland-everywhere-src-${qt_version}.tar.xz"
+        e413d4bc9263e80a465761debf8cb8317aa6b01e814b20046a05258e6573dadd
+        ${qt_flags} -DFEATURE_wayland_client=ON -DFEATURE_wayland_egl=ON -DFEATURE_wayland_server=OFF)
+endif()
 build_sdk(vtk "https://www.vtk.org/files/release/9.6/VTK-${vtk_version}.tar.gz"
     aed12cec12a9609179bf66329070266627ca64244a10856a452b2a17ffb04a1d
     ${vtk_flags} -DVTK_BUILD_TESTING=OFF -DVTK_BUILD_EXAMPLES=OFF -DVTK_ENABLE_WRAPPING=OFF -DVTK_ENABLE_REMOTE_MODULES=OFF

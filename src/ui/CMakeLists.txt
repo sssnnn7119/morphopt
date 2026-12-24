@@ -34,6 +34,12 @@ qt_add_resources(morphopt_desktop "definitions" PREFIX "/" FILES model/definitio
 file(GLOB templates CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/example/*.morph" "${PROJECT_SOURCE_DIR}/example/*.py")
 qt_add_resources(morphopt_desktop "examples" PREFIX "/example" BASE "${PROJECT_SOURCE_DIR}/example" FILES ${templates})
 qt_add_executable(morphopt-ui main.cpp)
+if(MORPHOPT_STATIC_UI AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Qt6 REQUIRED COMPONENTS WaylandClient)
+    target_link_libraries(morphopt-ui PRIVATE Qt6::WaylandClient)
+    qt_import_plugins(morphopt-ui INCLUDE Qt6::QWaylandIntegrationPlugin
+        Qt6::QWaylandXdgShellIntegrationPlugin Qt6::QWaylandEglClientBufferPlugin)
+endif()
 if(TARGET Qt6::QOffscreenIntegrationPlugin)
     qt_import_plugins(morphopt-ui INCLUDE Qt6::QOffscreenIntegrationPlugin)
 endif()
