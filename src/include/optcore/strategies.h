@@ -20,6 +20,9 @@ namespace morphopt
         /// Release the concrete policy owned by the updater.
         virtual ~UpdateStrategy() = default;
 
+        /// Prepare policy-dependent data before the constraints freeze their integration weights.
+        virtual void prepare_constraints([[maybe_unused]] BaseUpdater &p_updater) const {}
+
         /// Schedule solves for one initialized updater.
         ///
         /// @param[in,out] p_updater Owner of the objective and constraints.

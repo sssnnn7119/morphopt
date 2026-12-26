@@ -16,6 +16,7 @@
 #include <charconv>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -175,9 +176,9 @@ namespace
     }
 }
 
-int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
+int morphopt::run_cli(int p_argc, char **p_argv, Controller *p_task)
 {
-    const bool compiled = p_define_task != nullptr;
+    const bool compiled = p_task != nullptr;
     using morphopt::detail::require;
     namespace fs = std::filesystem;
     const std::string_view command = p_argc > 1 ? p_argv[1] : "";
@@ -342,7 +343,12 @@ int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
             require(c10::impl::hasDeviceGuardImpl(c10::DeviceType::CUDA), "PyTorch did not register its CUDA backend");
         }
 #endif
-        auto task = compiled ? p_define_task() : (resume ? Controller::load(p_argv[2]) : TaskParser(p_argv[2]).parse());
+        std::optional<Controller> parsed;
+        if (!compiled)
+        {
+            parsed.emplace(resume ? Controller::load(p_argv[2]) : TaskParser(p_argv[2]).parse());
+        }
+        auto &task = compiled ? *p_task : *parsed;
         if (compiled && resume)
         {
             task.m_run_dir = fs::canonical(p_argv[2]);
@@ -353,19 +359,22 @@ int morphopt::run_cli(int p_argc, char **p_argv, Controller (*p_define_task)())
             {
                 task.m_result_folder = output;
             }
-            task.m_solver.set_devices(std::move(workers));
+            if (!workers.empty())
+            {
+                task.m_solver->set_devices(std::move(workers));
+            }
             task.optimize(device, count, start_step, keep_original);
             return 0;
         }
-        task.m_objfun.check_callbacks();
+        task.m_objfun->check_callbacks();
         std::cout << "Task: " << task.m_label << '\n';
-        for (const auto &part : task.m_params.m_geometry.interfaces())
+        for (const auto &part : task.m_params->m_geometry->interfaces())
         {
             std::cout << "Part: " << part->m_name << " (" << part->m_surface_sets.size() << " surfaces)\n";
         }
-        std::cout << "Groups: " << Json(task.m_solver.m_task_step_list).dump()
-                  << "\nObjective: " << task.m_objfun.m_expression.m_text
-                  << "\nConfiguration checked. No user code or optimization was run.\n";
+        std::cout << "Groups: " << Json(task.m_solver->m_task_step_list).dump()
+                  << "\nObjective: " << task.m_objfun->m_expression.m_text
+                  << "\nConfiguration checked. No optimization was run.\n";
         return 0;
     }
     catch (const std::exception &error)

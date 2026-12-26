@@ -28,11 +28,11 @@ namespace
         using namespace morphopt;
         using std::make_unique;
         Params params;
-        auto &geometry = params.m_geometry;
+        auto &geometry = *params.m_geometry;
         geometry.add_part(
             std::make_shared<BoxPart>("body", "skin", 2., 2., 2., 1., 1,
                                       std::vector<Part::Instance>{{"left", {}, {}}, {"right", {3., 0., 0.}, {}}}));
-        auto &fea = params.m_feamodel;
+        auto &fea = *params.m_feamodel;
         fea.add_component(make_unique<ReferencePoint>("a", std::array{0., 1., 1.}, true));
         fea.add_component(make_unique<ReferencePoint>("b", std::array{5., 1., 1.}));
         fea.add_component(make_unique<Couple>("coupling", "left", "nodes_xmin", "a"));
@@ -217,7 +217,7 @@ namespace
     {
         using namespace morphopt;
         Params params;
-        params.m_feamodel.add_component(std::make_unique<Pressure>("pressure", "left", "skin"));
+        params.m_feamodel->add_component(std::make_unique<Pressure>("pressure", "left", "skin"));
         DesignVariables design;
         design.insert("feamodel/pressure", at::tensor({1.}, at::kDouble));
         try

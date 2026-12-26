@@ -37,7 +37,7 @@ namespace morphopt
         ///
         /// @param[in] p_values One amplitude for each adjustable column.
         /// @return Native load inputs for the current case.
-        [[nodiscard]] torchfea::api::LoadParameters load_parameters(std::span<const double> p_values) const;
+        [[nodiscard]] virtual torchfea::api::LoadParameters load_parameters(std::span<const double> p_values) const;
 
     protected:
         using LoadBuilder = torchfea::api::LoadParameters (*)(std::span<const double>);
@@ -69,7 +69,7 @@ namespace morphopt
         /// @param[in] p_assembly Definition of the current design.
         /// @return Assembly with the registered FEA definitions.
         [[nodiscard]] torchfea::api::AssemblyDefinition add_to_assembly(
-            torchfea::api::AssemblyDefinition p_assembly) const final
+            torchfea::api::AssemblyDefinition p_assembly) const override
         {
             if constexpr (std::same_as<Definition, torchfea::api::LoadDefinition>)
             {

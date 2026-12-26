@@ -1,5 +1,6 @@
 #include "shapeopt/objectivefuncs/distancesurface.h"
 
+#include "shapeopt/boundary_part.h"
 #include "shapeopt/surfaces/shape_samples.h"
 #include "utils/logging.h"
 #include "utils/validation.h"
@@ -22,6 +23,11 @@ namespace morphopt
                 detail::require(distance >= 0, "Invalid min_distance value");
             }
         }
+    }
+
+    void Distance::validate(const BoundaryPart &p_part) const
+    {
+        detail::require(m_min_distance.size() == p_part.m_surfaceinterfaces.size(), "Invalid min_distance row count");
     }
 
     void Distance::for_each_pair(const at::Tensor &p_points, double p_radius,

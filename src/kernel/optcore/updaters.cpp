@@ -286,9 +286,10 @@ namespace morphopt
     void Updaters::add_updater(std::unique_ptr<BaseUpdater> p_update, BaseUpdater::Kind p_kind)
     {
         detail::require(p_update != nullptr, "Missing updater");
+        p_update->m_kind = p_kind;
+        p_update->define_objective();
         detail::require(!p_update->m_objective_name.empty(),
                         "Missing updater objective: " + p_update->m_interface_name);
-        p_update->m_kind = p_kind;
         const auto name = p_update->m_interface_name;
         detail::require(m_updaters.emplace(name, std::move(p_update)).second, "Repeated updater: " + name);
     }

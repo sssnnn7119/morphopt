@@ -65,19 +65,20 @@ namespace morphopt
         m_document = Json::parse(stream);
     }
 
-    Controller TaskParser::parse(std::optional<ObjectiveFunction> p_objective) const
+    Controller TaskParser::parse(std::unique_ptr<ObjectiveFunction> p_objective) const
     {
-        auto [nodes, history] = prepare_assets(p_objective.has_value());
+        auto [nodes, history] = prepare_assets(p_objective != nullptr);
         auto params = parse_params(nodes);
-        Solver solver(nodes.at("solver").at("params").value("task_step_list", std::vector<std::vector<std::string>>{}));
-        auto updater = parse_updaters(nodes.at("updater").at("params"), params);
+        auto solver = std::make_unique<Solver>(
+            nodes.at("solver").at("params").value("task_step_list", std::vector<std::vector<std::string>>{}));
+        auto updater = parse_updaters(nodes.at("updater").at("params"), *params);
         if (!p_objective)
         {
             const auto &settings = nodes.at("objective").at("params");
-            p_objective.emplace(parse_objective(settings, params.m_feamodel));
+            p_objective = parse_objective(settings, *params->m_feamodel);
         }
         Controller task(text(m_document, "label"), text(m_document, "result_folder"), std::move(params),
-                        std::move(solver), std::move(updater), std::move(*p_objective));
+                        std::move(solver), std::move(updater), std::move(p_objective));
         task.m_history = std::move(history);
         return task;
     }
@@ -263,16 +264,16 @@ namespace morphopt
         return {std::move(nodes), p_compiled ? History{} : std::move(history)};
     }
 
-    Params TaskParser::parse_params(const Json &p_nodes)
+    std::unique_ptr<Params> TaskParser::parse_params(const Json &p_nodes)
     {
-        Params params;
+        auto params = std::make_unique<Params>();
         for (const auto &node : p_nodes.at("geometry").at("children"))
         {
-            params.m_geometry.add_part(parse_part(node, p_nodes.at("updater").at("params").at("geometry")));
+            params->m_geometry->add_part(parse_part(node, p_nodes.at("updater").at("params").at("geometry")));
         }
         for (const auto &node : p_nodes.at("loads").at("children"))
         {
-            params.m_feamodel.add_component(parse_component(node));
+            params->m_feamodel->add_component(parse_component(node));
         }
         const auto &steps = p_nodes.at("steps").at("params").at("step_values");
         require(steps.is_object() && !steps.empty(), "No load cases");
@@ -282,15 +283,15 @@ namespace morphopt
             torchfea::api::WorkCondition step(name);
             for (const auto &[load, fields] : values.items())
             {
-                require(params.m_feamodel.has_interface(load), "Unknown load: " + load);
-                const auto &component = params.m_feamodel.interface(load);
+                require(params->m_feamodel->has_interface(load), "Unknown load: " + load);
+                const auto &component = params->m_feamodel->interface(load);
                 const auto amplitudes = fields.get<std::vector<double>>();
                 if (component.m_parameter_count != 0 || !amplitudes.empty())
                 {
                     step.set_load_parameters(load, component.load_parameters(amplitudes));
                 }
             }
-            params.m_feamodel.add_step(std::move(step));
+            params->m_feamodel->add_step(std::move(step));
         }
         for (const auto &node : p_nodes.at("materials").at("children"))
         {
@@ -302,7 +303,7 @@ namespace morphopt
             const auto density = positive(settings, "density");
             if (type == "HomogeneousMaterial")
             {
-                params.m_materials.add_material(std::make_shared<HomogeneousMaterial>(
+                params->m_materials->add_material(std::make_shared<HomogeneousMaterial>(
                     name, part, parse_material(settings), density, settings.value("sensitivity", false),
                     settings.value("elementname", "")));
             }
@@ -310,7 +311,7 @@ namespace morphopt
             {
                 const auto add_field = [&](const auto &...initial)
                 {
-                    params.m_materials.add_material(std::make_shared<SIMP_BSPFieldMaterials>(
+                    params->m_materials->add_material(std::make_shared<SIMP_BSPFieldMaterials>(
                         name, part, parse_material(settings), density, positive(settings, "simp_ratio_min"), initial...,
                         settings.value("voidpenalfactor", 0.), settings.at("materialpenalty").get<int>(),
                         text(settings, "elementname")));
@@ -756,22 +757,20 @@ namespace morphopt
         throw std::invalid_argument("Unsupported material model: " + model);
     }
 
-    Updaters TaskParser::parse_updaters(const Json &p_settings, const Params &p_params)
+    std::unique_ptr<Updaters> TaskParser::parse_updaters(const Json &p_settings, const Params &p_params)
     {
-        Updaters updates;
+        auto updates = std::make_unique<Updaters>();
         for (const auto &update : p_settings.at("geometry"))
         {
             const auto name = text(update, "part_name");
-            require(p_params.m_geometry.has_interface(name), "Unknown updater part: " + name);
-            auto part = std::dynamic_pointer_cast<BoundaryPart>(p_params.m_geometry.interface_ptr(name));
-            require(part != nullptr, "Expected BoundaryPart for updater: " + name);
-            updates.add_geometry(parse_boundary_update(update, part));
+            require(p_params.m_geometry->has_interface(name), "Unknown updater part: " + name);
+            auto part = p_params.m_geometry->shared_interface<BoundaryPart>(name);
+            updates->add_geometry(parse_boundary_update(update, part));
         }
         for (const auto &update : p_settings.at("materials"))
         {
             const auto name = text(update, "material_name");
-            auto material = std::dynamic_pointer_cast<SIMP_BSPFieldMaterials>(p_params.m_materials.interface_ptr(name));
-            require(material != nullptr, "Expected SIMP material for updater: " + name);
+            auto material = p_params.m_materials->shared_interface<SIMP_BSPFieldMaterials>(name);
             const auto &strategy = update.at("update_strategy");
             require(text(strategy, "type") == "FixedUpdate", "Unsupported material update strategy");
             const auto &terms = update.at("objective_functions");
@@ -828,7 +827,7 @@ namespace morphopt
                     throw std::invalid_argument("Unsupported material constraint: " + type);
                 }
             }
-            updates.add_material(std::move(updater));
+            updates->add_material(std::move(updater));
         }
         return updates;
     }
@@ -962,7 +961,7 @@ namespace morphopt
         return update;
     }
 
-    ObjectiveFunction TaskParser::parse_objective(const Json &p_settings, const FEAParams &p_fea)
+    std::unique_ptr<ObjectiveFunction> TaskParser::parse_objective(const Json &p_settings, const FEAParams &p_fea)
     {
         const auto definition = p_settings.value("objective_function", Json::object());
         const auto variables = definition.value("variables", Json::object());
@@ -1154,14 +1153,15 @@ namespace morphopt
         {
             steps = p_fea.m_steps;
         }
-        ObjectiveFunction objective(std::move(steps), std::move(responses), definition.value("expression", sum));
-        for (std::size_t i = 0; i < objective.m_expression.m_references.size(); ++i)
+        auto objective = std::make_unique<ObjectiveFunction>(std::move(steps), std::move(responses),
+                                                             definition.value("expression", sum));
+        for (std::size_t i = 0; i < objective->m_expression.m_references.size(); ++i)
         {
             const auto key = "objective_" + std::to_string(i);
             require(!names.contains(key), "Duplicate metric: " + key);
         }
-        objective.m_loads = std::move(loads);
-        objective.m_observations = std::move(observations);
+        objective->m_loads = std::move(loads);
+        objective->m_observations = std::move(observations);
         return objective;
     }
 

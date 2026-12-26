@@ -31,6 +31,11 @@ namespace morphopt
         void save([[maybe_unused]] const std::filesystem::path &p_folder, [[maybe_unused]] int p_step) const override {}
 
     protected:
+        using Part::Part;
+
+        /// Cache a generated mesh and expose its sets before load validation.
+        void set_mesh(torchfea::api::PartDefinition p_mesh);
+
         /// Retain the reference mesh and register its named selections.
         ///
         /// @param[in] p_name Part registration name.

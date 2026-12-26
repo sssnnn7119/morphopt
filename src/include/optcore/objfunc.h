@@ -22,6 +22,8 @@ namespace morphopt
         using Variables = std::map<std::string, std::unique_ptr<ObjectiveVariable>>;
         using Observations = std::vector<std::pair<std::string, std::unique_ptr<ObjectiveVariable>>>;
 
+        virtual ~ObjectiveFunction() = default;
+
         using Result = Expression::Result;
         using Function = Expression::Function;
 
@@ -49,12 +51,12 @@ namespace morphopt
         ObjectiveFunction(std::vector<std::string> p_steps, Variables p_variables, std::string p_expression);
 
         /// Compile external callbacks without executing user code or starting a solve.
-        void check_callbacks();
+        virtual void check_callbacks();
 
         /// Check objective dependencies against registered model components.
         ///
         /// @param[in] p_fea Complete FEA model and load cases.
-        void validate(const FEAParams &p_fea) const;
+        virtual void validate(const FEAParams &p_fea) const;
 
         /// Differentiate a solved model with respect to a named, possibly coupled design.
         /// @param[in] p_definition Solved finite element model.
@@ -64,24 +66,39 @@ namespace morphopt
         /// @param[in] p_folder Archive shared with the optional Python process.
         /// @param[in] p_step One-based archive index.
         /// @return Total derivatives in the original component order and shapes.
-        DesignVariables design_gradient(const torchfea::api::AssemblyDefinitionView &p_definition,
-                                        const std::vector<torchfea::api::StaticResult> &p_results,
-                                        const DesignVariables &p_design, const ApplyDesign &p_apply,
-                                        const std::filesystem::path &p_folder, int p_step);
+        virtual DesignVariables design_gradient(const torchfea::api::AssemblyDefinitionView &p_definition,
+                                                const std::vector<torchfea::api::StaticResult> &p_results,
+                                                const DesignVariables &p_design, const ApplyDesign &p_apply,
+                                                const std::filesystem::path &p_folder, int p_step);
 
         /// Collect the design, compute its gradients and record the scalar responses.
         /// @param[in] p_params Model components and their parameterizations.
         /// @param[in] p_folder Saved finite element model and equilibria.
         /// @param[in] p_step Current step in the archive.
         /// @return Physical gradient by collection and component.
-        DesignVariables sensitivity_analysis(const Params &p_params, const std::filesystem::path &p_folder, int p_step);
+        virtual DesignVariables sensitivity_analysis(const Params &p_params, const std::filesystem::path &p_folder,
+                                                     int p_step);
 
         /// Archive the solved model and its load cases.
         ///
         /// @param[in] p_folder Model and results directory.
         /// @param[in] p_step One-based iteration number.
         /// @param[in] p_steps Load cases in declaration order.
-        void save(const std::filesystem::path &p_folder, int p_step, const std::vector<std::string> &p_steps);
+        virtual void save(const std::filesystem::path &p_folder, int p_step, const std::vector<std::string> &p_steps);
+
+    protected:
+        /// Select equilibria and optional load Jacobians for a class-defined objective.
+        explicit ObjectiveFunction(std::vector<std::string> p_steps, std::vector<std::string> p_loads = {});
+
+        /// Return the scalar loss on the live adjoint graph, optionally with history values.
+        /// @param[in] p_states Solved states keyed by declared load case.
+        /// @param[in] p_design Differentiable design blocks, keyed by collection and component.
+        [[nodiscard]] virtual Result objective_function(const States &p_states, const DesignVariables &p_design) const;
+
+        /// Extract named measurements before the automatic objective terms are recorded.
+        /// @param[in] p_result Scalar objective and observations from this adjoint evaluation.
+        /// @return A JSON object of named history values.
+        [[nodiscard]] virtual Json get_metrics(const Result &p_result) const;
 
     private:
         /// Bind each variable once, including scalars referenced repeatedly by the expression.

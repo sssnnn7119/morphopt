@@ -5,7 +5,7 @@
 #include "utils/json.h"
 
 #include <array>
-#include <optional>
+#include <memory>
 
 namespace morphopt
 {
@@ -26,7 +26,7 @@ namespace morphopt
         ///
         /// @param[in] p_objective Optional C++ objective replacing the task objective node.
         /// @return Task owning its model, solver, updaters and objective.
-        [[nodiscard]] Controller parse(std::optional<ObjectiveFunction> p_objective = std::nullopt) const;
+        [[nodiscard]] Controller parse(std::unique_ptr<ObjectiveFunction> p_objective = nullptr) const;
 
         /// Decode a part including all assembly placements and surfaces.
         ///
@@ -66,7 +66,7 @@ namespace morphopt
         ///
         /// @param[in] p_nodes Root children indexed by kind.
         /// @return Registered model.
-        static Params parse_params(const Json &p_nodes);
+        static std::unique_ptr<Params> parse_params(const Json &p_nodes);
 
         /// Construct a boundary surface using the grid divisibility required by its symmetry rules.
         ///
@@ -101,7 +101,7 @@ namespace morphopt
         /// @param[in] p_settings Updater parameters.
         /// @param[in] p_params Model owning the target parts.
         /// @return Updates in registration order.
-        static Updaters parse_updaters(const Json &p_settings, const Params &p_params);
+        static std::unique_ptr<Updaters> parse_updaters(const Json &p_settings, const Params &p_params);
 
         /// Define one shape subproblem and its geometric constraints.
         ///
@@ -116,7 +116,7 @@ namespace morphopt
         /// @param[in] p_definition Objective function parameters.
         /// @param[in] p_fea Model used to resolve reference points.
         /// @return Objective with its requested dependencies.
-        static ObjectiveFunction parse_objective(const Json &p_definition, const FEAParams &p_fea);
+        static std::unique_ptr<ObjectiveFunction> parse_objective(const Json &p_definition, const FEAParams &p_fea);
 
         /// Read a nonempty string without converting numbers or nulls.
         ///

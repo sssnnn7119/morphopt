@@ -44,6 +44,9 @@ namespace morphopt
         /// Release the updater through the owning collection.
         virtual ~BaseUpdater() = default;
 
+        /// Register the local objective terms and constraints on this bound target.
+        virtual void define_objective() {}
+
         /// Keep the target alive for one operation.
         ///
         /// @return A temporary strong reference to the component in Params.
@@ -69,14 +72,14 @@ namespace morphopt
         ///
         /// @param[in] p_terms Raw closure results.
         /// @return Differentiable scalar loss.
-        [[nodiscard]] at::Tensor merit(const std::vector<at::Tensor> &p_terms) const;
+        [[nodiscard]] virtual at::Tensor merit(const std::vector<at::Tensor> &p_terms) const;
 
         /// Solve one fixed loss with fresh optimizer history.
         ///
         /// @param[in] p_origin Initial design increment.
         /// @param[in] p_scale Positive asinh scale, or zero for the unconditioned loss.
         /// @return Last accepted design increment.
-        [[nodiscard]] at::Tensor solve_subproblem(const at::Tensor &p_origin, double p_scale = 0);
+        [[nodiscard]] virtual at::Tensor solve_subproblem(const at::Tensor &p_origin, double p_scale = 0);
 
         /// Select the next design without writing it to the target.
         ///
@@ -91,7 +94,7 @@ namespace morphopt
         /// Read solver counters, weights and strategy observations.
         ///
         /// @return The optimizer entry for this interface.
-        [[nodiscard]] Json history_data() const;
+        [[nodiscard]] virtual Json history_data() const;
 
         /// Resolve the checkpoint folder for this registered update.
         ///
@@ -162,12 +165,18 @@ namespace morphopt
     /// Registered design updates.
     struct Updaters
     {
+        virtual ~Updaters() = default;
+
+        /// Attach the local optimizers to components of the initialized model.
+        /// @param[in] p_params Model providing the actual geometry and material instances.
+        virtual void define_updater([[maybe_unused]] const Params &p_params) {}
+
         std::map<std::string, std::unique_ptr<BaseUpdater>> m_updaters; ///< Updates keyed by target name.
 
         /// Register one updater per target part.
         ///
         /// @param[in] p_update Owned update definition.
-        void add_geometry(std::unique_ptr<BaseUpdater> p_update)
+        virtual void add_geometry(std::unique_ptr<BaseUpdater> p_update)
         {
             add_updater(std::move(p_update), BaseUpdater::Kind::Geometry);
         }
@@ -175,7 +184,7 @@ namespace morphopt
         /// Register one updater per material.
         ///
         /// @param[in] p_update Owned update definition.
-        void add_material(std::unique_ptr<BaseUpdater> p_update)
+        virtual void add_material(std::unique_ptr<BaseUpdater> p_update)
         {
             add_updater(std::move(p_update), BaseUpdater::Kind::Materials);
         }
@@ -183,27 +192,27 @@ namespace morphopt
         /// Compute all increments against the same unmodified design.
         /// @param[in] p_gradients Physical sensitivities in the registered component shapes.
         /// @param[in] p_device Main device for this optimization.
-        void update(const DesignVariables &p_gradients, const std::string &p_device);
+        virtual void update(const DesignVariables &p_gradients, const std::string &p_device);
 
         /// Commit the accepted increments to the registered targets.
-        void update_variables();
+        virtual void update_variables();
 
         /// Collect counters, weights and strategy observations for all targets.
         ///
         /// @return Per-interface optimizer entries.
-        [[nodiscard]] Json history_data() const;
+        [[nodiscard]] virtual Json history_data() const;
 
         /// Save each updater and its strategy.
         ///
         /// @param[in] p_log Log root of the run.
         /// @param[in] p_step Completed iteration.
-        void save(const std::filesystem::path &p_log, int p_step) const;
+        virtual void save(const std::filesystem::path &p_log, int p_step) const;
 
         /// Restore strategy state for the committed design.
         ///
         /// @param[in] p_log Log root of the run.
         /// @param[in] p_step Last committed iteration.
-        void load(const std::filesystem::path &p_log, int p_step);
+        virtual void load(const std::filesystem::path &p_log, int p_step);
 
     private:
         /// Bind a uniquely named updater to its model collection.

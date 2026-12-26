@@ -14,7 +14,7 @@
 namespace morphopt
 {
     /// Closed triangular control surface with a shared CPGEO symmetry group.
-    class CPGEOSurface final : public ControlPointSurface
+    class CPGEOSurface : public ControlPointSurface
     {
     public:
         detail::TriangleMesh m_initial;                        ///< Control mesh consumed on first initialization.
@@ -29,7 +29,7 @@ namespace morphopt
         /// Register a generator for the joint symmetry projection.
         ///
         /// @param[in] p_constraint Mirror or rotation acting on this surface.
-        void add_constraint(const CPGEOSymmetryConstraint &p_constraint)
+        virtual void add_constraint(const CPGEOSymmetryConstraint &p_constraint)
         {
             this->m_generators.push_back(p_constraint.m_transform);
         }
@@ -87,6 +87,11 @@ namespace morphopt
         /// @return Sorted bottom and head node indices, empty for an uncapped surface.
         [[nodiscard]] Caps cap_nodes() const override;
 
+        [[nodiscard]] bool can_follow(const ControlPointSurface &p_source) const override
+        {
+            return dynamic_cast<const CPGEOSurface *>(&p_source) != nullptr;
+        }
+
         /// Build, restore or refresh the surface and its volume boundary samples.
         ///
         /// @param[in] p_checkpoint Optional .cpgeo model for the first initialization.
@@ -120,7 +125,7 @@ namespace morphopt
         ///
         /// @param[in] p_sites Flat reference coordinates in query order.
         /// @return One physical point per query.
-        [[nodiscard]] std::vector<Point> evaluate(std::span<const double> p_sites) const;
+        [[nodiscard]] virtual std::vector<Point> evaluate(std::span<const double> p_sites) const;
 
         /// Count the controls in the current equilibrium.
         ///
@@ -143,14 +148,16 @@ namespace morphopt
         /// @param[in] p_second Select (u, v, uu, uv, vv) instead of (position, u, v).
         /// @param[in] p_device Device shared by the fixed stencils and the trial controls.
         /// @return A differentiable map from trial controls to samples in the original query order.
-        [[nodiscard]] BasisMap grouped_basis(const std::vector<Point> &p_sites, bool p_second,
-                                             const at::Device &p_device) const;
+        [[nodiscard]] virtual BasisMap grouped_basis(const std::vector<Point> &p_sites, bool p_second,
+                                                     const at::Device &p_device) const;
 
         /// Evaluate inward unit normals at the sampled boundary nodes.
         ///
         /// @param[in] p_controls Differentiable control positions.
         /// @return Normal vectors in boundary sampling order.
         [[nodiscard]] at::Tensor node_normals(const at::Tensor &p_controls) const override;
+
+        void prepare_samples(ShapeSamples &p_samples, const at::Device &p_device, bool p_fairness) const override;
 
         /// Evaluate the frozen basis at the solved boundary samples.
         ///
@@ -163,8 +170,21 @@ namespace morphopt
         /// @param[in] p_path Destination .cpgeo model.
         void save(const std::filesystem::path &p_path) const override { this->m_model->save(p_path); }
 
-    private:
+    protected:
         using ControlPointSurface::ControlPointSurface;
+
+        /// Construct a derived surface from an archived control net using the initialize_from_file parameters.
+        CPGEOSurface(const std::string &p_name, bool p_updatable, const std::filesystem::path &p_path,
+                     double p_seed_size);
+
+        /// Construct a derived surface from a sphere using the initialize_sphere parameters.
+        CPGEOSurface(const std::string &p_name, bool p_updatable, double p_radius, double p_seed,
+                     std::array<double, 3> p_location);
+
+        /// Construct a derived surface from a cylinder using the initialize_cylinder parameters.
+        CPGEOSurface(const std::string &p_name, bool p_updatable, double p_radius, double p_length, double p_seed,
+                     std::array<double, 3> p_location, double p_perturbation, bool p_fixed);
+
         [[nodiscard]] const char *checkpoint_extension() const override { return ".cpgeo"; }
     };
 }

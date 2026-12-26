@@ -6,7 +6,7 @@
 namespace morphopt
 {
     /// Separable reciprocal model of the objective in bounded logit coordinates.
-    class Sensitivity final : public MaterialObjective
+    class Sensitivity : public MaterialObjective
     {
     public:
         /// Create a reciprocal model before observing a design.
@@ -32,7 +32,7 @@ namespace morphopt
     };
 
     /// Signed quadratic model using consecutive physical observations of the material.
-    class QuadraticSensitivity final : public MaterialObjective
+    class QuadraticSensitivity : public MaterialObjective
     {
     public:
         /// Set the retained history length.

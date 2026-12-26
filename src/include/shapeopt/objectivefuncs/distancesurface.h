@@ -18,6 +18,9 @@ namespace morphopt
         /// @param[in] p_distances Square matrix in surface order.
         explicit Distance(std::vector<std::vector<double>> p_distances);
 
+        /// Require one row and column for every registered boundary.
+        void validate(const BoundaryPart &p_part) const override;
+
         /// Enumerate close sample pairs in deterministic row order.
         ///
         /// @param[in] p_points Cartesian reference points.

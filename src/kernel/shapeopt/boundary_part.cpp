@@ -1,6 +1,5 @@
 #include "shapeopt/boundary_part.h"
 
-#include "shapeopt/surfaces/bsp_surface.h"
 #include "utils/tensor.h"
 #include "utils/validation.h"
 
@@ -9,7 +8,6 @@
 #include <random>
 #include <map>
 #include <span>
-#include <typeinfo>
 
 namespace morphopt
 {
@@ -40,8 +38,9 @@ namespace morphopt
     {
         const auto &source = *m_surfaceinterfaces.at(p_relation.m_source);
         auto &target = *m_surfaceinterfaces.at(p_relation.m_target);
-        detail::require(!target.m_is_follower && typeid(source) == typeid(target) &&
-                            dynamic_cast<const ControlPointSurface *>(&source),
+        const auto *leader = dynamic_cast<const ControlPointSurface *>(&source);
+        const auto *follower = dynamic_cast<const ControlPointSurface *>(&target);
+        detail::require(!target.m_is_follower && leader && follower && follower->can_follow(*leader),
                         "Invalid follower surface");
         // Every target has one parent. Emit a relation only after its source is available.
         auto pending = m_relations;
@@ -210,13 +209,10 @@ namespace morphopt
             }
             // TorchFEA retains every input triangle vertex. Transfer the matched side coordinates
             // in volume order before it constructs quadratic edge nodes from these corners.
-            if (const auto *bsp = dynamic_cast<const BspSurface *>(surface.get()))
-            {
-                coordinates.index_copy_(0, at::tensor(ids, at::kLong), bsp->map_design_nodes(bsp->m_controls));
-            }
+            surface->project_volume_nodes(coordinates);
             if (surface->has_caps())
             {
-                const auto caps = dynamic_cast<const ControlPointSurface &>(*surface).cap_nodes();
+                const auto caps = surface->cap_nodes();
                 part.set_node_set(surface->m_name + "_Bottom", caps[0]);
                 part.set_node_set(surface->m_name + "_Head", caps[1]);
             }

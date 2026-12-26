@@ -7,7 +7,7 @@
 namespace morphopt
 {
     /// Native differentiable expression over the equilibria and design variables.
-    struct NativeVariable final : ScalarVariable
+    struct NativeVariable : ScalarVariable
     {
         explicit NativeVariable(Scalar p_function) : m_function(std::move(p_function)) {}
 

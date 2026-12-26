@@ -183,6 +183,8 @@ The Python workspace objective uses 24 load cases and Jacobian columns for three
 
 Build all five programs with `examples`, or replace it with an individual target such as `bending_cpp`.
 
+Each [C++ example](example/03_bending_actuator.cpp) defines a `ThisController` subclass. Its nested classes define the model, load cases, solver, objective and design updates. Override `objective_function` to change the physical objective or `define_objective` to change a local subproblem. The [extension reference](docs/reference/core.md) describes the registration order and object lifetimes.
+
 ```sh
 cmake --build build --target examples -j 4
 ./build/bending_cpp check
@@ -192,8 +194,8 @@ cmake --build build --target examples -j 4
 With no arguments, the first four programs use two GPUs and the gripper uses one. The default entry point in `bending_cpp` runs the following code.
 
 ```cpp
-auto controller = define_task();
-controller.m_solver.set_devices({"cuda:0", "cuda:1"});
+ThisController controller;
+controller.m_solver->set_devices({"cuda:0", "cuda:1"});
 controller.optimize("cuda:0", 100);
 ```
 

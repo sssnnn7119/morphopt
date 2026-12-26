@@ -46,7 +46,7 @@ namespace morphopt
                                        BspZPeriodicityConstraint, BspRotationalSymmetryConstraint>;
 
     /// Cylindrical B-spline surface with clamped axial and periodic circumferential knots.
-    class BspSurface final : public ControlPointSurface
+    class BspSurface : public ControlPointSurface
     {
     public:
         int m_rows = 0;                ///< Number of axial control rows.
@@ -95,6 +95,13 @@ namespace morphopt
         /// @return Sorted volume indices of the two complete end faces.
         [[nodiscard]] Caps cap_nodes() const override;
 
+        void project_volume_nodes(at::Tensor &p_coordinates) const override;
+
+        [[nodiscard]] bool can_follow(const ControlPointSurface &p_source) const override
+        {
+            return dynamic_cast<const BspSurface *>(&p_source) != nullptr;
+        }
+
         /// Count the points in the periodic control net.
         ///
         /// @return Number of distinct control points, excluding mesh vertices.
@@ -122,6 +129,8 @@ namespace morphopt
         /// @return Unit normals in boundary node order.
         [[nodiscard]] at::Tensor node_normals(const at::Tensor &p_controls) const override;
 
+        void prepare_samples(ShapeSamples &p_samples, const at::Device &p_device, bool p_fairness) const override;
+
         /// Mesh the closed BRep and match the side nodes to the current control net.
         ///
         /// @param[in] p_checkpoint Optional NPZ control net for the first initialization.
@@ -144,22 +153,33 @@ namespace morphopt
         /// @param[in] p_rows Axial samples including both ends.
         /// @param[in] p_columns Circumferential samples including the seam once.
         /// @return Indices [support, samples] and weights [6, support, samples] for value, u, v, uu, uv and vv.
-        [[nodiscard]] std::tuple<at::Tensor, at::Tensor> basis(int p_rows, int p_columns) const;
+        [[nodiscard]] virtual std::tuple<at::Tensor, at::Tensor> basis(int p_rows, int p_columns) const;
 
         /// Register a projection in execution order.
         ///
         /// @param[in] p_constraint Symmetry or periodicity relation on the current net.
-        void add_constraint(BspConstraint p_constraint);
+        virtual void add_constraint(BspConstraint p_constraint);
 
         /// Enforce end conditions and registered symmetries on a proposed control net.
         ///
         /// @param[in] p_controls Absolute trial positions in control order.
         /// @param[in] p_reference Optional reference positions already on the trial device.
         /// @return Differentiable projected positions on the trial device.
-        [[nodiscard]] at::Tensor project(const at::Tensor &p_controls, const at::Tensor &p_reference = {}) const;
+        [[nodiscard]] virtual at::Tensor project(const at::Tensor &p_controls,
+                                                 const at::Tensor &p_reference = {}) const;
 
-    private:
+    protected:
         using ControlPointSurface::ControlPointSurface;
+
+        /// Construct a derived surface from an archived control net using the initialize_from_file parameters.
+        BspSurface(const std::string &p_name, bool p_updatable, const std::filesystem::path &p_path,
+                   double p_seed_size);
+
+        /// Construct a derived surface from a cylinder using the initialize_cylinder parameters.
+        BspSurface(const std::string &p_name, bool p_updatable, double p_r0, double p_length, double p_seed_size,
+                   int p_num_u_ratio = 1, int p_num_v_ratio = 1, int p_degree = 3,
+                   std::array<double, 3> p_init_location = {}, double p_perturbation_l = -1.);
+
         [[nodiscard]] const char *checkpoint_extension() const override { return ".npz"; }
 
         static constexpr int m_guard = 5;         ///< Number of rows with fixed axial coordinates at either end.
@@ -169,6 +189,6 @@ namespace morphopt
         Basis m_side_basis;                       ///< Position and first derivatives at matched side parameters.
 
         /// Match boundary nodes to the periodic spline and bind the two independent end selections.
-        void match_coordinates();
+        virtual void match_coordinates();
     };
 }

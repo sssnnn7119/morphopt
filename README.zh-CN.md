@@ -183,6 +183,8 @@ Python 版工作空间目标使用 24 个工况和三路压力的雅可比列。
 
 用 `examples` 一次构建全部五个程序，也可以单独构建表中的任一目标，例如 `bending_cpp`。
 
+每个 [C++ 算例](example/03_bending_actuator.cpp) 都用 `ThisController` 派生类定义任务。嵌套类分别声明模型、工况、求解器、目标和设计更新。`objective_function` 定义物理目标，局部更新器的 `define_objective` 注册子优化目标和约束。类的注册顺序及生命周期见[内核扩展接口](docs/reference/core.md)。
+
 ```sh
 cmake --build build --target examples -j 4
 ./build/bending_cpp check
@@ -192,8 +194,8 @@ cmake --build build --target examples -j 4
 直接无参数启动时，前四个程序使用两张 GPU，夹爪程序使用一张 GPU。以下是 `bending_cpp` 的默认启动方式。
 
 ```cpp
-auto controller = define_task();
-controller.m_solver.set_devices({"cuda:0", "cuda:1"});
+ThisController controller;
+controller.m_solver->set_devices({"cuda:0", "cuda:1"});
 controller.optimize("cuda:0", 100);
 ```
 

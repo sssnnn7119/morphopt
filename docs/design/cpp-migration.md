@@ -114,26 +114,26 @@ MorphOpt 与 TorchFEA 共用同一套 LibTorch。[张量转换](../../src/includ
 `bending_cpp` 的 `main()` 位于算例文件末尾。无参数启动时直接执行以下代码，主设备为 `cuda:0`，两张卡分别运行一个求解线程。
 
 ```cpp
-auto controller = define_task();
-controller.m_solver.set_devices({"cuda:0", "cuda:1"});
+ThisController controller;
+controller.m_solver->set_devices({"cuda:0", "cuda:1"});
 controller.optimize("cuda:0", 100);
 ```
 
-省略 `optimize` 的第二个参数时持续运行到手动停止。自己编写主程序时，直接调用控制器只需链接 `morphopt_kernel`。需要支持命令行时，可以像算例一样链接 `morphopt_cli`，将带参数的调用交给 `run_cli`。此时设备和步数由命令行指定。
+省略 `optimize` 的第二个参数时持续运行到手动停止。自己编写主程序时，直接调用控制器只需链接 `morphopt_kernel`。需要支持命令行时，可以像算例一样链接 `morphopt_cli`，通过 `run_cli(argc, argv, &controller)` 处理命令行参数。此时设备和步数由命令行指定。
 
-纯 C++ 任务续算时用相同的 `define_task()` 构造控制器，设置 `controller.m_run_dir = run_dir` 后再选设备和步号。归档会复制当前可执行文件，示例的归档程序也接受 `resume` 命令。
+纯 C++ 任务续算时用原任务类 `ThisController` 构造控制器，设置 `controller.m_run_dir = run_dir` 后再选设备和步号。归档会复制当前可执行文件，示例的归档程序也接受 `resume` 命令。
 
 文件任务新建时用 `morphopt::TaskParser(path).parse()`。续算时先从结果目录加载任务定义，调整求解器设备，再由 `optimize` 读取选定的设计和更新器状态。以下示例读取已保存的第 9 步，从第 10 步开始计算 5 步，原结果保留在原目录。
 
 ```cpp
 auto controller = morphopt::Controller::load(run_dir);
-controller.m_solver.set_devices({"cuda:0", "cuda:1"});
+controller.m_solver->set_devices({"cuda:0", "cuda:1"});
 const auto new_dir = controller.optimize("cuda:0", /*count=*/5, /*start_step=*/10, /*keep_original=*/true);
 ```
 
-调用 `controller.m_solver.set_devices({})` 可恢复单个工作线程跟随主设备的设置。省略起始步时，从最后一次已提交的更新继续。回退到其他步号时重新加载控制器，避免复用内存里后续步骤的设计。
+调用 `controller.m_solver->set_devices({})` 可恢复单个工作线程跟随主设备的设置。省略起始步时，从最后一次已提交的更新继续。回退到其他步号时重新加载控制器，避免复用内存里后续步骤的设计。
 
-`Controller` 通过 `m_params.m_geometry` 持有部件的 `std::shared_ptr`。定义算例时，将同一个 `part` 传给 `add_part(part)` 和 `UpdaterBoundaryPart(part, ...)`。更新器只保存 `std::weak_ptr`，通过 `part()` 在访问期间取得临时强引用。最后一个强引用释放后，再访问部件会抛出带部件名的异常。
+`Controller` 通过 `m_params->m_geometry` 持有部件的 `std::shared_ptr`。`GeometryParams::define_interface` 调用 `add_part` 注册部件。`Updaters::define_updater` 通过 `p_params.m_geometry->shared_interface<BoundaryPart>("actuator")` 取得已注册的部件并传给形状更新器。更新器只保存 `std::weak_ptr`，通过 `part()` 在访问期间取得临时强引用。最后一个强引用释放后，再访问部件会抛出带部件名的异常。
 
 `BoundaryPart` 按声明顺序在 `m_surfaceinterfaces` 中持有曲面。任务文件中的 `surface_index`、约束和存档共用这一顺序。每个曲面通过 `BaseSurface` 保存采样节点、三角面片和体网格节点编号。重新划分体网格时，`BoundaryPart::build_part()` 为每个曲面建立新的节点对应关系。
 
@@ -145,11 +145,11 @@ BSP 每轮按当前控制网构造闭合 BRep。Gmsh 按本轮有限元尺寸剖
 
 `BspSurface::match_coordinates` 沿用 Python 版的节点匹配规则。侧壁节点的高度处于控制网最低点以上和最高点以下，距两端均大于 `1e-5`。KD 树在加密参数网格上寻找最近采样点，以该点的参数坐标为初值，通过带回溯的 Newton 迭代最小化空间距离。匹配位置的基函数系数在本轮灵敏度计算中保持固定。距曲面节点最低或最高位置的轴向距离小于 `0.001` 的节点分别归入 `Bottom` 和 `Head`。体网格节点按对应关系接收投影坐标，二阶边节点由 TorchFEA 在装配时生成。
 
-如果只改目标，引入 `optcore/task_parser.h`，在 `define_task()` 中保留第 6 节的 `objective_function` 和 `objective`，其余配置交给解析器读取。在目标定义后直接返回任务。
+单独替换物理目标时，引入 `optcore/task_parser.h`，将派生类实例交给解析器。其余配置从任务文件读取。
 
 ```cpp
 morphopt::TaskParser parser("example/03_bending_actuator.morph");
-return parser.parse(std::move(objective));
+auto controller = parser.parse(std::make_unique<ThisController::ObjectiveFunction>());
 ```
 
 桌面端按变量引用顺序预览指标，将变量定义和表达式原文写入 `.morph`。内核的 `TaskParser` 按声明顺序注册目标项并生成默认求和式。`Expression` 负责语法校验与后缀指令生成。绑定当前设计时，`Expression::bind` 将变量回调与当前观测指标绑定为 `ObjectiveFunction::Function`。表达式和手写 C++ 目标共用 `function(states, design)` 调用方式，返回可微标量与历史数据。表达式中的所有运算均由 C++ 执行。每次求值只计算一次各变量的响应，历史指标保留各次引用的顺序。
@@ -158,8 +158,8 @@ return parser.parse(std::move(objective));
 
 - `states.at(step)` 是 TorchFEA 的 `StaticSensitivityState`。用 `state.apply()` 切换到当前工况，再通过 `get_rgc_slice` 和 `gc_to_rgc` 读取参考点位移或转角。
 - `design["geometry/actuator"]`、`design["feamodel/RP_1"]` 和 `design["materials/material_1"]` 是当前可微设计变量。直接依赖设计的目标项和通过平衡解产生的梯度会累加。
-- 需要载荷雅可比时，可给 `ObjectiveFunction` 第三个参数传入 `{"pressure_1"}`，再访问 `state.get_jacobian("pressure_1")`。行对应广义坐标，列对应载荷参数。
-- 回调返回单个浮点张量。自定义 C++ 目标默认以 `objective_0` 保存总值。需要在日志中单独记录各项时，可返回 `ObjectiveFunction::Result`，同时提供可微标量和各项的记录值。
+- 需要载荷雅可比时，派生类可在构造函数中调用 `morphopt::ObjectiveFunction({"load_case_1"}, std::vector<std::string>{"pressure_1"})`，再访问 `state.get_jacobian("pressure_1")`。行对应广义坐标，列对应载荷参数。
+- `objective_function` 返回单个浮点张量或带指标的 `Result`。自定义 C++ 目标默认以 `objective_0` 保存总值。需要在日志中单独记录各项时，可返回 `ObjectiveFunction::Result`，同时提供可微标量和各项的记录值。
 
 ## 弯曲驱动器
 

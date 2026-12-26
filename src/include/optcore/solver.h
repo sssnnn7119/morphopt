@@ -12,6 +12,8 @@ namespace morphopt
     /// Ordered work-condition chains for the TorchFEA workers.
     struct Solver
     {
+        virtual ~Solver() = default;
+
         std::vector<std::vector<std::string>> m_task_step_list;
 
         /// Define load chains independently of their execution devices.
@@ -22,18 +24,18 @@ namespace morphopt
         /// Select one device per TorchFEA worker for subsequent solves.
         ///
         /// @param[in] p_devices Ordered workers. An empty list uses the main device.
-        void set_devices(std::vector<std::string> p_devices) { m_process_devices = std::move(p_devices); }
+        virtual void set_devices(std::vector<std::string> p_devices) { m_process_devices = std::move(p_devices); }
 
         /// Resolve the worker list at launch without changing explicit placement.
         ///
         /// @param[in] p_main Main optimization device.
         /// @return Effective worker assignments in solver order.
-        [[nodiscard]] std::vector<std::string> devices(const std::string &p_main) const;
+        [[nodiscard]] virtual std::vector<std::string> devices(const std::string &p_main) const;
 
         /// Resolve chains and append unlisted cases as independent roots.
         ///
         /// @param[in] p_fea Registered load cases.
-        void configure(const FEAParams &p_fea);
+        virtual void configure(const FEAParams &p_fea);
 
         /// Solve the registered chains on TorchFEA workers.
         ///
@@ -41,8 +43,9 @@ namespace morphopt
         /// @param[in] p_fea Registered load cases.
         /// @param[in] p_main Main device used when no workers were selected.
         /// @return Model with converged results for all load cases.
-        [[nodiscard]] torchfea::api::FEAController solve(torchfea::api::FEAController p_fe, const FEAParams &p_fea,
-                                                         const std::string &p_main) const;
+        [[nodiscard]] virtual torchfea::api::FEAController solve(torchfea::api::FEAController p_fe,
+                                                                 const FEAParams &p_fea,
+                                                                 const std::string &p_main) const;
 
     private:
         std::vector<std::string> m_process_devices; ///< Optional override, never loaded from a task file.

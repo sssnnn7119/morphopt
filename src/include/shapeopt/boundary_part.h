@@ -16,6 +16,15 @@ namespace morphopt
     class BoundaryPart : public Part, public DesignMapping
     {
     public:
+        void initialize() override
+        {
+            Part::initialize();
+            define_surfaces();
+        }
+
+        /// Declare the outer wall first, followed by the cavity surfaces.
+        virtual void define_surfaces() {}
+
         double m_fea_seed_size;                                        ///< Target element size in model units.
         int m_mesh_order;                                              ///< Polynomial order of the volume elements.
         std::vector<std::shared_ptr<BaseSurface>> m_surfaceinterfaces; ///< Surface indices follow declaration order.
@@ -25,7 +34,7 @@ namespace morphopt
         /// Bind one follower to a source with the same parameterization.
         ///
         /// @param[in] p_relation Rigid transformation in part coordinates.
-        void add_relation(SurfaceRelationConstraint p_relation);
+        virtual void add_relation(SurfaceRelationConstraint p_relation);
 
         /// Create a boundary part before adding its surfaces.
         ///

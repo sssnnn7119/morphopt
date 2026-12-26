@@ -48,25 +48,36 @@ namespace morphopt
                                                                      const std::filesystem::path &p_path,
                                                                      double p_seed_size)
     {
+        return std::unique_ptr<CPGEOSurface>(new CPGEOSurface(p_name, p_updatable, p_path, p_seed_size));
+    }
+
+    CPGEOSurface::CPGEOSurface(const std::string &p_name, bool p_updatable, const std::filesystem::path &p_path,
+                               double p_seed_size)
+        : ControlPointSurface(p_name, p_updatable, p_seed_size)
+    {
         detail::require(p_seed_size > 0, "CPGEO sampling spacing must be positive");
-        auto surface = std::unique_ptr<CPGEOSurface>(new CPGEOSurface(p_name, p_updatable, p_seed_size));
-        surface->m_model.emplace(cpgeo::api::CPGEO::load(p_path));
-        surface->m_snapshot = surface->m_model->snapshot();
-        surface->m_disks = detail::cpgeo_caps(*surface->m_snapshot);
-        return surface;
+        this->m_model.emplace(cpgeo::api::CPGEO::load(p_path));
+        this->m_snapshot = this->m_model->snapshot();
+        this->m_disks = detail::cpgeo_caps(*this->m_snapshot);
     }
 
     std::unique_ptr<CPGEOSurface> CPGEOSurface::initialize_sphere(const std::string &p_name, bool p_updatable,
                                                                   double p_radius, double p_seed,
                                                                   std::array<double, 3> p_location)
     {
+        return std::unique_ptr<CPGEOSurface>(new CPGEOSurface(p_name, p_updatable, p_radius, p_seed, p_location));
+    }
+
+    CPGEOSurface::CPGEOSurface(const std::string &p_name, bool p_updatable, double p_radius, double p_seed,
+                               std::array<double, 3> p_location)
+        : ControlPointSurface(p_name, p_updatable, p_seed)
+    {
         detail::require(p_radius > 0 && p_seed > 0, "Invalid sphere dimensions");
-        auto surface = std::unique_ptr<CPGEOSurface>(new CPGEOSurface(p_name, p_updatable, p_seed));
         // Use the Python Fibonacci lattice and triangulate in the unit sphere frame.
         const auto count = std::floor(4 * std::numbers::pi * p_radius * p_radius / (p_seed * p_seed));
         detail::require(count >= 4 && count <= std::numeric_limits<int32_t>::max(),
                         "Invalid sphere control count for radius and seed size");
-        auto &points = surface->m_initial.m_vertices;
+        auto &points = this->m_initial.m_vertices;
         points.resize(static_cast<size_t>(count));
         for (size_t i = 0; i < points.size(); ++i)
         {
@@ -77,7 +88,7 @@ namespace morphopt
         }
         // Reference triangles wind outward. Control meshes use the opposite winding.
         const auto mesh = cpgeo::api::triangulate_reference(cpgeo_data(points));
-        auto &faces = surface->m_initial.m_faces;
+        auto &faces = this->m_initial.m_faces;
         faces.reserve(mesh->m_triangle_count);
         for (size_t i = 0; i < mesh->m_triangle_count; ++i)
         {
@@ -91,13 +102,20 @@ namespace morphopt
                 point[axis] = p_location[axis] + p_radius * point[axis];
             }
         }
-        return surface;
     }
 
     std::unique_ptr<CPGEOSurface> CPGEOSurface::initialize_cylinder(const std::string &p_name, bool p_updatable,
                                                                     double p_radius, double p_length, double p_seed,
                                                                     std::array<double, 3> p_location,
                                                                     double p_perturbation, bool p_fixed)
+    {
+        return std::unique_ptr<CPGEOSurface>(
+            new CPGEOSurface(p_name, p_updatable, p_radius, p_length, p_seed, p_location, p_perturbation, p_fixed));
+    }
+
+    CPGEOSurface::CPGEOSurface(const std::string &p_name, bool p_updatable, double p_radius, double p_length,
+                               double p_seed, std::array<double, 3> p_location, double p_perturbation, bool p_fixed)
+        : ControlPointSurface(p_name, p_updatable, p_seed)
     {
         detail::require(p_radius > 0 && p_length > 0 && p_seed > 0, "Invalid cylinder dimensions");
         const double cap = p_fixed ? 0. : p_radius;
@@ -108,16 +126,16 @@ namespace morphopt
         if (!p_fixed)
         {
             p_seed = std::min(p_seed, p_radius / 3.);
+            this->m_init_size = p_seed;
         }
-        auto surface = std::unique_ptr<CPGEOSurface>(new CPGEOSurface(p_name, p_updatable, p_seed));
         const double tau = 2 * std::numbers::pi;
         const int rings = std::max(1, int(std::nearbyint(p_radius / p_seed)));
         const int n = 6 * rings;
         // Round caps use meridian arc length. A sphere or a sub-spacing barrel shares one waist ring.
         const int cap_rings = p_fixed ? rings : int(std::nearbyint(.5 * std::numbers::pi * cap / p_seed));
         const int layers = std::max(p_fixed ? 1 : 0, int(std::nearbyint(barrel / p_seed)));
-        auto &points = surface->m_initial.m_vertices;
-        auto &faces = surface->m_initial.m_faces;
+        auto &points = this->m_initial.m_vertices;
+        auto &faces = this->m_initial.m_faces;
         const auto point_count = size_t(n) * (layers + 1 + cap_rings) + 2;
         points.reserve(point_count);
         faces.reserve(2 * point_count - 4);
@@ -183,8 +201,8 @@ namespace morphopt
             std::iota(ids.begin() + n, ids.end(), start);
             if (p_fixed)
             {
-                surface->m_disks.push_back({p_location[0], p_location[1], p_location[2] + z, radius});
-                auto &fixed = surface->m_fixed;
+                this->m_disks.push_back({p_location[0], p_location[1], p_location[2] + z, radius});
+                auto &fixed = this->m_fixed;
                 fixed.insert(fixed.end(), ids.begin(), ids.end());
             }
             std::vector<double> xy;
@@ -228,7 +246,6 @@ namespace morphopt
                 faces.push_back(triangle);
             }
         }
-        return surface;
     }
 
     std::vector<Point> CPGEOSurface::evaluate(std::span<const double> p_sites) const

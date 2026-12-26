@@ -30,6 +30,9 @@ namespace morphopt
         /// Release a constraint through its owning updater.
         virtual ~BaseConstraints();
 
+        /// Check references to the registered geometry before optimization starts.
+        virtual void validate([[maybe_unused]] const BoundaryPart &p_part) const {}
+
         /// Request second derivatives at the curvature quadrature points.
         ///
         /// @return True for constraints that consume curvature samples.

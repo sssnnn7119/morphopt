@@ -8,7 +8,7 @@
 namespace morphopt
 {
     /// Inline differentiable callback with selected load cases and Jacobian columns.
-    struct PythonVariable final : ObjectiveVariable
+    struct PythonVariable : ObjectiveVariable
     {
         /// All callbacks of an objective share one lazily started interpreter.
         class Session

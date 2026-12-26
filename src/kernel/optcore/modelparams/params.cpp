@@ -24,31 +24,46 @@ namespace morphopt
                     }
                 }
             };
-            visit("geometry/", p_params.m_geometry);
-            visit("feamodel/", p_params.m_feamodel);
-            visit("materials/", p_params.m_materials);
+            visit("geometry/", *p_params.m_geometry);
+            visit("feamodel/", *p_params.m_feamodel);
+            visit("materials/", *p_params.m_materials);
         }
+    }
+
+    Params::Params(std::unique_ptr<GeometryParams> p_geometry, std::unique_ptr<FEAParams> p_feamodel,
+                   std::unique_ptr<MaterialsParams> p_materials)
+        : m_geometry(std::move(p_geometry)), m_feamodel(std::move(p_feamodel)), m_materials(std::move(p_materials))
+    {
+        detail::require(m_geometry && m_feamodel && m_materials, "Incomplete model parameters");
+    }
+
+    void Params::initialize()
+    {
+        m_geometry->define_interface();
+        m_feamodel->define_interface();
+        m_feamodel->define_steps();
+        m_materials->define_interface();
     }
 
     void Params::reinitialize(const fs::path &p_log, int p_step)
     {
-        for (auto &part : this->m_geometry.interfaces())
+        for (auto &part : this->m_geometry->interfaces())
         {
             part->reinitialize(p_log / "geometry" / part->m_name, p_step);
         }
-        this->m_materials.reinitialize(p_log / "materials", p_step);
+        this->m_materials->reinitialize(p_log / "materials", p_step);
     }
 
     torchfea::api::FEAController Params::create_feamodel()
     {
-        auto model = this->m_feamodel.add_to_assembly(this->m_geometry.generate());
-        const auto assembly = this->m_materials.set_materials(std::move(model));
+        auto model = this->m_feamodel->add_to_assembly(this->m_geometry->generate());
+        const auto assembly = this->m_materials->set_materials(std::move(model));
         torchfea::api::FEAController fe(assembly);
         fe.initialize();
         const auto solved = fe.get_assembly();
         this->m_num_elements = 0;
         this->m_num_nodes = 0;
-        for (const auto &component : this->m_geometry.interfaces())
+        for (const auto &component : this->m_geometry->interfaces())
         {
             const auto definition = assembly.get_part(component->m_name);
             const auto part = solved.get_part(component->m_name);
@@ -97,10 +112,10 @@ namespace morphopt
 
     void Params::save(const fs::path &p_log, int p_step) const
     {
-        for (const auto &part : this->m_geometry.interfaces())
+        for (const auto &part : this->m_geometry->interfaces())
         {
             part->save(p_log / "geometry" / part->m_name, p_step);
         }
-        this->m_materials.save(p_log / "materials", p_step);
+        this->m_materials->save(p_log / "materials", p_step);
     }
 }

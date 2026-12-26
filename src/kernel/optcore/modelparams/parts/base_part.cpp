@@ -9,9 +9,14 @@
 namespace morphopt
 {
     Part::Part(std::string p_name, std::string p_exterior, std::vector<Instance> p_instances)
-        : BaseModelComponent(std::move(p_name)), m_exterior_surface(std::move(p_exterior)),
-          m_instances(std::move(p_instances))
+        : BaseModelComponent(std::move(p_name)), m_exterior_surface(std::move(p_exterior))
     {
+        set_instances(std::move(p_instances));
+    }
+
+    void Part::set_instances(std::vector<Instance> p_instances)
+    {
+        m_instances = std::move(p_instances);
         if (this->m_instances.empty())
         {
             this->m_instances.push_back({this->m_name, {}, {}});

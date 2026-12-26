@@ -30,6 +30,12 @@ namespace morphopt
         std::set<std::string> m_surface_sets; ///< Surface sets available to loads.
         std::set<std::string> m_node_sets;    ///< Node sets available to boundary conditions.
 
+        /// Populate the part before the geometry collection indexes its instances.
+        virtual void initialize() { define_instance(); }
+
+        /// Declare assembly placements after construction, before registration.
+        virtual void define_instance() {}
+
         /// Inspect instance definitions in declaration order.
         ///
         /// @return Placements owned by this part.
@@ -59,6 +65,9 @@ namespace morphopt
         /// @param[in] p_exterior Exterior surface set.
         /// @param[in] p_instances Assembly placements in registration order.
         Part(std::string p_name, std::string p_exterior, std::vector<Instance> p_instances);
+
+        /// Replace the default placement with the instances declared by this part.
+        void set_instances(std::vector<Instance> p_instances);
 
     private:
         std::vector<Instance> m_instances; ///< Assembly placements in task order.

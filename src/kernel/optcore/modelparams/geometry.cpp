@@ -6,8 +6,9 @@ namespace morphopt
 {
     void GeometryParams::add_part(std::shared_ptr<Part> p_part)
     {
-        detail::require(p_part && p_part->m_surface_sets.contains(p_part->m_exterior_surface),
-                        "Unknown exterior_surface");
+        detail::require(p_part != nullptr, "Missing part");
+        p_part->initialize();
+        detail::require(p_part->m_surface_sets.contains(p_part->m_exterior_surface), "Unknown exterior_surface");
         for (const auto &instance : p_part->instances())
         {
             detail::require(!m_instance_parts.contains(instance.m_name), "Duplicate instance: " + instance.m_name);

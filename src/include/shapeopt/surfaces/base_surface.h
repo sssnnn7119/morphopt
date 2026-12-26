@@ -12,6 +12,7 @@
 namespace morphopt
 {
     class SurfaceRelationConstraint;
+    struct ShapeSamples;
     namespace fs = std::filesystem;
 
     using Point = std::array<double, 3>;
@@ -35,6 +36,15 @@ namespace morphopt
         /// @return Whether both end caps are present.
         [[nodiscard]] virtual bool has_caps() const { return false; }
 
+        /// Resolve the two end selections after volume meshing.
+        ///
+        /// @return Volume rows on the bottom and head, empty for an uncapped surface.
+        [[nodiscard]] virtual Caps cap_nodes() const { return {}; }
+
+        /// Project the matched volume nodes onto the exact boundary where required.
+        /// @param[in,out] p_coordinates All volume nodes, indexed by m_volume_ids.
+        virtual void project_volume_nodes([[maybe_unused]] at::Tensor &p_coordinates) const {}
+
         /// Count the points used by the shape subproblem.
         ///
         /// @return Number of control points or fixed vertices.
@@ -44,6 +54,12 @@ namespace morphopt
         ///
         /// @return CPU double tensor with one xyz row per control or fixed vertex.
         [[nodiscard]] virtual at::Tensor control_points() const = 0;
+
+        /// Populate the quadrature and projection data for one shape subproblem.
+        /// @param[in,out] p_samples Block with active flags and the physical gradient already attached.
+        /// @param[in] p_device Device for the frozen samples.
+        /// @param[in] p_fairness Whether a penalty needs curvature derivatives.
+        virtual void prepare_samples(ShapeSamples &p_samples, const at::Device &p_device, bool p_fairness) const = 0;
 
         /// Evaluate cavity normals at the volume boundary.
         ///
@@ -87,16 +103,14 @@ namespace morphopt
         /// @param[in] p_mesh_size Target FE spacing for surfaces meshed from a BRep.
         virtual void reinitialize(const fs::path &p_checkpoint = {}, double p_mesh_size = 0.) = 0;
 
+        /// Check whether the source uses a compatible control representation.
+        [[nodiscard]] virtual bool can_follow(const ControlPointSurface &p_source) const = 0;
+
         /// Refresh this registered follower after its source has been sampled.
         ///
-        /// @param[in] p_source Initialized surface of the same concrete type.
+        /// @param[in] p_source Initialized surface accepted by can_follow().
         /// @param[in] p_relation Rigid transformation from source to follower.
         virtual void follow(const ControlPointSurface &p_source, const SurfaceRelationConstraint &p_relation) = 0;
-
-        /// Resolve the two end selections after volume meshing.
-        ///
-        /// @return Volume rows on the bottom and head, empty for an uncapped surface.
-        [[nodiscard]] virtual Caps cap_nodes() const = 0;
 
         /// Map a differentiable design to the frozen sampling sites.
         ///

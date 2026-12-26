@@ -9,6 +9,18 @@
 
 namespace morphopt
 {
+    ObjectiveFunction::ObjectiveFunction(std::vector<std::string> p_steps, std::vector<std::string> p_loads)
+        : ObjectiveFunction(
+              std::move(p_steps), [this](const States &states, const DesignVariables &design)
+              { return objective_function(states, design); }, std::move(p_loads))
+    {
+    }
+
+    ObjectiveFunction::Result ObjectiveFunction::objective_function(const States &, const DesignVariables &) const
+    {
+        throw std::logic_error("Implement objective_function for a class-defined objective");
+    }
+
     ObjectiveFunction::ObjectiveFunction(std::vector<std::string> p_steps, Function p_function,
                                          std::vector<std::string> p_loads)
         : m_expression(std::move(p_function)), m_steps(std::move(p_steps)), m_loads(std::move(p_loads))
@@ -83,14 +95,20 @@ namespace morphopt
         }
     }
 
+    Json ObjectiveFunction::get_metrics(const Result &p_result) const
+    {
+        auto metrics = Json::object();
+        for (const auto &[name, value] : p_result.m_measurements)
+        {
+            metrics[name] = value;
+        }
+        return metrics;
+    }
+
     void ObjectiveFunction::record(const Result &p_result)
     {
         m_value = p_result.m_value.item<double>();
-        m_metrics = Json::object();
-        for (const auto &[name, value] : p_result.m_measurements)
-        {
-            m_metrics[name] = value;
-        }
+        m_metrics = get_metrics(p_result);
         if (p_result.m_contributions.empty())
         {
             m_metrics["objective_0"] = m_value;

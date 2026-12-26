@@ -22,10 +22,68 @@
 int main()
 {
     auto task = morphopt::TaskParser("example/03_bending_actuator.morph").parse();
-    task.m_solver.set_devices({"cpu"});
+    task.m_solver->set_devices({"cpu"});
     const auto run_dir = task.optimize("cpu", 1);
 }
 ```
+
+## 自定义 C++ 任务
+
+[弯曲驱动器](../../example/03_bending_actuator.cpp)用 `ThisController` 组织任务。各层的派生类可以写在任务内部，也可以放在独立头文件中供多个任务复用。构造函数显式传入具体类型，后续调用通过虚函数分派。嵌套类名用于组织代码，实际注册以构造函数中的 `std::make_unique` 和各层的 `add_*` 为准。
+
+| 定义位置 | 可重写的方法 | 注册内容与调用时机 |
+| --- | --- | --- |
+| `Params` | `initialize` | 按以下顺序调用几何、有限元、工况和材料定义 |
+| `GeometryParams` | `define_interface` | `add_part` 注册共享部件，调用部件的 `initialize` |
+| `Part` | `define_instance` | `set_instances` 设置装配位置与实例名 |
+| `BoundaryPart` | `define_surfaces` | 依次添加外壁、内腔及其跟随关系 |
+| `CADPart` | `define_operations`、`define_mesh_sets` | 在 `define_operations` 中以 `set_history` 提交几何操作。剖分完成后定义网格集合，见[夹爪](../../example/05_gripper.cpp) |
+| `FEAParams` | `define_interface`、`define_steps` | 先用 `add_component` 注册载荷和边界条件，再用 `add_step` 注册工况 |
+| `MaterialsParams` | `define_interface` | `add_material` 注册材料并指定部件与单元集 |
+| `Solver` | `configure`、`solve` | 根据已注册工况配置求解顺序，在每次外层迭代执行求解 |
+| `Updaters` | `define_updater` | 从已初始化的模型取得部件或材料，调用 `add_geometry` 或 `add_material` |
+| `UpdaterBoundaryPart`、`UpdaterSIMPMaterial` | `define_objective` | 注册局部代理目标和罚项。各更新器单独指定更新策略 |
+| `ObjectiveFunction` | `objective_function`、`get_metrics` | 在伴随计算图上返回目标张量，从同一次求值提取历史指标 |
+| `Controller` | `optimize`、`step`、`save` | 分别控制外层循环、单次迭代和结果提交 |
+
+### 局部替换
+
+在弯曲算例的 `ThisController` 定义之后、`main` 之前添加下列类，即可沿用原几何、工况、求解器和更新器，将目标改为第一个工况下的转角误差平方。该片段还需引入 `optcore/objectivevars/displacement.h`。
+
+```cpp
+struct RotationLoss : morphopt::ObjectiveFunction
+{
+    RotationLoss() : ObjectiveFunction({"load_case_1"}) {}
+
+    Result objective_function(const States &states, const morphopt::DesignVariables &) const override
+    {
+        auto ry = morphopt::Displacement("load_case_1", "RP_1", 4)(states);
+        return (ry - 0.5).square();
+    }
+};
+
+struct RotationTask : morphopt::Controller
+{
+    RotationTask()
+        : Controller("rotation", "outputs/rotation",
+                     std::make_unique<ThisController::Params>(),
+                     std::make_unique<ThisController::Solver>(),
+                     std::make_unique<ThisController::Updater>(),
+                     std::make_unique<RotationLoss>())
+    {
+    }
+};
+```
+
+在 `main` 中将 `ThisController controller;` 改为 `RotationTask controller;`，重新构建并执行 `bending_cpp run --device cpu --iterations 1`。控制器接管各模块的所有权。模型参数和求解器在任务构造期间完成定义，`optimize` 在同一组实例上执行迭代。重写 `step` 时可先调用 `morphopt::Controller::step`，再向返回的历史记录添加字段。
+
+### 自定义组件
+
+自定义部件、曲面、载荷、材料、标量变量、代理目标、约束和更新策略均可继承相应接口或现有实现。部件与材料通过 `std::shared_ptr` 登记。更新器通过 `p_params.m_geometry->shared_interface<MyPart>("body")` 等接口取得已注册对象，并以弱引用绑定目标。示例见[类式任务测试](../../tests/unit/optcore/controller.cpp)。
+
+例如，`BspSurface` 的派生类可在构造函数中调用 `BspSurface("surface_0", true, 4., 30., 1.)` 获得内置圆柱控制网。`prepare_samples` 定义子优化采样，`project_volume_nodes` 将匹配结果写入体网格，`can_follow` 声明可用的主曲面类型。自定义形状约束通过 `validate` 检查几何引用，通过 `initialize` 准备本步数据，通过 `operator()` 计算可微罚项。
+
+直接编写任务的程序链接 `morphopt_kernel`。复用 `check`、`run` 和 `resume` 命令的程序链接 `morphopt_cli`，通过 `run_cli(argc, argv, &controller)` 传入本任务的实例。纯 C++ 任务使用该任务编译出的程序续算，文件任务由 `TaskParser` 构造。
 
 ## 模型与设计映射
 
@@ -51,7 +109,7 @@ int main()
 | `ObjectiveFunction` | `sensitivity_analysis(params, folder, step)` | 汇集设计变量，计算总导数并记录目标与指标 |
 | `ObjectiveFunction` | `design_gradient(definition, results, design, apply, folder, step)` | 接受显式设计映射，返回与输入设计布局一致的梯度 |
 
-原生目标回调接收 `ObjectiveFunction::States` 和 `DesignVariables`。`ObjectiveFunction::Result` 包含可微标量、按顺序记录的目标指标与命名观测值。[C++ 目标函数定义](../design/cpp-migration.md#c-目标函数定义)给出完整注册示例。
+`ObjectiveFunction::objective_function` 接收 `ObjectiveFunction::States` 和 `DesignVariables`。`ObjectiveFunction::Result` 包含可微标量、按顺序记录的目标指标与命名观测值。[C++ 目标函数定义](../design/cpp-migration.md#c-目标函数定义)给出完整注册示例。
 
 ## 设计更新
 
