@@ -33,7 +33,7 @@
 | [`utils/tensor`](../../src/include/utils/tensor.h)、[`utils/npz`](../../src/include/utils/npz.h) | 在 LibTorch 和 TorchFEA 之间共享张量，读写 NumPy 数组存档 |
 | [`utils/platform`](../../src/include/utils/platform.h)、[`utils/logging`](../../src/include/utils/logging.h) | 处理路径编码、本地时间、可执行文件定位与文件原子替换，管理 MorphOpt 和 TorchFEA 的日志 |
 | [`utils/json`](../../src/include/utils/json.h)、[`utils/validation`](../../src/include/utils/validation.h) | 提供保留字段顺序的 JSON 类型和通用条件检查 |
-| [`src/ui/`](../../src/ui/) | 独立的 Qt Widgets 桌面程序。模型、编辑器、三维视口和结果页分别放在 `model/`、`widgets/`、`visualization/` 和 `postprocess/` |
+| [`src/gui/`](../../src/gui/) | 独立的 Qt Widgets 桌面程序。模型、编辑器、三维视口和结果页分别放在 `model/`、`widgets/`、`visualization/` 和 `postprocess/` |
 | [`python/morphopt/cli.py`](../../python/morphopt/cli.py) | 定位两个程序和运行时依赖，提供 `check`、`run`、`resume` 和 `open_ui` |
 
 [构建时](../../README.zh-CN.md#从源码构建)，[CMake](../../cmake/Dependencies.cmake) 用 `find_package` 查找 TorchFEA 与 CPGEO。两个 SDK 可由 [pyproject.toml](../../pyproject.toml) 指定的 Python 包提供，也可以通过 `CMAKE_PREFIX_PATH` 指定独立 SDK 安装前缀。两种方式均通过 `TorchFEA::cpp` 和 `CPGEO::cpp` 使用纯头文件接口，运行时由各自的动态库执行 C API 调用。

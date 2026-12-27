@@ -56,7 +56,11 @@ def check_desktop(engine: Path, desktop: Path) -> None:
     task = examples / "03_bending_actuator_python.morph"
     cli = shutil.which("morphopt")
     ui = shutil.which("morphopt-ui")
-    assert cli and ui, "Missing MorphOpt console scripts"
+    terminal = shutil.which("morphopt-tui")
+    assert cli and ui and terminal, "Missing MorphOpt console scripts"
+    assert task.stem in subprocess.check_output(
+        [terminal, "--snapshot", task], timeout=15, encoding="utf-8"
+    )
     subprocess.run([cli, "check", task], check=True, timeout=60)
     loaded = subprocess.check_output(
         [ui, "--check", task], encoding="utf-8", timeout=60
@@ -68,7 +72,7 @@ def check_desktop(engine: Path, desktop: Path) -> None:
         [
             sys.executable,
             "-I",
-            root / "tests/ui/application/launch.py",
+            root / "tests/gui/application/launch.py",
             desktop,
             engine,
             examples,

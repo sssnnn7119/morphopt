@@ -41,6 +41,7 @@ subprocess.run(
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBUILD_TESTING=ON",
         "-DMORPHOPT_BUILD_KERNEL=OFF",
+        "-DMORPHOPT_BUILD_TUI=ON",
         "-DMORPHOPT_STATIC_UI=ON",
         f"-DMORPHOPT_UI_SDK={sdk.as_posix()}",
         f"-DPython3_EXECUTABLE={sys.executable}",

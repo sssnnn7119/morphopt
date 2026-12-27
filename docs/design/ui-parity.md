@@ -1,8 +1,8 @@
 # MorphOpt 桌面界面逐文件对照
 
-[开发文档](README.md) · [当前界面源码](../../src/ui/) · [界面测试](../../tests/ui/)
+[开发文档](README.md) · [当前界面源码](../../src/gui/) · [界面测试](../../tests/gui/)
 
-2026 年 12 月 21 日对照范围涵盖 Python 4.1 与原生桌面版。旧版文件相对 `src/morphopt/ui`，当前文件相对 `src/ui`。按职责核对了旧版 120 个 Python 文件，含包入口。下表列出当前全部 44 个 C++ 实现文件，同名头文件从略。
+2026 年 12 月 21 日对照范围涵盖 Python 4.1 与原生桌面版。旧版文件相对 `src/morphopt/ui`，当前文件相对 `src/gui`。按职责核对了旧版 120 个 Python 文件，含包入口。下表列出当前全部 44 个 C++ 实现文件，同名头文件从略。
 
 | 结论 | 文件数 | 判定依据 |
 |---|---:|---|
@@ -15,7 +15,7 @@
 
 ## 界面回归检查
 
-自动测试入口见[测试配置](../../tests/ui/CMakeLists.txt)。在启用桌面程序及 `MORPHOPT_TEST_PYTHON` 的构建目录中，`ctest --test-dir build -L desktop --output-on-failure` 覆盖下列用例。交互验收采用 Linux 虚拟 X11 显示和软件 OpenGL，分别检查中文深色与英文浅色界面。
+自动测试入口见[测试配置](../../tests/gui/CMakeLists.txt)。在启用桌面程序及 `MORPHOPT_TEST_PYTHON` 的构建目录中，`ctest --test-dir build -L desktop --output-on-failure` 覆盖下列用例。交互验收采用 Linux 虚拟 X11 显示和软件 OpenGL，分别检查中文深色与英文浅色界面。
 
 | 场景 | 核对内容 | 用例 |
 |---|---|---|

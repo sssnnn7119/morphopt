@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from morphopt import cli, open_ui, ui
+from morphopt import cli, open_ui, gui
 
 
 class DesktopLauncherTests(unittest.TestCase):
@@ -45,7 +45,7 @@ class DesktopLauncherTests(unittest.TestCase):
 
     def test_open_ui(self) -> None:
         """Return the child immediately and preserve paths containing spaces and Unicode."""
-        self.assertIs(ui.open_ui, open_ui)
+        self.assertIs(gui.open_ui, open_ui)
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             binary = root / "user build/morphopt-ui"
@@ -118,7 +118,7 @@ class DesktopLauncherTests(unittest.TestCase):
                 patch.object(sys, "platform", "linux"),
                 patch.object(os, "execve") as execute,
             ):
-                runpy.run_module("morphopt.ui", run_name="__main__")
+                runpy.run_module("morphopt.gui", run_name="__main__")
                 select.assert_called_once_with(desktop=True)
                 execute.assert_called_once_with(desktop, [desktop.name, *args], {})
             select.reset_mock()
@@ -129,7 +129,7 @@ class DesktopLauncherTests(unittest.TestCase):
                 ) as launch,
                 self.assertRaises(SystemExit) as status,
             ):
-                ui.run_app()
+                gui.run_app()
             select.assert_called_once_with(desktop=True)
             launch.assert_called_once_with([desktop, *args], env={}, check=False)
             self.assertEqual(status.exception.code, 7)

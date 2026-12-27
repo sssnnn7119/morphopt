@@ -95,6 +95,11 @@ def check_portable(source: Path) -> None:
         examples = Path(__file__).resolve().parents[2] / "example"
         tasks = sorted(examples.glob("*.morph"))
         assert tasks, examples
+        snapshot = subprocess.check_output(
+            [folder / ("morphopt-tui" + suffix), "--snapshot", tasks[0]],
+            cwd=root, env=env, timeout=15, encoding="utf-8",
+        )
+        assert tasks[0].stem in snapshot, snapshot
         for task in tasks:
             report = run("--check", task)
             assert f"Task: {task.stem}" in report, report

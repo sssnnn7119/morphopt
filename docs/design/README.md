@@ -12,4 +12,4 @@
 | [编码规范](coding-rules.md) | 依赖方向、命名、所有权、接口注释和提交检查 |
 | [源码构建](../../README.zh-CN.md#从源码构建) · [测试](../../README.zh-CN.md#测试) | 原生依赖、CMake 目标和测试入口 |
 
-[内核声明](../../src/include/) · [内核实现](../../src/kernel/) · [桌面程序](../../src/ui/) · [Python 启动器](../../python/morphopt/) · [测试用例](../../tests/)
+[内核声明](../../src/include/) · [内核实现](../../src/kernel/) · [桌面程序](../../src/gui/) · [Python 启动器](../../python/morphopt/) · [测试用例](../../tests/)
