@@ -316,7 +316,7 @@ When running an installed or archived binary directly, expose TorchFEA, CPGEO, G
 
 ### Build the native desktop
 
-Install Ninja and your platform’s graphics development libraries. Linux needs X11, XCB, XKB, font and OpenGL development packages. See the [release workflow](.github/workflows/release.yml) for the package list. The first static configure downloads, verifies and builds Qt Base, Qt SVG and VTK. Allow about 10 GB for intermediate files.
+Install Ninja and your platform’s graphics development libraries. Linux needs Wayland, X11, XCB, XKB, ICU, font and OpenGL development packages. See the [release workflow](.github/workflows/release.yml) for the package list. The first static configure downloads, verifies and builds Qt Base, Qt SVG and VTK. Allow about 10 GB for intermediate files.
 
 To create a standalone desktop archive, run the following commands in a Python environment with CPGEO, Gmsh and NumPy installed.
 

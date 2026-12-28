@@ -43,6 +43,7 @@ endfunction()
 
 set(qt_flags -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DQT_BUILD_BENCHMARKS=OFF -DQT_BUILD_DOCS=OFF)
 set(platform_flags)
+set(qt_icu OFF)
 include("${CMAKE_CURRENT_LIST_DIR}/DesktopVTK.cmake")
 set(vtk_flags)
 foreach(component IN LISTS morphopt_vtk_components)
@@ -60,6 +61,8 @@ if(WIN32)
     list(APPEND platform_flags -DFEATURE_system_freetype=ON)
     list(APPEND vtk_flags -DVTK_MODULE_USE_EXTERNAL_VTK_freetype=ON)
 elseif(UNIX AND NOT APPLE)
+    # QFileSystemModel uses case-insensitive, numeric sorting in Qt file dialogs.
+    set(qt_icu ON)
     list(APPEND platform_flags -DFEATURE_xcb=ON -DFEATURE_glib=OFF -DFEATURE_eglfs=OFF
         -DFEATURE_linuxfb=OFF -DFEATURE_vnc=OFF)
 endif()
@@ -67,7 +70,7 @@ build_sdk(qtbase "${qt_url}/qtbase-everywhere-src-${qt_version}.tar.xz"
     c5a1a2f660356ec081febfa782998ae5ddbc5925117e64f50e4be9cd45b8dc6e
     ${qt_flags} ${platform_flags} -DQT_BUILD_TOOLS_BY_DEFAULT=OFF -DFEATURE_sql=OFF
     -DFEATURE_testlib=OFF -DFEATURE_concurrent=OFF -DFEATURE_network=OFF -DFEATURE_printsupport=OFF
-    -DFEATURE_icu=OFF -DFEATURE_openssl=OFF -DINPUT_libmd4c=qt -DFEATURE_system_textmarkdownreader=OFF)
+    -DFEATURE_icu=${qt_icu} -DFEATURE_openssl=OFF -DINPUT_libmd4c=qt -DFEATURE_system_textmarkdownreader=OFF)
 build_sdk(qtsvg "${qt_url}/qtsvg-everywhere-src-${qt_version}.tar.xz"
     db76aa3358cbbe6fce7da576ff4669cb9801920188c750d3b12783bbe97026e2 ${qt_flags})
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")

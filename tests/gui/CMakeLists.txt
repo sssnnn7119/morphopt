@@ -37,6 +37,10 @@ desktop_test(camera_gestures visualization/camera_gestures.cpp)
 desktop_test(cad visualization/cad.cpp)
 desktop_test(assets application/assets.cpp)
 desktop_test(workbench application/workbench.cpp "${PROJECT_SOURCE_DIR}/example/03_bending_actuator_python.morph")
+if(MORPHOPT_STATIC_UI AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_tests_properties(desktop/workbench PROPERTIES
+        FAIL_REGULAR_EXPRESSION "unsupported in the posix collation implementation")
+endif()
 
 if(MORPHOPT_TEST_PYTHON)
     add_test(NAME desktop/step_export COMMAND "${MORPHOPT_TEST_PYTHON}" -B

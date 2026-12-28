@@ -316,7 +316,7 @@ cmake --install build --config Release --component morphopt --prefix "$INSTALL_P
 
 ### 构建原生桌面程序
 
-需要 Ninja 和平台图形开发库。Linux 需要 X11、XCB、XKB、字体和 OpenGL 开发包，完整列表见[发布工作流](.github/workflows/release.yml)。首次静态配置会下载并校验 Qt Base、Qt SVG 和 VTK 源码，再进行编译。建议为中间文件预留约 10 GB 空间。
+需要 Ninja 和平台图形开发库。Linux 需要 Wayland、X11、XCB、XKB、ICU、字体和 OpenGL 开发包，完整列表见[发布工作流](.github/workflows/release.yml)。首次静态配置会下载并校验 Qt Base、Qt SVG 和 VTK 源码，再进行编译。建议为中间文件预留约 10 GB 空间。
 
 要生成独立桌面压缩包，在已安装 CPGEO、Gmsh 和 NumPy 的 Python 环境中运行以下命令。
 
