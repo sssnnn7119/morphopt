@@ -254,12 +254,27 @@ def interactive(root):
         frame = wait_for(b"result folders")
         assert b"Solver worker 2" in frame and b"Solver worker 3" not in frame
         os.write(master, b"\r")
-        wait_for(b"Stop ")
-        os.write(master, b"s")
-        wait_for(b"Stop after the current checkpoint")
+        # Interrupt startup with a single key, before there is a checkpoint to resume.
+        wait_for(b"Stop now")
+        os.write(master, b"S")
+        wait_for(b"STOPPED", 5)
+        os.write(master, b"r")
+        wait_for(b"Run optimization", 5)
         os.write(master, b"\r")
-        wait_for(b"STOPPED")
-        (run,) = (root / "result folders").iterdir()
+        wait_for(b"Stop now")
+        os.write(master, b"q")
+        wait_for(b"Press S to stop", 5)
+        # The next iteration must not be saved by the stop request.
+        wait_for(b"1 / 1")
+        os.write(master, b"s")
+        wait_for(b"STOPPED", 5)
+        # Editing returns to the source. Leaving it unchanged keeps the resumable checkpoint.
+        os.write(master, b"d")
+        wait_for(b"edited.morph", 5)
+        os.write(master, b"q")
+        wait_for(b"STOPPED", 5)
+        (history,) = (root / "result folders").glob("*/log/history_record.csv")
+        run = history.parent.parent
         assert "1 / 1" in snapshot("--attach", run)
         assert "max_step_iter=3" in snapshot("--attach", run, "--page", "task")
         os.write(master, b"r")
@@ -345,6 +360,7 @@ with tempfile.TemporaryDirectory() as tmp:
         'Start step: 1, device: cpu, solver devices: ["cpu"]\n'
         'Start step: 2, device: cuda:4, solver devices: ["cpu","cpu"]\n'
     )
+    assert "Archive copy" in snapshot("--edit", directory)
     resume = snapshot(directory, "--page", "task")
     assert "cuda:4" in resume and "2 workers" in resume
     if os.name == "posix":

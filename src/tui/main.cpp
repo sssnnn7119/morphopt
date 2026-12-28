@@ -16,12 +16,17 @@
 #ifdef _WIN32
 #include <io.h>
 #else
+#include <csignal>
 #include <unistd.h>
 #endif
 
 namespace
 {
     using namespace morphopt::tui;
+
+#ifndef _WIN32
+    volatile std::sig_atomic_t hung_up = 0;
+#endif
 
     constexpr auto help = R"(MorphOpt • Terminal
   morphopt-tui [TASK.morph | RUN | DIRECTORY] [options]
@@ -38,7 +43,7 @@ namespace
   --snapshot             Print a single 120 x 36 frame without starting a job
 
   Editor: M open overview    S save    A save as    Q back
-  N new    W quick start    D edit    X tools    O open    C check    R run/resume    S stop after step    ? help    Q quit/detach
+  N new    W quick start    D edit    X tools    O open    C check    R run/resume    S stop now    ? help    Q quit when idle
 )";
 
     Options parse(int argc, char **argv)
@@ -184,9 +189,19 @@ int main(int argc, char **argv)
                            });
             Loop loop(&screen, app);
             auto next = std::chrono::steady_clock::now();
+#ifndef _WIN32
+            // Unwind the session so its Job also stops background workers on hangup.
+            std::signal(SIGHUP, [](int) { hung_up = 1; });
+#endif
             while (!loop.HasQuitted())
             {
-                if (std::chrono::steady_clock::now() >= next)
+#ifndef _WIN32
+                if (hung_up)
+                {
+                    break;
+                }
+#endif
+                if (monitor.stopping() || std::chrono::steady_clock::now() >= next)
                 {
                     monitor.refresh();
                     screen.PostEvent(Event::Custom);

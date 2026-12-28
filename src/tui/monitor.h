@@ -49,7 +49,8 @@ namespace morphopt::tui
     public:
         explicit Monitor(Options p_options);
         void refresh();
-        /// Return true when the user confirms exit or detachment.
+        [[nodiscard]] bool stopping() const { return m_status == Status::stopping; }
+        /// Return true when the session can exit.
         bool input(const ftxui::Event &p_event);
         [[nodiscard]] ftxui::Element render(int p_width, int p_height) const;
         [[nodiscard]] const auto &result() const { return m_result; }
@@ -61,8 +62,6 @@ namespace morphopt::tui
             none,
             files,
             run,
-            stop,
-            detach,
             help
         };
         enum class Status
@@ -95,6 +94,7 @@ namespace morphopt::tui
             std::string steps, threads, path;
             int path_row() const { return 3 + devices.count(); }
         } m_run;
+        bool m_from_archive = false;
         bool m_has_cad = false;
         bool m_fork = false;
         std::string m_console, m_error;

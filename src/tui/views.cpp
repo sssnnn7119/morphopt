@@ -455,21 +455,13 @@ namespace morphopt::tui
                      shortcut("L", tr("切换内核日志、求解日志和进程输出", "Cycle engine, solver and console logs")),
                      shortcut("N / D / X", tr("新建、编辑任务、CAD 与结果工具", "New, edit, CAD and result tools")),
                      shortcut("O / C / R", tr("打开、检查、开始或续算", "Open, check, run or resume")),
-                     shortcut("S", tr("保存当前步后停止", "Stop after checkpoint")),
+                     shortcut("S", tr("立即停止优化", "Stop optimization now")),
                      shortcut("E", tr("English", "中文")),
-                     shortcut("Q", tr("退出，保留后台任务", "Quit and detach"))};
+                     shortcut("Q", tr("任务停止后退出", "Quit when idle"))};
             if (!m_options.attach)
             {
                 lines.push_back(shortcut("W", tr("快速开始向导", "Quick start wizard")));
             }
-        }
-        else
-        {
-            caption = tr("确认", "Confirm");
-            lines.push_back(label(m_panel == Panel::stop
-                                      ? tr(" 保存当前迭代后停止优化？", " Stop after the current checkpoint?")
-                                      : tr(" 退出终端界面并保持后台运行？", " Exit and leave the engine running?"),
-                                  amber));
         }
         lines.push_back(separator());
         lines.push_back(hbox({shortcut("Enter", tr("确定", "Confirm")), shortcut("Esc", tr("取消", "Cancel"))}));
@@ -481,16 +473,14 @@ namespace morphopt::tui
     {
         if (width < 76 || height < 22)
         {
-            return label(tr("请将终端扩大至至少 76 × 22，按 q 退出", "Resize to at least 76 x 22. Press q to exit."),
-                         amber) |
-                   center;
+            return label(tr("请将终端扩大至至少 76 × 22", "Resize to at least 76 x 22."), amber) | center;
         }
         if (m_editor)
         {
             return m_editor->render(width, height);
         }
         const std::array states = {tr("就绪", "READY"),       tr("结果目录", "ARCHIVE"), tr("检查中", "CHECKING"),
-                                   tr("检查通过", "CHECKED"), tr("运行中", "RUNNING"),   tr("等待保存", "STOPPING"),
+                                   tr("检查通过", "CHECKED"), tr("运行中", "RUNNING"),   tr("正在停止", "STOPPING"),
                                    tr("已停止", "STOPPED"),   tr("已完成", "COMPLETE"),  tr("处理中", "WORKING"),
                                    tr("失败", "FAILED")};
         const std::array names = {tr("任务", "Task"), tr("总览", "Overview"), tr("迭代历史", "History"),
@@ -526,7 +516,7 @@ namespace morphopt::tui
         }
         if (!m_options.attach && !m_task.empty() && !m_job)
         {
-            actions.push_back(shortcut("D", tr("编辑", "Edit")));
+            actions.push_back(shortcut("D", tr("返回优化定义", "Edit task")));
             if (has_tools())
             {
                 actions.push_back(shortcut("X", tr("工具", "Tools")));
@@ -537,9 +527,9 @@ namespace morphopt::tui
         {
             actions.push_back(shortcut("R", m_result.empty() ? tr("开始", "Run") : tr("续算", "Resume")));
         }
-        if (m_status == Status::running && m_announced)
+        if (m_status == Status::running)
         {
-            actions.push_back(shortcut("S", tr("停止", "Stop")));
+            actions.push_back(shortcut("S", tr("立即停止", "Stop now")));
         }
         if (m_page == Page::logs)
         {
@@ -557,7 +547,10 @@ namespace morphopt::tui
         }
         actions.push_back(filler());
         actions.push_back(shortcut("?", tr("帮助", "Help")));
-        actions.push_back(shortcut("Q", m_job ? tr("分离", "Detach") : tr("退出", "Quit")));
+        if (!m_job)
+        {
+            actions.push_back(shortcut("Q", tr("退出", "Quit")));
+        }
         auto content = m_panel == Panel::none ? body(width, height) : dialog(width);
         return vbox({title, hbox(std::move(tabs)) | bgcolor(surface), text(""), content | flex,
                      m_error.empty() ? separator() | color(line) : label(" " + m_error, red),

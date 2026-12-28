@@ -161,9 +161,6 @@ namespace morphopt
             m_run_dir = root;
         }
         const auto log = root / "log";
-        // Clear stale requests under the run lock before announcing this session.
-        const auto stop = log / ".stop-after-step";
-        fs::remove(stop);
         std::cout << "Result: " << detail::utf8(root) << std::endl;
         open_log(log);
         try
@@ -174,11 +171,6 @@ namespace morphopt
             {
                 m_objfun->m_fe.reset();
                 save(log, step(p_device, prepared && n == 0));
-                if (fs::remove(stop))
-                {
-                    log_message("optcore.controller", "Stopped after checkpoint.");
-                    break;
-                }
             }
         }
         catch (const std::exception &error)

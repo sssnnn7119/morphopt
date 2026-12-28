@@ -39,7 +39,7 @@ namespace morphopt::tui
             {
                 throw std::invalid_argument("Select a task file to edit");
             }
-            m_editor = std::make_unique<Editor>(m_options.chinese, m_devices, m_directory, m_task, !m_result.empty());
+            m_editor = std::make_unique<Editor>(m_options.chinese, m_devices, m_directory, m_task, m_from_archive);
         }
         if (m_options.page)
         {
@@ -102,6 +102,7 @@ namespace morphopt::tui
 
         m_panel = Panel::none;
         m_directory = path.parent_path();
+        m_from_archive = result;
         m_task = sections.empty() ? fs::path{} : task;
         m_sections = std::move(sections);
         m_task_output = m_options.output.empty() ? std::move(output) : utf8(m_options.output);
@@ -224,9 +225,8 @@ namespace morphopt::tui
         if (m_job)
         {
             const auto exit = m_job->poll(m_console);
-            if (!m_announced && m_status == Status::running)
+            if (!m_announced && (m_status == Status::running || stopping()))
             {
-                // Only a newly announced run can receive a stop request.
                 const auto start = m_console.find("Result: ");
                 if (start != std::string::npos)
                 {
@@ -246,6 +246,7 @@ namespace morphopt::tui
             if (exit)
             {
                 m_job.reset();
+                m_error.clear();
                 if (m_status == Status::tool)
                 {
                     if (!m_request.empty())
@@ -276,11 +277,11 @@ namespace morphopt::tui
                         m_console += tr("\n操作完成。", "\nOperation complete.");
                     }
                 }
-                if (m_panel == Panel::stop || m_panel == Panel::detach)
+                if (stopping())
                 {
-                    m_panel = Panel::none;
+                    m_status = Status::stopped;
                 }
-                if (*exit != 0)
+                else if (*exit != 0)
                 {
                     m_status = Status::failed;
                     m_error = tr("内核退出，代码 ", "Engine exited with code ") + std::to_string(*exit);
@@ -290,15 +291,19 @@ namespace morphopt::tui
                 }
                 else
                 {
-                    m_status = m_status == Status::checking   ? Status::checked
-                               : m_status == Status::stopping ? Status::stopped
-                                                              : Status::completed;
+                    m_status = m_status == Status::checking ? Status::checked : Status::completed;
                 }
             }
         }
         if (!m_result.empty())
         {
             read_history();
+            if (m_status == Status::stopped && last() < 0 && !m_from_archive)
+            {
+                // There is no checkpoint to resume. R must start the original task again.
+                m_result.clear();
+                m_written = {};
+            }
         }
         if (m_page == Page::logs && m_tail)
         {
@@ -384,10 +389,11 @@ namespace morphopt::tui
             }
             if ((key == "d" || (key == "x" && has_tools())) && m_panel == Panel::none && !m_task.empty())
             {
-                const auto archived = model::archived_task(m_result);
-                const auto &definition = !m_result.empty() && fs::is_regular_file(archived) ? archived : m_task;
-                auto editor =
-                    std::make_unique<Editor>(m_options.chinese, m_devices, m_directory, definition, !m_result.empty());
+                // Editing returns to the source task. Result tools use the frozen run definition.
+                const bool copy = m_from_archive || (key == "x" && !m_result.empty());
+                const auto archived = copy ? model::archived_task(m_result) : fs::path{};
+                const auto &definition = archived.empty() ? m_task : archived;
+                auto editor = std::make_unique<Editor>(m_options.chinese, m_devices, m_directory, definition, copy);
                 if (key == "x")
                 {
                     editor->tools(m_result, last() < 0 ? 0 : int(number(m_row, 0)));
@@ -395,6 +401,13 @@ namespace morphopt::tui
                 m_editor = std::move(editor);
                 return false;
             }
+        }
+        if (key == "s" && m_status == Status::running)
+        {
+            m_job->stop();
+            m_status = Status::stopping;
+            m_panel = Panel::none;
+            return false;
         }
         const int delta = e == Event::ArrowUp || key == "k"     ? -1
                           : e == Event::ArrowDown || key == "j" ? 1
@@ -433,19 +446,9 @@ namespace morphopt::tui
             {
                 edit_run(e);
             }
-            else if (e == Event::Return || key == "y" || (m_panel == Panel::help && key == "?"))
+            else if (e == Event::Return || key == "?")
             {
-                const auto panel = m_panel;
                 m_panel = Panel::none;
-                if (panel == Panel::detach)
-                {
-                    return true;
-                }
-                if (panel == Panel::stop && m_job && m_announced)
-                {
-                    detail::publish(m_result / "log/.stop-after-step", "");
-                    m_status = Status::stopping;
-                }
             }
             return false;
         }
@@ -483,7 +486,9 @@ namespace morphopt::tui
             {
                 return true;
             }
-            m_panel = Panel::detach;
+            m_error = m_status == Status::running
+                          ? tr("请先按 S 停止优化，再按 Q 退出。", "Press S to stop, then Q to quit.")
+                          : tr("请等待当前操作完成。", "Wait for the current operation to finish.");
         }
         else if (key == "?")
         {
@@ -509,10 +514,6 @@ namespace morphopt::tui
                      m_result.empty() ? m_task_output : ""};
             m_fork = false;
             m_panel = Panel::run;
-        }
-        else if (key == "s" && m_job && m_announced && m_status == Status::running)
-        {
-            m_panel = Panel::stop;
         }
         else if (key.size() == 1 && key >= "1" && key <= "5")
         {
