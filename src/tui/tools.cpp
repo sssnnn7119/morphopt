@@ -1,3 +1,4 @@
+#include "model/assets.h"
 #include "editor.h"
 #include "utils/platform.h"
 #include <fstream>
@@ -62,7 +63,7 @@ namespace morphopt::tui
             }
             else
             {
-                cases = task::names(doc, "step");
+                cases = model::names(doc, "step");
             }
             std::erase_if(cases, [&](const auto &name)
                           { return !fs::is_regular_file(models / ("result_" + name + "_iter_" + step + ".tres")); });
@@ -91,7 +92,7 @@ namespace morphopt::tui
                                                return;
                                            }
                                            const auto &values =
-                                               doc.at(task::module(doc, "steps") / "params" / "step_values").at(name);
+                                               doc.at(model::module(doc, "steps") / "params" / "step_values").at(name);
                                            prompt(
                                                tr("载荷参数 · 删除载荷行可停用该载荷",
                                                   "Load values · omit disabled loads"),
@@ -265,18 +266,15 @@ namespace morphopt::tui
                     });
             }
         }
-        for (const auto &path : task::cad_parts(doc))
+        for (const auto &path : model::cad_parts(doc))
         {
             const auto name = doc.at(path).at("name").get<std::string>();
             add("CAD / " + name + " · STEP",
                 [this, path]
                 {
                     Json data = {{"part", doc.at(path)},
-                                 {"geometry", doc.at(task::module(doc, "updater") / "params" / "geometry")}};
-                    for (const auto &p : task::assets(data))
-                    {
-                        data.at(p) = utf8(base / data.at(p).get<fs::path>());
-                    }
+                                 {"geometry", doc.at(model::module(doc, "updater") / "params" / "geometry")}};
+                    model::relocate(data, base);
                     tools_command({"cad-step", "", "part.step"}, data);
                 });
         }

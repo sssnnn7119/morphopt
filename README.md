@@ -57,9 +57,9 @@ morphopt-tui --edit example/03_bending_actuator.morph
 morphopt-tui --attach /path/to/run
 ```
 
-Press `N` to create a blank task or `D` to edit the open task. The full installation also provides a separate quick start wizard under `W`. The editor groups geometry, loads, load cases, materials, objectives, solver settings and updaters into separate forms. Use `S` to save, `A` to save as a new file and `Q` to return to the monitor. Press `M` to open the overview directly from the editor. New tasks prompt for a file name first. In the monitor, press `1` for the task, `2` for the overview and `R` to configure a run. Both save commands copy external inputs into `morphopt_assets/` beside the `.morph` file and store relative paths. From the monitor, press `X` for the selected iteration's analysis and export tools.
+Press `N` to create a blank task or `D` to edit the open task. Press `W` for the quick start wizard. The editor groups geometry, loads, load cases, materials, objectives, solver settings and updaters into separate forms. Use `S` to save, `A` to save as a new file and `Q` to return to the monitor. Press `M` to open the overview directly from the editor. New tasks prompt for a file name first. In the monitor, press `1` for the task, `2` for the overview and `R` to configure a run. Both save commands copy external inputs into `morphopt_assets/` beside the `.morph` file and store relative paths. From the monitor, press `X` for the selected iteration's analysis and export tools.
 
-Press `C` to check a task and `R` to set the step budget and devices. Enter starts the run with the displayed settings, initially one CPU step. Confirm `S` to stop after the current checkpoint. To resume, open the run directory as a positional argument. Press `E` to switch languages and `?` for shortcuts.
+Press `C` to check the task. Press `R` to review the output directory, main device, and device for each solver thread. Enter starts continuous computation by default. Set a positive step count to limit the run. Confirm `S` to stop after the current checkpoint. To resume, open the run directory as a positional argument. Press `E` to switch languages and `?` for shortcuts.
 
 [Terminal preview](docs/guide/terminal.png) · [Terminal sources](src/tui/)
 

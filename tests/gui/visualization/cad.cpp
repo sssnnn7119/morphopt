@@ -2,7 +2,7 @@
 #include "visualization/scene.h"
 #include "visualization/viewport.h"
 #include "application/kernel.h"
-#include "model/definition.h"
+#include "application/editor_bindings.h"
 #include "widgets/definition_editor.h"
 #include <QApplication>
 #include <QComboBox>

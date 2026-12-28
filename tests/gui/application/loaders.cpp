@@ -1,5 +1,5 @@
-#include "model/definition.h"
-#include "model/loaders.h"
+#include "application/editor_bindings.h"
+#include "application/definitions.h"
 
 #include <QCoreApplication>
 #include <QDir>

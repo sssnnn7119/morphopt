@@ -1,21 +1,23 @@
 #pragma once
 #include <ftxui/component/event.hpp>
-#include "document.h"
+#include "model/document.h"
+#include "model/run_devices.h"
 #include <ftxui/component/component_base.hpp>
 #include <functional>
 #include <deque>
 
 namespace morphopt::tui
 {
+    using model::Path;
+
     /// Keyboard-driven forms over a private copy of a task. The monitor receives only saved files.
     class Editor
     {
     public:
         using File = std::filesystem::path;
-        Editor(bool chinese, File directory, File file = {}, bool copy = false);
+        Editor(bool chinese, model::RunDevices &settings, File directory, File file = {}, bool copy = false);
         void input(const ftxui::Event &event);
         ftxui::Element render(int width, int height) const;
-        static bool has_quickstart();
         void quickstart();
         void tools(const File &result, int iteration);
         bool closed = false;
@@ -45,6 +47,7 @@ namespace morphopt::tui
             std::vector<Level> levels;
             int section;
         };
+        model::RunDevices &devices;
         bool zh, sidebar = false, choosing = false, toolbox = false;
         File base, source, archive;
         Json doc, baseline;
@@ -66,7 +69,6 @@ namespace morphopt::tui
         bool wizard() const { return doc.contains("quickstart") && !doc.contains("root"); }
         void generate();
         Json wizard_item(const std::string &key) const;
-        void sync_pressures();
         void set_option(const Path &path, const Json &value);
         void wizard_rows(const Path &path, const Json &v);
         void action(std::string title, std::string key, Path pos);

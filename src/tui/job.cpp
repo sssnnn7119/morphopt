@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <filesystem>
 #include <system_error>
 
 #ifdef _WIN32
@@ -52,12 +53,9 @@ namespace morphopt::tui
 #endif
     }
 
-    Job::Job(const std::vector<std::string> &p_arguments, fs::path program)
+    Job::Job(const std::vector<std::string> &p_arguments)
     {
-        if (program.empty())
-        {
-            program = engine();
-        }
+        const auto program = engine();
         if (!fs::is_regular_file(program))
         {
             throw std::runtime_error("Set MORPHOPT_EXECUTABLE to the engine. Missing: " + detail::utf8(program));

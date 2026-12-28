@@ -31,13 +31,14 @@ def interactive(root):
         if child["kind"] == "surface":
             child["params"]["seed_size"] = 2
     nodes["updater"]["params"]["geometry"][0]["max_step_iter"] = 3
+    task["result_folder"] = str(root / "result folders")
     source = root / "0 bending task.morph"
     source.write_text(json.dumps(task), encoding="utf-8")
 
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
     process = subprocess.Popen(
-        [binary, source, "--lang", "en", "--output", root / "result folders"],
+        [binary, source, "--lang", "en", "--device", "cpu"],
         stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM="xterm-256color")
     )
     os.close(slave)
@@ -49,7 +50,7 @@ def interactive(root):
             if select.select([master], [], [], 0.25)[0]:
                 screen.extend(os.read(master, 65536))
                 if expected in screen:
-                    return
+                    return bytes(screen)
         text = re.sub(r"\033\[[0-9;?]*[a-zA-Z]", "", screen.decode(errors="replace"))
         raise AssertionError((expected, re.sub(" +", " ", text[-5500:])))
 
@@ -70,24 +71,23 @@ def interactive(root):
         ]:
             os.write(master, key)
             wait_for(expected, 5)
-        if binary.with_name("morphopt-ui").is_file():
-            for name, keys in [("beam", b"\x1b[F"), ("shape", b"\x1b[Fk")]:
-                generated = root / f"{name}.morph"
-                for key, expected in [
-                    (b"W", b"Quick start"),
-                    (keys + b"\r", b"Generate editable task"),
-                    (b"jjj\r1.65\r", b"1.65"),
-                    (b"s", b"Task generated"),
-                    (b"u", b"Generate editable task"),
-                    (b"y", b"Task name"),
-                    (b"s", b"Save as"),
-                    (os.fsencode(generated) + b"\r", b"Saved "),
-                    (b"q", os.fsencode(generated.name)),
-                ]:
-                    os.write(master, key)
-                    wait_for(expected, 8)
-                assert json.loads(generated.read_text(encoding="utf-8"))["quickstart"]["mesh_size"] == 1.65
-                subprocess.run([binary.with_name("morphopt"), "check", generated], check=True)
+        for name, keys in [("beam", b"\x1b[F"), ("shape", b"\x1b[Fk")]:
+            generated = root / f"{name}.morph"
+            for key, expected in [
+                (b"W", b"Quick start"),
+                (keys + b"\r", b"Generate editable task"),
+                (b"jjj\r1.65\r", b"1.65"),
+                (b"s", b"Task generated"),
+                (b"u", b"Generate editable task"),
+                (b"y", b"Task name"),
+                (b"s", b"Save as"),
+                (os.fsencode(generated) + b"\r", b"Saved "),
+                (b"q", os.fsencode(generated.name)),
+            ]:
+                os.write(master, key)
+                wait_for(expected, 8)
+            assert json.loads(generated.read_text(encoding="utf-8"))["quickstart"]["mesh_size"] == 1.65
+            subprocess.run([binary.with_name("morphopt"), "check", generated], check=True)
         # A new task starts empty even when another task is open.
         blank = root / "blank.morph"
         for key, expected in [
@@ -178,8 +178,8 @@ def interactive(root):
             (b"+j\r", b"cpgeo_cylinder"),
             (b"j\r", b"Fix both end caps"),
             (b"3+" + b"j" * 12 + b"\r", b"RP_1"),
-            (b"3+" + b"j" * 9 + b"\rjj\rjj\r", b"surface_0_Bottom"),
-            (b"3+" + b"j" * 11 + b"\rjjj\rj\r", b"surface_0_Head"),
+            (b"3+" + b"j" * 9 + b"\rjj\rj\r", b"surface_0_Bottom"),
+            (b"3+" + b"j" * 11 + b"\rjjj\rjj\r", b"surface_0_Head"),
             (b"3+\rjj\r\r", b"surface_0_All"),
             (b"4\rj\r\r0.05\r", b"0.05"),
             (b"5+\r", b"NeoHookean"),
@@ -194,7 +194,7 @@ def interactive(root):
             (b"\x1bOQ", b"Replace function from template"),
             (b"6+j\r", b"Metric 0"),
             (b"\x1b[D\x1b[D", b"Select module"),
-            (b"8+\r\r", b"part_1"),
+            (b"8+\r\r", b"part1"),
             (b"a", b"Save as"),
             (os.fsencode(root / "created") + b"\r", b"Saved "),
             (b"1\x1b[Fkk\r", b"Press C to check"),  # Task > Open overview
@@ -205,7 +205,7 @@ def interactive(root):
             (b"6+\r\r", b"term_0"),
             (b"\x1b[D", b"-positive_ry + negative_ry + term_0"),
             (b"u1", b"Task name"),
-            (b"\r", b"Accept"),
+            (b"\r", b"Type to replace"),
             (b"Changed\r", b"Changed"),
             (b"u", b"03_bending_actuator"),
             (b"y", b"Changed"),
@@ -214,10 +214,19 @@ def interactive(root):
             (b"m", b"Press C to check"),
         ]:
             os.write(master, key)
-            wait_for(expected, 5)
+            frame = wait_for(expected, 5)
+            if expected == b"Type to replace":
+                # A centered modal must leave the shortcut bar at the bottom of the 36-row PTY.
+                tail = frame.split(expected)[-1]
+                if b"Module" not in tail:
+                    tail += wait_for(b"Module", 5)
+                assert tail.split(b"Module")[0].count(b"\n") >= 12
         model = json.loads(created.read_text(encoding="utf-8"))
         sections = {child["kind"]: child for child in model["root"]["children"]}
         assert sections["steps"]["params"]["step_values"]["load_case_1"] == {"pressure_1": [0.05]}
+        loads = {node["params"]["type"]: node["params"] for node in sections["loads"]["children"]}
+        assert loads["BoundaryCondition"]["set_nodes_name"] == "surface_0_Bottom"
+        assert loads["Couple"]["set_nodes_name"] == "surface_0_Head"
         objective = sections["objective"]["params"]["objective_function"]
         assert objective["expression"] == "term_0 + v1"
         assert len(sections["objective"]["params"]["metrics_terms"]) == 1
@@ -226,11 +235,25 @@ def interactive(root):
         subprocess.run([binary.with_name("morphopt"), "check", created], check=True)
         assert json.loads(edited.read_text(encoding="utf-8")) == dict(task, label="Changed", root=dict(task["root"], name="Changed"))
         assert json.loads(source.read_text(encoding="utf-8")) == task
+        os.write(master, b"D7")
+        wait_for(b"Worker count")
+        os.write(master, b"\r2\r")
+        wait_for(b"worker 2", 5)
+        os.write(master, b"m")
+        wait_for(b"Press C to check")
         os.write(master, b"C")
         wait_for(b"CHECKED")
         os.write(master, b"r")
-        wait_for(b"Additional steps")
-        os.write(master, b"4\r")
+        frame = wait_for(b"result folders")
+        assert b"Continuous" in frame and b"Solver worker 2" in frame
+        os.write(master, b"\t\t3\t")
+        wait_for(b"Solver worker 3")
+        os.write(master, b"\x1b")
+        wait_for(b"CHECKED", 5)
+        os.write(master, b"r")
+        frame = wait_for(b"result folders")
+        assert b"Solver worker 2" in frame and b"Solver worker 3" not in frame
+        os.write(master, b"\r")
         wait_for(b"Stop ")
         os.write(master, b"s")
         wait_for(b"Stop after the current checkpoint")
@@ -243,6 +266,8 @@ def interactive(root):
         wait_for(b"Additional steps")
         os.write(master, b"1\r")
         wait_for(b"COMPLETE")
+        log = (run / "log/morphopt.log").read_text(encoding="utf-8")
+        assert log.count('device: cpu, solver devices: ["cpu","cpu"]') == 2
         with (run / "log/history_record.csv").open() as f:
             assert [row["iteration"] for row in csv.DictReader(f)] == ["1", "2"]
         for key, expected in [
@@ -284,7 +309,10 @@ assert "03_bending_actuator" not in new_task and "Quick start" not in new_task
 assert "Save as" in new_task and "Export task" not in new_task
 assert "Task name" in snapshot("--edit", example)
 assert "Open overview" in new_task and "M Overview" in new_task
+assert "cuda:3" in snapshot("--edit", example, "--device", "cuda:3")
+assert "2 workers" in snapshot(example, "--solver-devices", "cpu,cpu")
 summary = snapshot(example)
+assert "Continuous" in summary
 assert "1 Task  2 Overview  3 History  4 Optimizers  5 Logs" in summary
 assert "Tools" not in summary
 assert "Press C to check" in snapshot(example, "--page", "overview")
@@ -311,5 +339,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "Distance_0" in snapshot(directory, "--page", "optimizers")
     assert "Engine checkpoint" in snapshot(directory, "--page", "logs")
     assert "Stage times" in snapshot(directory, "--page", "history")
+    (directory / "scripts").mkdir()
+    (directory / "scripts/MAIN_SCRIPT_FOR_RESTART.morph").write_bytes(example.read_bytes())
+    (log / "morphopt.log").write_text(
+        'Start step: 1, device: cpu, solver devices: ["cpu"]\n'
+        'Start step: 2, device: cuda:4, solver devices: ["cpu","cpu"]\n'
+    )
+    resume = snapshot(directory, "--page", "task")
+    assert "cuda:4" in resume and "2 workers" in resume
     if os.name == "posix":
         interactive(directory)

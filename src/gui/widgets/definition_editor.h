@@ -57,7 +57,8 @@ namespace morphopt::gui
         QString titleFor(const QString &path) const;
         void selectName(const QString &name, const QString &part = {});
         void selectPath(const QString &path);
-        QList<QPair<QString, QString>> diagnostics() const;
+        void updateIssues();
+        const QList<QPair<QString, QString>> &diagnostics() const { return m_diagnostics; }
 
     signals:
         void documentChanged();
@@ -86,7 +87,6 @@ namespace morphopt::gui
                     QStringList order = {});
         void change(const QString &path, const QJsonValue &value, bool redraw = false);
         void refresh();
-        void updateIssues();
         void setInputValid(QLineEdit *line, bool valid);
         void refreshHistory();
         void restore(int row);
@@ -94,6 +94,7 @@ namespace morphopt::gui
         void editPage();
         void menu(QMenu &menu);
         void partPreviewReady(const QString &name, int count);
+        void selectReference(const QString &path, const QString &value);
         QJsonObject assignSimpPart(QJsonObject params, const QString &name, const QString &material);
         void addNode(const QString &kind, const QString &type);
         void addCase();
@@ -110,14 +111,14 @@ namespace morphopt::gui
         void field(QFormLayout *form, const QString &path, const QString &caption, const QJsonObject &info = {});
         QString termTitle(const QString &type, bool metric) const;
         void objective(const QString &path);
-        void updaterOptions(QMenu *menu, const QString &path, bool material);
+        void updaterOptions(QMenu *menu, const QString &path);
         void updaterTargets(QMenu *menu);
         void updater(const QString &path, bool material);
         void manager(const QString &mode, const QString &path);
         void properties(QVBoxLayout *layout, const QString &path, const QString &kind);
         void partChildren(QVBoxLayout *layout, const QString &path, const QString &family);
         void addOptions(QMenu *menu, const QString &owner, const QString &family, bool treeMenu = false);
-        void addUpdater(const QString &target, bool material);
+        void addUpdater(const QString &target);
         void orderControls(QVBoxLayout *layout, const QString &path, int index, int count);
         void trackCard(QWidget *card, const QString &path);
         void focusCard(const QString &path);
@@ -151,6 +152,7 @@ namespace morphopt::gui
         QString m_coalescing;
         // Uncommitted input belongs to the current form, never to the task document.
         QHash<QLineEdit *, QPair<QString, QString>> m_invalidInputs;
+        QList<QPair<QString, QString>> m_diagnostics;
         QHash<QString, int> m_faceCounts;
         struct
         {

@@ -3,7 +3,7 @@
 #include "widgets/analysis_export.h"
 #include "application/kernel.h"
 #include "application/definitions.h"
-#include "model/definition.h"
+#include "application/editor_bindings.h"
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDoubleSpinBox>

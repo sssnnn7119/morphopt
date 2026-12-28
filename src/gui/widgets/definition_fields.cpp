@@ -1,5 +1,7 @@
+#include "model/validation.h"
 #include "definition_editor.h"
-#include "../model/definition.h"
+#include "application/editor_bindings.h"
+#include "application/definitions.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -35,27 +37,21 @@ namespace morphopt::gui
 {
     using namespace definition;
 
+    void DefinitionEditor::selectReference(const QString &path, const QString &value)
+    {
+        const auto target = path.section('/', 0, -2);
+        auto task = fromQt(m_document);
+        auto &params = task.at(model::Path(target.toStdString()));
+        model::assign_reference(task, params, path.section('/', -1).toStdString(), value.toStdString(),
+                                QDir(m_base).filesystemAbsolutePath());
+        change(target, toQt(params), true);
+    }
+
     namespace
     {
-        // Keep shared parameters when either the material law or the field source changes.
-        QJsonObject materialSettings(const QJsonObject &current, const QString &model, bool fromFile)
+        QJsonObject materialSettings(const QJsonObject &current, const QString &law, bool fromFile)
         {
-            const auto type = current["type"].toString();
-            auto params = defaults("material", type, model, fromFile);
-            for (const auto &key : params.keys())
-            {
-                if (current.contains(key))
-                {
-                    params[key] = current[key];
-                }
-            }
-            if (params.value("mu").isArray() && model != "Ogden")
-            {
-                params["mu"] = params.value("mu").toArray().at(0).toDouble(.482);
-            }
-            params["type"] = type;
-            params["material_model"] = model;
-            return params;
+            return toQt(model::change_material(fromQt(current), law.toStdString(), fromFile));
         }
 
         // The task format accepts a scalar for a single Ogden term.
@@ -87,7 +83,6 @@ namespace morphopt::gui
         line->style()->polish(line);
         line->update();
         updateIssues();
-        emit issuesChanged();
     }
 
     void DefinitionEditor::editPage()
@@ -195,8 +190,10 @@ namespace morphopt::gui
         if (!m_invalidInputs.isEmpty())
         {
             m_invalidInputs.clear();
-            updateIssues();
-            emit issuesChanged();
+            if (!m_rendering)
+            {
+                updateIssues();
+            }
         }
     }
 
@@ -415,13 +412,7 @@ namespace morphopt::gui
                     change(path, next);
                     return;
                 }
-                auto params = path.section('/', 0, -2);
-                auto data = get(m_document, params).toObject();
-                const auto parts = inpParts(QDir(m_base).absoluteFilePath(next));
-                data["mesh_file"] = next;
-                data["inp_part_name"] = parts.size() == 1 ? parts.first().name : QString{};
-                data["exterior_surface"] = "";
-                change(params, data, true);
+                selectReference(path, next);
             };
             if (key == "mesh_file" || info.contains("filter"))
             {
@@ -698,38 +689,10 @@ namespace morphopt::gui
                         }
                         const auto next = combo->itemData(row).isValid() ? QJsonValue::fromVariant(combo->itemData(row))
                                                                          : QJsonValue(combo->itemText(row));
-                        if (key == "obj_type" || key == "obj_name")
+                        if (key == "obj_type" || key == "obj_name" || key.startsWith("instance_name") ||
+                            key == "inp_part_name")
                         {
-                            const auto target = path.section('/', 0, -2);
-                            auto params = get(m_document, target).toObject();
-                            const auto previous = params.value("obj_name").toString();
-                            params[key] = next;
-                            const auto id = params.value("obj_name").toString(),
-                                       filter = params.value("obj_type").toString("auto");
-                            if ((filter == "rp" || !names(m_document, "instance").contains(id)) &&
-                                (filter == "instance" || !names(m_document, "ReferencePoint").contains(id)))
-                            {
-                                params["obj_name"] = "";
-                            }
-                            if (previous != params.value("obj_name").toString())
-                            {
-                                params["s"] = 0;
-                            }
-                            change(target, params, true);
-                        }
-                        else if (key.startsWith("instance_name"))
-                        {
-                            const auto target = path.section('/', 0, -2);
-                            auto params = get(m_document, target).toObject();
-                            params[key] = next;
-                            for (const QString &field : params.keys())
-                            {
-                                if (instanceField(field) == key)
-                                {
-                                    params[field] = "";
-                                }
-                            }
-                            change(target, params, true);
+                            selectReference(path, next.toString());
                         }
                         else if (key == "part_name" && current["type"] == "SIMP_BSPFieldMaterials")
                         {
@@ -751,18 +714,6 @@ namespace morphopt::gui
                             const auto target = path.section('/', 0, -2);
                             const auto material = get(m_document, target).toObject();
                             change(target, materialSettings(material, next.toString(), material.contains("file")), true);
-                        }
-                        else if (key == "inp_part_name")
-                        {
-                            const auto target = path.section('/', 0, -2);
-                            auto data = get(m_document, target).toObject();
-                            if (data[key] == next)
-                            {
-                                return;
-                            }
-                            data[key] = next;
-                            data["exterior_surface"] = "";
-                            change(target, data, true);
                         }
                         else
                         {
@@ -891,7 +842,7 @@ namespace morphopt::gui
                         {
                             bool ok = false;
                             double number = integer ? s.toInt(&ok) : s.toDouble(&ok);
-                            ok = strings || (ok && std::isfinite(number));
+                            ok = strings || (ok && model::valid_number(number));
                             setInputValid(line, ok);
                             if (!ok)
                             {
@@ -994,7 +945,7 @@ namespace morphopt::gui
                         const auto number = cell->text().toDouble(&ok);
                         auto matrix = distanceMatrix(get(m_document, path).toArray(), size).toArray();
                         auto row = matrix.at(r).toArray();
-                        if (!ok || !std::isfinite(number))
+                        if (!ok || !model::valid_number(number))
                         {
                             const QSignalBlocker block(table);
                             cell->setText(display(row.at(c)));
@@ -1063,9 +1014,7 @@ namespace morphopt::gui
                     }
                     bool ok = false;
                     const double number = type == "int" ? s.toInt(&ok) : s.toDouble(&ok);
-                    ok = ok && std::isfinite(number) &&
-                         (!info.contains("minimum") || number >= info["minimum"].toDouble()) &&
-                         (!info.contains("maximum") || number <= info["maximum"].toDouble());
+                    ok = ok && model::valid_number(number, fromQt(info));
                     setInputValid(line, ok);
                     if (ok)
                     {

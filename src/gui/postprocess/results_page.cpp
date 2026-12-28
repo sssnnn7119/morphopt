@@ -1,3 +1,4 @@
+#include "model/task_io.h"
 #include "results_page.h"
 #include "animation.h"
 #include "component_export.h"
@@ -44,7 +45,6 @@ namespace morphopt::gui
 {
     namespace
     {
-        const QString restartTask = "scripts/MAIN_SCRIPT_FOR_RESTART.morph";
         const QString records = "log/history_record.csv";
         const QString models = "log/femodel&results";
 
@@ -350,10 +350,7 @@ namespace morphopt::gui
         const QFileInfo supplied(p_directory);
         const auto root = supplied.isFile() && supplied.fileName().startsWith("Open MorphOpt.") ? supplied.absoluteDir()
                                                                                                 : QDir(p_directory);
-        if (!QFileInfo(root.filePath(restartTask)).isFile() &&
-            !QFileInfo(root.filePath("MAIN_SCRIPT_FOR_RESTART.morph")).isFile() &&
-            !QFileInfo(root.filePath(records)).isFile() && !QFileInfo(root.filePath("log/morphopt.log")).isFile() &&
-            !QFileInfo(root.filePath("log/views")).isDir())
+        if (!model::is_archive(root.filesystemAbsolutePath()))
         {
             return false;
         }

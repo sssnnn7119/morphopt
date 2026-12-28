@@ -3,8 +3,7 @@
 #include "application/definitions.h"
 #include "application/kernel.h"
 #include "application/run_dialog.h"
-#include "model/definition.h"
-#include "model/loaders.h"
+#include "application/editor_bindings.h"
 #include "postprocess/component_export.h"
 #include "postprocess/fea_archive.h"
 #include "postprocess/results_page.h"
@@ -377,7 +376,6 @@ namespace morphopt::gui
         m_console->setPlaceholderText(text("Standard output and errors from optimization tasks appear here.",
                                            "优化任务的标准输出和错误输出会显示在这里。"));
         buildMenus();
-        updateIssues();
         updateStatus();
     }
 
@@ -576,7 +574,7 @@ namespace morphopt::gui
 
     void MainWindow::showIssues()
     {
-        const auto issues = m_editor->diagnostics();
+        const auto &issues = m_editor->diagnostics();
         if (issues.isEmpty())
         {
             return;
@@ -672,16 +670,16 @@ namespace morphopt::gui
 
     void MainWindow::updateIssues()
     {
-        const auto issues = m_editor->issues();
+        const auto &issues = m_editor->diagnostics();
         auto caption = text("%1 problems", "%1 个问题").arg(issues.size());
         if (!issues.isEmpty())
         {
-            caption.prepend(m_issues->fontMetrics().elidedText(issues.first(), Qt::ElideRight, 320) + "  ·  ");
+            caption.prepend(m_issues->fontMetrics().elidedText(issues.first().second, Qt::ElideRight, 320) + "  ·  ");
         }
         m_issues->setText(caption);
         m_issues->setEnabled(!issues.isEmpty());
         m_issues->setToolTip(issues.isEmpty() ? QString()
-                                              : issues.first() + "\n" +
+                                              : issues.first().second + "\n" +
                                                     text("Click to locate problems in the model tree.",
                                                          "点击查看全部问题并定位到模型树节点。"));
         updateStatus();
@@ -701,7 +699,7 @@ namespace morphopt::gui
         const bool starting = running && m_startingTask.has_value();
         m_run->setVisible((editing && !starting) || (results && !running));
         const auto editable = m_definitions->currentIndex() == 0;
-        const auto valid = !m_issues->isEnabled() && editable;
+        const auto valid = m_editor->diagnostics().isEmpty() && editable;
         const bool busy = running || m_analysis->pinned();
         const bool canCompute = kernelAvailable();
         const auto needsKernel =
@@ -714,9 +712,8 @@ namespace morphopt::gui
                  : (valid ? QString()
                           : text("Correct the definitions highlighted in red in the model tree before starting.",
                                  "请修正模型树中标红的定义错误后再开始优化。"));
-        m_run->setEnabled(
-            canCompute && !busy &&
-            (results ? last > 0 && QFileInfo(directory + "/scripts/MAIN_SCRIPT_FOR_RESTART.morph").isFile() : valid));
+        m_run->setEnabled(canCompute && !busy &&
+                          (results ? last > 0 && model::can_resume(QDir(directory).filesystemAbsolutePath()) : valid));
         m_run->setText(results ? text("Continue optimization", "继续优化")
                                : (running ? text("Optimization running", "优化正在运行")
                                           : text("Start optimization", "开始优化")));
@@ -861,12 +858,8 @@ namespace morphopt::gui
             m_results->refresh();
             return true;
         }
-        auto task = root.filePath("scripts/MAIN_SCRIPT_FOR_RESTART.morph");
-        if (!QFileInfo(task).isFile())
-        {
-            task = root.filePath("MAIN_SCRIPT_FOR_RESTART.morph");
-        }
-        const bool hasTask = loadTask && QFileInfo(task).isFile();
+        const auto task = QFileInfo(model::archived_task(root.filesystemAbsolutePath())).filePath();
+        const bool hasTask = loadTask && !task.isEmpty();
         // Validate the replacement before clearing the previous result selection.
         const auto archive = hasTask ? readTask(task) : TaskFile{};
         if (!m_results->openDirectory(path))
@@ -1175,12 +1168,15 @@ namespace morphopt::gui
         {
             return;
         }
+        if (!fromStep)
+        {
+            m_editor->updateIssues();
+        }
         if (!kernelAvailable())
         {
             if (check)
             {
-                updateIssues();
-                if (m_issues->isEnabled())
+                if (!m_editor->diagnostics().isEmpty())
                 {
                     showIssues();
                 }
@@ -1212,7 +1208,7 @@ namespace morphopt::gui
             {
                 if (!check)
                 {
-                    if (!m_editor->issues().isEmpty())
+                    if (!m_editor->diagnostics().isEmpty())
                     {
                         showIssues();
                         return;

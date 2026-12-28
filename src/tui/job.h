@@ -1,6 +1,5 @@
 #pragma once
 
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -11,7 +10,7 @@ namespace morphopt::tui
     class Job
     {
     public:
-        explicit Job(const std::vector<std::string> &p_arguments, std::filesystem::path program = {});
+        explicit Job(const std::vector<std::string> &p_arguments);
         ~Job();
         Job(const Job &) = delete;
         Job &operator=(const Job &) = delete;

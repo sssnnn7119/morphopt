@@ -129,6 +129,21 @@ int main(int argc, char **argv)
     check(reopened.assets.at(0).content == "a/initial.cpgeo" && reopened.assets.at(1).content == "a/initial.npz" &&
               reopened.assets.at(3).content == "b/initial.npz",
           "Reopened task lost an initial design or reused the wrong NPZ");
+    // Save a terminal task, edit its case order in Qt, then reopen through the terminal reader.
+    namespace model = morphopt::model;
+    auto terminal = model::blank("actuator");
+    const auto cases = model::module(terminal, "steps") / "params" / "step_values";
+    terminal.at(cases)["drive"] = morphopt::Json::object();
+    const auto file = root.filesystemAbsolutePath() / "shared.morph";
+    model::save(terminal, root.filesystemAbsolutePath(), file);
+    const auto shared = readTask(root.filePath("shared.morph"));
+    exportTask(shared.path, shared.document, temp.path(), shared.source, {}, AssetScope::InitialDesign);
+    check(model::read(file) == terminal, "Desktop round trip changed terminal task or registration order");
+    exportTask(shared.path, shared.document, temp.path(), shared.source, {"drive", "load_case_1"},
+               AssetScope::InitialDesign);
+    check(model::names(model::read(file), "step") == std::vector<std::string>{"drive", "load_case_1"},
+          "Terminal failed to read desktop load case order");
+
     const auto source = QByteArray(
         R"({"label":"task","root":{"kind":"problem","params":{"s":1.0,"step_values":{"B":{},"A":{}}},"children":[]}})");
     auto task = QJsonDocument::fromJson(source).object();

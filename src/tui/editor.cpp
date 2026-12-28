@@ -1,10 +1,12 @@
+#include "model/validation.h"
+#include "model/quickstart.h"
+#include "model/task_io.h"
 #include "editor.h"
 #include "style.h"
 #include "utils/platform.h"
 #include <ftxui/component/component.hpp>
 #include <fstream>
 #include <map>
-#include <regex>
 
 namespace morphopt::tui
 {
@@ -12,8 +14,7 @@ namespace morphopt::tui
     using detail::utf8;
     namespace
     {
-        const std::array<std::string, 8> modules = {"problem",   "geometry",  "loads",  "steps",
-                                                    "materials", "objective", "solver", "updater"};
+        constexpr auto module_count = std::size(model::sections) + 1;
         std::string show(const Json &v)
         {
             if (v.is_string())
@@ -37,22 +38,11 @@ namespace morphopt::tui
             }
             return v.dump();
         }
-        std::string unique_name(const std::vector<std::string> &names, const std::string &prefix)
-        {
-            for (int i = 1;; ++i)
-            {
-                auto value = prefix + std::to_string(i);
-                if (std::ranges::find(names, value) == names.end())
-                {
-                    return value;
-                }
-            }
-        }
         std::string family_of(const std::string &type)
         {
-            for (const auto &[family, spec] : task::catalog().at("ordered").items())
+            for (const auto &[family, spec] : model::catalog().at("ordered").items())
             {
-                if (task::catalog().at(family).contains(type))
+                if (model::catalog().at(family).contains(type))
                 {
                     return family;
                 }
@@ -63,22 +53,23 @@ namespace morphopt::tui
         {
             return p.empty() ? "" : p.back();
         }
-        bool contains(const std::vector<std::string> &names, const std::string &value)
-        {
-            return std::ranges::find(names, value) != names.end();
-        }
     }
-    Editor::Editor(bool chinese, File directory, File file, bool copy)
-        : zh(chinese), base(std::move(directory)), source(copy ? File() : file)
+    Editor::Editor(bool chinese, model::RunDevices &settings, File directory, File file, bool copy)
+        : devices(settings), zh(chinese), base(std::move(directory)), source(copy ? File() : file)
     {
         if (file.empty())
         {
-            doc = task::blank();
+            doc = model::blank();
         }
         else
         {
             base = file.parent_path();
-            doc = Json::parse(std::ifstream(file));
+            doc = model::read(file);
+        }
+        std::vector<std::string> notices;
+        if (!file.empty() && !wizard())
+        {
+            std::tie(doc, notices) = model::import_document(doc, zh);
         }
         if (copy)
         {
@@ -90,6 +81,10 @@ namespace morphopt::tui
             baseline = doc;
         }
         select(0);
+        if (!notices.empty())
+        {
+            choose(tr("任务导入提示", "Task import notices"), std::move(notices), [](int) {});
+        }
     }
 
     std::string Editor::local(const Json &item, const char *key, const std::string &fallback) const
@@ -113,7 +108,7 @@ namespace morphopt::tui
     {
         sidebar = focusModules;
         section = i;
-        levels = {{i ? task::module(doc, modules[i]) : Path(), heading(i)}};
+        levels = {{i ? model::module(doc, model::sections[i - 1].kind) : Path(), heading(i)}};
         rebuild();
     }
     void Editor::action(std::string title, std::string key, Path pos)
@@ -155,9 +150,9 @@ namespace morphopt::tui
         {
             const auto &p = doc.at(root);
             Json specs = Json::object();
-            if (task::catalog().contains(family) && task::catalog().at(family).contains(type))
+            if (model::catalog().contains(family) && model::catalog().at(family).contains(type))
             {
-                for (const auto &f : task::catalog().at(family).at(type).at("fields"))
+                for (const auto &f : model::catalog().at(family).at(type).at("fields"))
                 {
                     specs[f.at("key").get<std::string>()] = f;
                 }
@@ -179,6 +174,9 @@ namespace morphopt::tui
         {
             field(path / "label", tr("任务名称", "Task name"));
             field(path / "result_folder", tr("结果目录", "Result directory"));
+            action(tr("主设备", "Main device"), "device", path);
+            rows.back().value = devices.main;
+            rows.back().help = tr("会话设置 · cpu、cuda 或 cuda:N", "Session setting · cpu, cuda or cuda:N");
             if (!doc.at("root").at("params").empty())
             {
                 field(Path("/root/params"), tr("模型参数", "Model parameters"));
@@ -222,7 +220,7 @@ namespace morphopt::tui
                         row.value = "Python · " + entry.value("function", "");
                     }
                 };
-                const task::Objectives objectives(p);
+                const model::Objectives objectives(p);
                 action(tr("目标表达式", "Expression"), "expression", root);
                 rows.back().value = objectives.expression;
                 for (const auto &[name, pos] : objectives.entries)
@@ -272,6 +270,22 @@ namespace morphopt::tui
             }
             else
             {
+                if (family == "solver")
+                {
+                    action(tr("工作线程数", "Worker count"), "worker_count", path);
+                    rows.back().value = std::to_string(devices.count());
+                    rows.back().help = tr("每个线程可独立选择求解设备，新增线程默认使用 CPU。",
+                                          "One solver device per worker. New workers use CPU.");
+                    for (int i = 0; i < devices.count(); ++i)
+                    {
+                        action(tr("求解设备 · 线程 ", "Solver device · worker ") + std::to_string(i + 1), "worker",
+                               path);
+                        rows.back().spec = i;
+                        rows.back().value = devices.worker(i);
+                        rows.back().help =
+                            tr("会话设置 · cpu、cuda 或 cuda:N", "Session setting · cpu, cuda or cuda:N");
+                    }
+                }
                 params(root, family, type);
                 int surfaceIndex = 0;
                 for (const auto &[i, item] : v.at("children").items())
@@ -280,30 +294,14 @@ namespace morphopt::tui
                                                              : item.value("name", i);
                     field(path / "children" / i, name, Json::object(), true);
                 }
-                if (family == "geometry")
+                for (const auto &child : model::child_kinds(family, type))
                 {
-                    addition(tr("添加部件", "Add part"), "part", path / "children");
-                }
-                else if (family == "materials")
-                {
-                    addition(tr("添加材料", "Add material"), "material", path / "children");
-                }
-                else if (family == "loads")
-                {
-                    addition(tr("添加载荷或边界条件", "Add load or boundary condition"), "fea_component",
-                             path / "children");
-                }
-                else if (family == "part")
-                {
-                    addition(tr("添加实例", "Add instance"), "instance", path / "children");
-                }
-                if (type.ends_with("BoundaryPart"))
-                {
-                    addition(tr("添加曲面", "Add surface"), "surface", path / "children");
-                }
-                if (type == "CADPart")
-                {
-                    addition(tr("添加 CAD 操作", "Add CAD operation"), "cad_operation", path / "children");
+                    const auto title = child == "part" ? tr("添加部件", "Add part") :
+                        child == "material" ? tr("添加材料", "Add material") :
+                        child == "fea_component" ? tr("添加载荷或边界条件", "Add load or boundary condition") :
+                        child == "instance" ? tr("添加实例", "Add instance") :
+                        child == "surface" ? tr("添加曲面", "Add surface") : tr("添加 CAD 操作", "Add CAD operation");
+                    addition(title, child, path / "children");
                 }
                 if (type == "SIMP_BSPFieldMaterials")
                 {
@@ -320,11 +318,11 @@ namespace morphopt::tui
             Json values = Json::array();
             if (group == "step_values" || group == "loads_override")
             {
-                for (const auto &load : doc.at(task::module(doc, "loads") / "children"))
+                for (const auto &load : doc.at(model::module(doc, "loads") / "children"))
                 {
                     if (load.at("name") == key)
                     {
-                        values = task::catalog()
+                        values = model::catalog()
                                      .at("fea_component")
                                      .at(load.at("params").at("type").get<std::string>())
                                      .value("values", Json::array());
@@ -432,7 +430,7 @@ namespace morphopt::tui
             }
             if (loadCase)
             {
-                const auto values = task::amplitudes(doc);
+                const auto values = model::amplitudes(doc);
                 for (const auto &[name, _] : values.items())
                 {
                     if (!v.contains(name))
@@ -463,7 +461,11 @@ namespace morphopt::tui
             edit();
             if (wizard())
             {
-                sync_pressures();
+                model::sync_pressures(doc.at("quickstart"), zh);
+            }
+            else
+            {
+                model::sync_volume_blocks(doc);
             }
             rebuild();
         }
@@ -551,6 +553,38 @@ namespace morphopt::tui
     {
         const auto path = r.path;
         const auto kind = r.action;
+        if (kind == "device" || kind == "worker" || kind == "worker_count")
+        {
+            prompt(r.title, r.value,
+                   [this, r](std::string value)
+                   {
+                       if (r.action == "worker_count")
+                       {
+                           if (!devices.resize(value))
+                           {
+                               throw std::invalid_argument(
+                                   tr("工作线程数应为 1 至 4096 的整数", "Worker count must be 1 to 4096"));
+                           }
+                       }
+                       else
+                       {
+                           if (!model::RunDevices::valid(value))
+                           {
+                               throw std::invalid_argument(tr("请填写 cpu、cuda 或 cuda:N", "Use cpu, cuda or cuda:N"));
+                           }
+                           if (r.action == "device")
+                           {
+                               devices.main = value;
+                           }
+                           else
+                           {
+                               devices.edit_worker(r.spec.get<int>()) = value;
+                           }
+                       }
+                       rebuild();
+                   });
+            return;
+        }
         if (kind == "generate")
         {
             generate();
@@ -558,10 +592,15 @@ namespace morphopt::tui
         }
         if (kind == "assets" || kind == "issues")
         {
-            auto items = kind == "issues" ? task::issues(doc, base, zh) : std::vector<std::string>();
+            std::vector<std::string> items;
+            if (kind == "issues")
+            {
+                for (const auto &issue : model::issues(doc, base, zh))
+                    items.push_back(issue.message + "  " + issue.path.to_string());
+            }
             if (kind == "assets")
             {
-                for (const auto &asset : task::assets(doc))
+                for (const auto &asset : model::assets(doc))
                 {
                     items.push_back(asset.to_string() + "  " + show(doc.at(asset)));
                 }
@@ -592,34 +631,36 @@ namespace morphopt::tui
         }
         else if (kind == "enable")
         {
-            change([&] { doc[path] = task::amplitudes(doc).at(path.back()); });
+            change([&] { doc[path] = model::amplitudes(doc).at(path.back()); });
         }
         else if (kind == "snippet")
         {
             std::vector<std::string> labels;
-            for (const auto &item : task::catalog().at("snippets").at("items"))
+            for (const auto &item : model::catalog().at("snippets").at("items"))
             {
                 labels.push_back(local(item, "label"));
             }
             choose(r.title, labels, [this, path](int i)
-                   { snippet(path, task::catalog().at("snippets").at("items").at(i), Json::object()); });
+                   { snippet(path, model::catalog().at("snippets").at("items").at(i), Json::object()); });
         }
         else if (kind == "rename")
         {
             prompt(r.title, path.back(),
                    [this, path](std::string value)
                    {
-                       bool variable = path.parent_pointer().back() == "variables";
-                       if (value.empty() ||
-                           (variable && (!std::regex_match(value, std::regex("[a-zA-Z_][a-zA-Z_0-9]*")) ||
-                                         std::regex_match(value, std::regex("term_[0-9]+")))))
+                       const auto family = path.parent_pointer().back() == "variables" ? "variable" : "step";
+                       if (value == path.back())
                        {
-                           throw std::invalid_argument("Invalid name");
+                           return;
+                       }
+                       if (!model::available_name(doc, family, value))
+                       {
+                           throw std::invalid_argument(tr("名称无效或重复", "Invalid or duplicate name"));
                        }
                        change(
                            [&]
                            {
-                               task::rename(doc, variable ? "variable" : "step", path.back(), value);
+                               model::rename(doc, family, path.back(), value);
                                levels.back().path = path.parent_pointer() / value;
                                levels.back().title = value;
                            });
@@ -627,19 +668,19 @@ namespace morphopt::tui
         }
         else if (kind == "step")
         {
-            prompt(r.title, unique_name(task::names(doc, "step"), "load_case_"),
+            prompt(r.title, model::unique_name(model::names(doc, "step"), "load_case_"),
                    [this, path](std::string name)
                    {
-                       if (name.empty() || doc.at(path).contains(name))
+                       if (!model::available_name(doc, "step", name))
                        {
                            throw std::invalid_argument("Expected a unique case name");
                        }
-                       change([&] { doc.at(path)[name] = task::amplitudes(doc); });
+                       change([&] { doc.at(path)[name] = model::amplitudes(doc); });
                    });
         }
         else if (kind == "workspace")
         {
-            change([&] { task::workspace_cases(doc, path); });
+            change([&] { model::workspace_cases(doc, path); });
             message = std::to_string(doc.at(path / "case_names").size()) + tr(" 个工况已生成", " cases generated");
         }
         else if (kind == "python")
@@ -671,17 +712,10 @@ namespace morphopt::tui
                 [&]
                 {
                     auto &p = doc.at(path);
-                    auto updated = task::material(p.at("type"), p.at("material_model"), !p.contains("file"));
-                    for (auto &[k, v] : updated.items())
-                    {
-                        if (p.contains(k))
-                        {
-                            v = p.at(k);
-                        }
-                    }
+                    auto updated = model::change_material(p, p.at("material_model"), !p.contains("file"));
                     if (updated.contains("bounding_box"))
                     {
-                        task::assign_part(doc, updated, p.at("part_name"));
+                        model::assign_part(doc, updated, p.at("part_name"), base);
                     }
                     p = updated;
                 });
@@ -689,26 +723,14 @@ namespace morphopt::tui
         else if (kind == "updater")
         {
             bool mat = path.back() == "materials";
-            std::vector<Json> targets;
+            const auto targets = model::updater_targets(doc, mat);
             std::vector<std::string> labels;
-            for (const auto &n : doc.at(task::module(doc, path.back()) / "children"))
+            for (const auto &target : targets)
             {
-                std::string type = n.at("params").at("type");
-                if (!(mat ? type == "SIMP_BSPFieldMaterials" : type.ends_with("BoundaryPart")))
-                {
-                    continue;
-                }
-                if (doc.contains(path) &&
-                    std::ranges::any_of(doc.at(path), [&](const Json &u)
-                                        { return u.at(mat ? "material_name" : "part_name") == n.at("name"); }))
-                {
-                    continue;
-                }
-                labels.push_back(n.at("name"));
-                targets.push_back(n);
+                labels.push_back(doc.at(target / "name"));
             }
-            choose(r.title, labels,
-                   [this, path, targets](int i) { change([&] { doc[path].push_back(task::updater(targets[i])); }); });
+            choose(r.title, labels, [this, path, targets](int i)
+                   { change([&] { doc[path].push_back(model::updater(doc.at(targets[i]))); }); });
         }
         else if (kind == "objective")
         {
@@ -742,33 +764,17 @@ namespace morphopt::tui
                                      : kind == "strategy"         ? "strategy"
                                                                   : "surface_constraint";
                 auto &up = doc.at(parent);
-                const bool mat = up.contains("material_name");
                 const auto part = up.value("part_name", "");
-                std::vector<std::string> keys, labels;
-                for (const auto &item : task::catalog().at("ordered").at(family).at("keys"))
+                const auto keys = model::term_options(doc, up, family);
+                std::vector<std::string> labels;
+                for (const auto &type : keys)
                 {
-                    const std::string type = item;
-                    if (family == "strategy" && mat && type != "FixedUpdate")
-                    {
-                        continue;
-                    }
-                    if (family == "objective_term" &&
-                        mat != (type.find("Sensitivity") != std::string::npos || type == "DensityFieldMinimize"))
-                    {
-                        continue;
-                    }
-                    if (family == "penalty_term" &&
-                        mat != (type == "VolFrac" || type == "MinValue" || type == "MaxValue"))
-                    {
-                        continue;
-                    }
-                    keys.push_back(type);
-                    labels.push_back(local(task::catalog().at(family).at(type), "label", type) + "  [" + type + "]");
+                    labels.push_back(local(model::catalog().at(family).at(type), "label", type) + "  [" + type + "]");
                 }
                 choose(r.title, labels,
                        [this, path, kind, part, keys](int i)
                        {
-                           auto value = task::term(keys[i], task::surface_count(doc, part));
+                           auto value = model::term(keys[i], model::surface_count(doc, part));
                            change(
                                [&]
                                {
@@ -785,7 +791,7 @@ namespace morphopt::tui
             }
             else if (k == "steps" || k == "task_step_list" || tail(parent) == "task_step_list")
             {
-                auto names = task::names(doc, "step");
+                auto names = model::names(doc, "step");
                 const auto &items = doc.at(tail(parent) == "task_step_list" ? parent : path);
                 std::erase_if(names,
                               [&](const auto &name)
@@ -804,7 +810,7 @@ namespace morphopt::tui
             }
             else if (k == "loads" || k == "inputs" || k == "parameters")
             {
-                auto values = task::amplitudes(doc);
+                auto values = model::amplitudes(doc);
                 std::vector<std::string> labels;
                 std::vector<Json> channels;
                 for (const auto &[name, vals] : values.items())
@@ -835,79 +841,23 @@ namespace morphopt::tui
         {
             auto keys = kind == "instance"
                             ? std::vector<std::string>{"instance"}
-                            : task::catalog().at("ordered").at(kind).at("keys").get<std::vector<std::string>>();
+                            : model::catalog().at("ordered").at(kind).at("keys").get<std::vector<std::string>>();
             std::vector<std::string> labels;
             for (const auto &key : keys)
             {
-                labels.push_back(local(task::catalog().at(kind).at(key), "label", key) + "  [" + key + "]");
+                labels.push_back(local(model::catalog().at(kind).at(key), "label", key) + "  [" + key + "]");
             }
-            choose(
-                r.title, labels,
-                [this, kind, path, keys](int i)
-                {
-                    auto type = keys[i];
-                    auto prefix = task::catalog().at(kind).at(type).value(
-                        "prefix", kind == "cad_operation" ? type + "-" : kind + "_");
-                    auto id = kind == "surface" ? std::string() : unique_name(task::names(doc, kind), prefix);
-                    auto node = task::make_node(kind, kind == "instance" ? "" : type, id);
-                    auto &params = node.at("params");
-                    if (type == "cpgeo_cylinder")
-                    {
-                        params["fix_end_caps"] = task::surface_count(doc, doc.at(path.parent_pointer() / "name")) == 0;
-                    }
-                    for (auto &[key, v] : params.items())
-                    {
-                        std::string ref = key.starts_with("instance_name") ? "instance"
-                                          : key.starts_with("rp_name")     ? "rp"
-                                          : key == "part_name"             ? "part"
-                                                                           : "";
-                        if (!ref.empty())
-                        {
-                            auto list = task::names(doc, ref);
-                            if (list.size() == 1)
-                            {
-                                v = list.front();
-                            }
-                        }
-                    }
-                    change(
-                        [&]
-                        {
-                            auto &nodes = doc.at(path);
-                            if (kind == "material" && params.at("part_name") != "")
-                            {
-                                task::assign_part(doc, params, params.at("part_name"));
-                            }
-                            if (kind == "instance")
-                            {
-                                auto first = std::ranges::find_if(nodes, [](const auto &n)
-                                                                  { return n.at("kind") != "instance"; });
-                                nodes.insert(first, node);
-                            }
-                            else
-                            {
-                                nodes.push_back(node);
-                            }
-                            if (kind == "surface")
-                            {
-                                task::remap_surfaces(doc, doc.at(path.parent_pointer()), -1, 0);
-                            }
-                            if (kind == "fea_component")
-                            {
-                                auto loads = task::amplitudes(doc);
-                                if (loads.contains(id))
-                                {
-                                    for (auto &values : doc.at(task::module(doc, "steps") / "params" / "step_values"))
-                                    {
-                                        values[id] = loads.at(id);
-                                    }
-                                }
-                            }
-                            auto index = kind == "instance" ? size_t(std::ranges::find(nodes, node) - nodes.begin())
-                                                            : nodes.size() - 1;
-                            enter_child(path / index);
-                        });
-                });
+            choose(r.title, labels,
+                   [this, kind, path, keys](int i)
+                   {
+                       change(
+                           [&]
+                           {
+                               auto parent = path.parent_pointer();
+                               auto node = model::new_child(doc, parent, kind, keys[i], base);
+                               enter_child(model::insert(doc, parent, std::move(node)));
+                           });
+                   });
         }
     }
 
@@ -924,10 +874,10 @@ namespace morphopt::tui
 
     void Editor::add_response(const Path &root, const std::string &type)
     {
-        const auto steps = task::names(doc, "step"), rps = task::names(doc, "rp");
+        const auto steps = model::names(doc, "step"), rps = model::names(doc, "rp");
         const auto rp = rps.empty() ? "" : rps.front(), step = steps.empty() ? "" : steps.front();
         const auto fn = root / "objective_function";
-        const task::Objectives objectives(doc.at(root));
+        const model::Objectives objectives(doc.at(root));
         change(
             [&]
             {
@@ -953,32 +903,11 @@ namespace morphopt::tui
                 {
                     const auto table = root / (type == "metric" ? "metrics_terms" : "objective_terms");
                     item = table / doc[table].size();
-                    Json response = {{"type", "displacement"},
-                                     {"step_name", step},
-                                     {"reference_point_name", rp},
-                                     {"component", "uy"}};
-                    if (type == "metric")
-                    {
-                        response["name"] = "";
-                    }
-                    else
+                    if (type != "metric")
                     {
                         symbol = "term_" + item.back();
-                        if (type == "workspace")
-                        {
-                            response = {{"type", "workspace"},        {"reference_point_name", rp},
-                                        {"kind", "workspace_plane"},  {"inputs", Json::array()},
-                                        {"gauss_order", 2},           {"normalization", 1.0},
-                                        {"case_names", Json::array()}};
-                        }
-                        else
-                        {
-                            response["direction"] = "minimize";
-                            response["target"] = 0.0;
-                        }
-                        response["weight"] = 1.0;
                     }
-                    doc[table].push_back(std::move(response));
+                    doc[table].push_back(model::response(type, rp, step));
                 }
                 if (!symbol.empty() && doc.contains(fn / "expression"))
                 {
@@ -991,7 +920,7 @@ namespace morphopt::tui
 
     void Editor::expression(const Path &path)
     {
-        const task::Objectives objectives(doc.at(path));
+        const model::Objectives objectives(doc.at(path));
         const auto pos = path / "objective_function" / "expression";
         std::vector<std::string> labels = {tr("编辑表达式", "Edit expression"), tr("全部相加", "Sum all")};
         for (const auto &[name, _] : objectives.entries)
@@ -1031,9 +960,9 @@ namespace morphopt::tui
             {
                 if (path.empty())
                 {
-                    for (size_t i = 1; i < modules.size(); ++i)
+                    for (size_t i = 1; i < module_count; ++i)
                     {
-                        task::module(next, modules[i]);
+                        model::module(next, model::sections[i - 1].kind);
                     }
                     doc = next;
                     select(0);
@@ -1051,49 +980,42 @@ namespace morphopt::tui
                 if (key == "name" && p.contains("children"))
                 {
                     auto family = p.at("kind").get<std::string>();
-                    if (next == "" || contains(task::names(doc, family), next))
+                    if (!model::available_name(doc, family, next))
                     {
                         throw std::invalid_argument("Expected a unique name");
                     }
-                    task::rename(doc, family, p.at(key), next);
+                    model::rename(doc, family, p.at(key), next);
                     if (family == "cad_operation")
                     {
                         p.at("params")["operation_id"] = next;
                     }
                     levels.back().title = next;
                 }
+                if (model::field(p, "type") == "workspace")
+                {
+                    model::edit_workspace(doc, parent, key, next);
+                    return;
+                }
+                if (key == "part_name" && p.contains("constraints"))
+                {
+                    model::retarget(doc, p, next);
+                    return;
+                }
                 if (key == "part_name" && p.contains("material_model"))
                 {
-                    task::assign_part(doc, p, next);
+                    model::assign_part(doc, p, next, base);
                     return;
                 }
                 if (key == "material_model")
                 {
-                    auto updated = task::material(p.at("type"), next, p.contains("file"));
-                    for (auto &[k, v] : updated.items())
-                    {
-                        if (k != key && p.contains(k) && p.at(k).is_array() == v.is_array())
-                        {
-                            v = p.at(k);
-                        }
-                    }
-                    p = updated;
+                    p = model::change_material(p, next, p.contains("file"));
                     return;
                 }
-                if (key.starts_with("instance_name"))
+                if (key == "mesh_file" || key == "inp_part_name" || key.starts_with("instance_name") ||
+                    key == "obj_type" || key == "obj_name")
                 {
-                    for (auto field : {"set_nodes_name", "element_name"})
-                    {
-                        if (p.contains(field))
-                        {
-                            p[field] = "";
-                        }
-                    }
-                    auto set = "surface_name" + key.substr(13);
-                    if (p.contains(set))
-                    {
-                        p[set] = "";
-                    }
+                    model::assign_reference(doc, p, key, next, base);
+                    return;
                 }
                 doc.at(path) = next;
                 if (tail(parent.parent_pointer()) == "min_distance")
@@ -1182,7 +1104,7 @@ namespace morphopt::tui
             }
             if (source == "force_loads" || source == "moment_loads")
             {
-                for (const auto &n : doc.at(task::module(doc, "loads") / "children"))
+                for (const auto &n : doc.at(model::module(doc, "loads") / "children"))
                 {
                     if (n.at("params").at("type") ==
                         (source == "force_loads" ? "ConcentratedForce" : "ConcentratedMoment"))
@@ -1193,10 +1115,14 @@ namespace morphopt::tui
             }
             else
             {
-                labels = task::names(doc, source == "instances" ? "instance" : source == "load_steps" ? "step" : "rp");
+                labels = model::names(doc, source == "instances" ? "instance" : source == "load_steps" ? "step" : "rp");
             }
             choose(title, labels, [next, labels](int i) mutable { next(labels[i]); });
             return;
+        }
+        if (auto error = model::snippet_issue(doc, spec, arguments, zh); !error.empty())
+        {
+            throw std::invalid_argument(error);
         }
         Json value = doc.at(path);
         std::string body = spec.at("body");
@@ -1251,22 +1177,14 @@ namespace morphopt::tui
         {
             const bool multi = raw || tail(r.path) == "source";
             prompt(
-                r.title, raw ? value.dump(2) : show(value),
+                r.title, raw ? model::serialize(value) : show(value),
                 [this, r, raw, value](std::string text)
                 {
                     Json next = (!raw && value.is_string()) ? Json(text) : Json::parse(text);
-                    if (!raw && value.is_number())
+                    if (!raw && value.is_number() && !model::valid_number(next, r.spec))
                     {
-                        if (!next.is_number() || !std::isfinite(next.get<double>()) ||
-                            (r.spec.value("type", "") == "int" && !next.is_number_integer()))
-                        {
-                            throw std::invalid_argument(tr("请输入有效数值", "Expected a valid number"));
-                        }
-                        if ((r.spec.contains("minimum") && next < r.spec.at("minimum")) ||
-                            (r.spec.contains("maximum") && next > r.spec.at("maximum")))
-                        {
-                            throw std::invalid_argument(tr("数值超出范围", "Outside allowed range"));
-                        }
+                        throw std::invalid_argument(
+                            tr("请输入范围内的有效数值", "Enter a number within the allowed range"));
                     }
                     assign(r, next);
                 },
@@ -1301,35 +1219,50 @@ namespace morphopt::tui
         if (k == "step" || k == "step_name" || tail(parent) == "steps" ||
             tail(parent.parent_pointer()) == "task_step_list")
         {
-            list = task::names(doc, "step");
+            list = model::names(doc, "step");
         }
-        if (k == "part_name")
+        if (k == "part_name" || k == "material_name")
         {
-            list = task::names(doc, "part");
-        }
-        if (k == "material_name")
-        {
-            list = task::names(doc, "material");
+            const bool material = k == "material_name";
+            if (p.contains("constraints"))
+            {
+                for (const auto &target : model::updater_targets(doc, material, model::text(p, k)))
+                {
+                    list.push_back(doc.at(target / "name"));
+                }
+            }
+            else
+            {
+                list = model::names(doc, material ? "material" : "part");
+            }
         }
         if (k.starts_with("rp_name") || k == "reference_point" || k == "reference_point_name")
         {
-            list = task::names(doc, "rp");
+            list = model::names(doc, "rp");
         }
         if (k.starts_with("instance_name"))
         {
-            list = task::names(doc, "instance");
+            list = model::names(doc, "instance");
         }
         if (k == "obj_name")
         {
-            list = task::names(doc, "rp");
-            for (const auto &id : task::names(doc, "instance"))
+            list = model::names(doc, "rp");
+            for (const auto &id : model::names(doc, "instance"))
             {
                 list.push_back(id);
             }
         }
         if (k == "input_id" || k == "tool_id" || k == "object_id")
         {
-            list = task::names(doc, "cad_operation");
+            const auto op = parent.parent_pointer();
+            list = model::live_operations(doc.at(op.parent_pointer()), std::stoul(op.back()));
+        }
+        if (k == "inp_part_name")
+        {
+            for (const auto &part : model::inp_parts(base / p.at("mesh_file").get<File>()))
+            {
+                list.push_back(part.name);
+            }
         }
         if (k == "surface_index" || k == "related_surface_index" || k == "surf_idx")
         {
@@ -1338,7 +1271,7 @@ namespace morphopt::tui
                 const auto &node = doc.at(level.path);
                 if (node.contains("part_name"))
                 {
-                    for (int i = 0; i < task::surface_count(doc, node.at("part_name")); ++i)
+                    for (int i = 0; i < model::surface_count(doc, node.at("part_name")); ++i)
                     {
                         list.push_back(i);
                     }
@@ -1348,14 +1281,13 @@ namespace morphopt::tui
         if (k.starts_with("surface_name") || k == "set_nodes_name" || k == "elementname" || k == "element_name" ||
             k == "exterior_surface")
         {
-            bool element = k.starts_with("element"), nodes = k == "set_nodes_name";
             list = Json::array();
             if (k == "elementname")
             {
                 list.push_back("");
             }
             auto instance = p.value("instance_name" + (k.starts_with("surface_name") ? k.substr(12) : ""), "");
-            for (const auto &part : doc.at(task::module(doc, "geometry") / "children"))
+            for (const auto &part : doc.at(model::module(doc, "geometry") / "children"))
             {
                 if (k == "exterior_surface" ? part.at("params") != p
                     : p.contains("part_name")
@@ -1365,52 +1297,11 @@ namespace morphopt::tui
                 {
                     continue;
                 }
-                auto type = part.at("params").at("type");
-                if (element)
+                const auto sets =
+                    model::part_sets(part, doc.at(model::module(doc, "updater") / "params" / "geometry"), 0, {}, base);
+                for (const auto &set : sets.for_field(k))
                 {
-                    list.push_back(type == "BoxPart" ? "C3D8" : "C3D4");
-                    if (type == "OffsetBoundaryPart")
-                    {
-                        list.push_back("C3D6");
-                    }
-                }
-                else if (type == "BoxPart" || type == "CADPart")
-                {
-                    list.push_back(nodes ? "all" : "extern");
-                    if (type == "BoxPart")
-                    {
-                        for (auto side : {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"})
-                        {
-                            list.push_back(std::string(nodes ? "nodes_" : "surface_") + side);
-                        }
-                    }
-                    else
-                    {
-                        list.push_back(nodes ? "surface_all" : "part_extern");
-                    }
-                }
-                else
-                {
-                    int i = 0;
-                    for (const auto &item : part.at("children"))
-                    {
-                        if (item.at("kind") == "surface")
-                        {
-                            const auto &settings = item.at("params");
-                            auto prefix = std::format("surface_{}_", i++);
-                            list.push_back(prefix + "All");
-                            if (nodes &&
-                                (settings.at("type") == "bsp_cylinder" || settings.value("fix_end_caps", false)))
-                            {
-                                list.push_back(prefix + "Head");
-                                list.push_back(prefix + "Bottom");
-                            }
-                            if (type == "OffsetBoundaryPart" && i > 1)
-                            {
-                                list.push_back(prefix + "offset");
-                            }
-                        }
-                    }
+                    list.push_back(set);
                 }
             }
         }
@@ -1493,7 +1384,7 @@ namespace morphopt::tui
             else
             {
                 change([&]
-                       { task::rename(doc, parent.back() == "variables" ? "variable" : "step", r.path.back(), ""); });
+                       { model::rename(doc, parent.back() == "variables" ? "variable" : "step", r.path.back(), ""); });
             }
             return;
         }
@@ -1502,59 +1393,16 @@ namespace morphopt::tui
         {
             return;
         }
-        const auto node = items.at(from);
-        const std::string family = node.is_object() && node.contains("children") ? node.value("kind", "") : "";
-        if (offset && !family.empty() && items.at(to).at("kind") != family)
+        const auto &node = items.at(from);
+        if (offset && parent.back() == "children" && items.at(to).at("kind") != node.at("kind"))
         {
             return;
         }
         change(
             [&]
             {
-                if (offset)
-                {
-                    std::swap(items.at(from), items.at(to));
-                    levels.back().cursor += offset;
-                }
-                else
-                {
-                    if (!family.empty() && family != "surface")
-                    {
-                        if (family == "part")
-                        {
-                            for (const auto &child : node.at("children"))
-                            {
-                                if (child.at("kind") == "instance")
-                                {
-                                    task::rename(doc, "instance", child.at("name"), "");
-                                }
-                            }
-                        }
-                        if (family == "part" || family == "material")
-                        {
-                            auto &up = doc.at(task::module(doc, "updater") / "params" /
-                                              (family == "part" ? "geometry" : "materials"));
-                            up.erase(std::remove_if(up.begin(), up.end(), [&](const auto &u)
-                                                    { return u.at(family + "_name") == node.at("name"); }),
-                                     up.end());
-                        }
-                        task::rename(doc, family, node.at("name"), "");
-                    }
-                    items.erase(items.begin() + from);
-                }
-                if (parent.back() == "objective_terms")
-                {
-                    task::reorder_terms(doc.at(parent.parent_pointer()), from, offset ? to : -1);
-                }
-                if (family == "surface")
-                {
-                    int first = 0;
-                    while (first < int(items.size()) && items.at(first).at("kind") == "instance")
-                    {
-                        ++first;
-                    }
-                    task::remap_surfaces(doc, doc.at(parent.parent_pointer()), from - first, offset ? to - first : -1);
-                }
+                model::rearrange(doc, parent, from, offset ? to : -1);
+                levels.back().cursor += offset;
             });
     }
     void Editor::write(SaveMode mode)
@@ -1567,7 +1415,7 @@ namespace morphopt::tui
         }
         auto commit = [this, overview](const File &file)
         {
-            auto next = task::save(doc, base, file);
+            auto next = model::save(doc, base, file);
             if (base != file.parent_path())
             {
                 undo.clear();
@@ -1817,7 +1665,7 @@ namespace morphopt::tui
                 return;
             }
             int next = section;
-            move(next, int(modules.size()));
+            move(next, int(module_count));
             if (next != section)
             {
                 select(next, true);
@@ -1834,7 +1682,7 @@ namespace morphopt::tui
             else if (e == Event::F3 && row.action.empty())
             {
                 const auto key = tail(row.path);
-                if (key == "file" || key == "mesh_file" || key == "path_stl")
+                if (model::asset_field(key))
                 {
                     const auto dir = (base / doc.at(row.path).get<File>()).parent_path();
                     browse(row, doc.at(row.path) != "" && fs::is_directory(dir) ? dir : base);
@@ -1910,7 +1758,7 @@ namespace morphopt::tui
             {
                 nav.push_back(label(tr("  S  生成任务", "  S  Generate task"), teal) | bold);
             }
-            for (int i = 0; !wizard() && i < int(modules.size()); ++i)
+            for (int i = 0; !wizard() && i < int(module_count); ++i)
             {
                 auto name = label((sidebar && section == i ? "› " : "  ") + std::to_string(i + 1) + "  " + heading(i),
                                   section == i ? teal : white);
@@ -1944,11 +1792,11 @@ namespace morphopt::tui
                 }
                 else
                 {
-                    const auto &v = doc.at(r.path);
+                    const bool nested = r.action.empty() && doc.at(r.path).is_structured();
                     lines.push_back(
                         hbox({prefix, label(r.title, white) | size(WIDTH, EQUAL, std::clamp((width - 32) / 2, 15, 32)),
-                              label("  " + (r.value.empty() ? "—" : r.value), v.is_structured() ? blue : amber) | flex,
-                              label(v.is_structured() ? "  › " : "    ", muted)}));
+                              label("  " + (r.value.empty() ? "—" : r.value), nested ? blue : amber) | flex,
+                              label(nested ? "  › " : "    ", muted)}));
                 }
             }
             auto details = rows.empty() ? "" : rows[cursor].help;
@@ -1960,7 +1808,7 @@ namespace morphopt::tui
             {
                 auto key = rows[cursor].path.back();
                 details = key + "    " + details;
-                if (key == "file" || key == "mesh_file" || key == "path_stl")
+                if (model::asset_field(key))
                 {
                     details += tr("F3 浏览文件", "F3 Browse files");
                 }
@@ -1983,7 +1831,7 @@ namespace morphopt::tui
         {
             content.push_back(filler());
         }
-        Element main = vbox(std::move(content)) | flex;
+        Element main = vbox(std::move(content));
         if (inputBox || pick)
         {
             Element dialog;
@@ -2016,7 +1864,7 @@ namespace morphopt::tui
                                    size(WIDTH, EQUAL, multiline && inputBox ? width - 6 : std::min(width - 8, 86)) |
                                    center});
         }
-        return vbox({title, separator() | color(line), main,
+        return vbox({title, separator() | color(line), main | flex,
                      label("  " + (error.empty() ? message : error), error.empty() ? teal : red),
                      hbox({wizard() ? shortcut("S", tr("生成任务", "Generate")) : shortcut("1–8", tr("模块", "Module")),
                            sidebar ? shortcut("↑↓", tr("选择", "Select")) : shortcut("↵", tr("编辑", "Edit")),

@@ -1,5 +1,7 @@
+#include "application/definitions.h"
+#include "model/validation.h"
 #include "definition_editor.h"
-#include "../model/definition.h"
+#include "application/editor_bindings.h"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -453,43 +455,18 @@ namespace morphopt::gui
         connect(buttons, &QDialogButtonBox::accepted, &dialog,
                 [&]
                 {
-                    auto error = [&](const QString &message)
-                    { QMessageBox::warning(&dialog, t("Inconsistent parameters", "参数不一致"), message); };
                     for (const QJsonValue param : parameters)
                     {
                         const auto key = param["key"].toString();
-                        auto v = value(fields.value(key));
-                        if (!v.isValid() || v.toString().trimmed().isEmpty())
-                        {
-                            error(t("Select %1.", "请选择%1。").arg(label(param["label"])));
-                            return;
-                        }
-                        values[key] = QJsonValue::fromVariant(v);
+                        values[key] = QJsonValue::fromVariant(value(fields.value(key)));
                     }
-                    if (jacobian)
+                    const auto error =
+                        model::snippet_issue(fromQt(m_document), fromQt(snippet), fromQt(values), m_chinese);
+                    if (!error.empty())
                     {
-                        const auto point = values.value("reference_point_name").toString();
-                        const auto force = values.value("force_load_name").toString();
-                        const auto moment = values.value("moment_load_name").toString();
-                        if (!names(m_document, "ReferencePoint").contains(point) ||
-                            !names(m_document, "ConcentratedForce").contains(force) ||
-                            !names(m_document, "ConcentratedMoment").contains(moment))
-                        {
-                            error(t("Choose a reference point, concentrated force and concentrated moment defined in "
-                                    "this model.",
-                                    "雅可比模板必须选择当前模型中已定义的参考点、集中力和集中力矩。"));
-                            return;
-                        }
-                        for (const QJsonValue load :
-                             get(m_document, section(m_document, "loads") + "/children").toArray())
-                        {
-                            if ((load["name"] == force || load["name"] == moment) && load["params"]["rp_name"] != point)
-                            {
-                                error(t("The force and moment must use the selected reference point.",
-                                        "集中力、集中力矩和所选参考点必须完全一致，当前选择不能插入。"));
-                                return;
-                            }
-                        }
+                        QMessageBox::warning(&dialog, t("Inconsistent parameters", "参数不一致"),
+                                             QString::fromStdString(error));
+                        return;
                     }
                     dialog.accept();
                 });
@@ -509,7 +486,7 @@ namespace morphopt::gui
                                   v.isString() ? quote(v.toString()) : QString::number(v.toInt()));
         }
         QString source;
-        if ((body.trimmed().isEmpty() && QRegularExpression("^[A-Za-z_][A-Za-z0-9_]*$").match(function).hasMatch()) ||
+        if ((body.trimmed().isEmpty() && model::valid_identifier(function.toStdString())) ||
             (function == "evaluate" && body == initialScript()))
         {
             snippetSource.replace("{states}", "states");

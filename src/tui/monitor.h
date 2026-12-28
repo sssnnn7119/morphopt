@@ -23,7 +23,8 @@ namespace morphopt::tui
     {
         std::filesystem::path path, output;
         std::optional<Page> page;
-        std::string device = "cpu", workers, iterations = "1";
+        [[nodiscard]] model::RunDevices run_devices() const;
+        std::string device, workers, iterations = "0";
         bool create = false, edit = false, attach = false, snapshot = false, chinese = true;
     };
 
@@ -86,7 +87,14 @@ namespace morphopt::tui
         std::unique_ptr<Job> m_job;
         std::unique_ptr<Editor> m_editor;
         std::filesystem::path m_request;
-        std::string m_run_path;
+        model::RunDevices m_devices;
+        std::string m_task_output;
+        struct RunForm
+        {
+            model::RunDevices devices;
+            std::string steps, threads, path;
+            int path_row() const { return 3 + devices.count(); }
+        } m_run;
         bool m_has_cad = false;
         bool m_fork = false;
         std::string m_console, m_error;
@@ -107,6 +115,7 @@ namespace morphopt::tui
         void open(const std::filesystem::path &path);
         void browse(const std::filesystem::path &path);
         void start(bool check);
+        void edit_run(const ftxui::Event &event);
         void read_history();
         void read_log();
         void select(Page page);

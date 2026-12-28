@@ -1,5 +1,4 @@
 #include "main_window.h"
-#include "model/quickstart.h"
 #include "postprocess/component_export.h"
 #include "postprocess/fea_archive.h"
 #include "visualization/cad.h"
@@ -92,14 +91,7 @@ int main(int argc, char **argv)
         const auto args = app.arguments().mid(2);
         try
         {
-            if (args.size() == 3 && args[0] == "quickstart")
-            {
-                const auto options = QJsonDocument::fromJson(args[2].toUtf8()).object();
-                const auto task = morphopt::gui::definition::quickDocument(options, args[1] == "zh");
-                const auto json = QJsonDocument(task).toJson(QJsonDocument::Compact);
-                std::fwrite(json.constData(), 1, json.size(), stdout);
-            }
-            else if (args.size() == 3 && (args[0] == "preview" || args[0] == "cad-step"))
+            if (args.size() == 3 && (args[0] == "preview" || args[0] == "cad-step"))
             {
                 morphopt::gui::runCadWorker(args[0], args[1], args[2]);
             }

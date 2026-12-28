@@ -1,7 +1,9 @@
 #include "definition_editor.h"
-#include "../model/definition.h"
+#include "application/editor_bindings.h"
+#include "application/definitions.h"
 #include "codesign/offset_limits.h"
 
+#include <algorithm>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -20,37 +22,6 @@ namespace morphopt::gui
 
     namespace
     {
-        QStringList targetPaths(const QJsonObject &document, bool material, const QString &current = {})
-        {
-            QStringList paths;
-            const QString group = material ? "materials" : "geometry", key = material ? "material_name" : "part_name";
-            const auto root = section(document, group) + "/children";
-            const auto items = get(document, root).toArray();
-            const auto configs = get(document, section(document, "updater") + "/params/" + group).toArray();
-            for (int i = 0; i < items.size(); ++i)
-            {
-                const auto type = typeName(items.at(i).toObject());
-                if (material ? type != "SIMP_BSPFieldMaterials" : !type.endsWith("BoundaryPart"))
-                {
-                    continue;
-                }
-                const auto name = items.at(i)["name"].toString();
-                bool used = false;
-                for (const QJsonValue config : configs)
-                {
-                    if (config[key] == name && name != current)
-                    {
-                        used = true;
-                    }
-                }
-                if (!used)
-                {
-                    paths.append(child(root, QString::number(i)));
-                }
-            }
-            return paths;
-        }
-
         QJsonObject targetPart(const QJsonObject &doc, const QString &target)
         {
             for (const QJsonValue entry : get(doc, section(doc, "geometry") + "/children").toArray())
@@ -73,13 +44,13 @@ namespace morphopt::gui
         }
     }
 
-    void DefinitionEditor::addUpdater(const QString &target, bool material)
+    void DefinitionEditor::addUpdater(const QString &target)
     {
+        const auto node = get(m_document, target).toObject();
+        const bool material = node["kind"] == "material";
         const auto path = section(m_document, "updater") + (material ? "/params/materials" : "/params/geometry");
         auto configs = get(m_document, path).toArray();
-        auto config = updaterDefaults(material, targetPart(m_document, target));
-        config[material ? "material_name" : "part_name"] = target;
-        configs.append(config);
+        configs.append(toQt(model::updater(fromQt(node))));
         commit(put(m_document, path, configs), t("Add updater", "添加优化器"),
                child(path, QString::number(configs.size() - 1)));
     }
@@ -90,8 +61,7 @@ namespace morphopt::gui
         {
             for (const auto &path : targetPaths(m_document, material))
             {
-                auto target = get(m_document, path + "/name").toString();
-                menu->addAction(titleFor(path), this, [this, target, material] { addUpdater(target, material); });
+                menu->addAction(titleFor(path), this, [this, path] { addUpdater(path); });
             }
         }
         if (menu->isEmpty())
@@ -100,46 +70,35 @@ namespace morphopt::gui
         }
     }
 
-    void DefinitionEditor::updaterOptions(QMenu *menu, const QString &path, bool material)
+    void DefinitionEditor::updaterOptions(QMenu *menu, const QString &path)
     {
         const auto key = path.section('/', -1);
         const auto family = familyOf(key);
         const auto rules = key == "symmetry_constraints";
         const auto part = targetPart(m_document, get(m_document, path.section('/', 0, -2) + "/part_name").toString());
         const auto types = surfaceTypes(part);
-        const auto append = [this, path, family, count = types.size()](const QStringList &names, const QString &title)
+        const auto append = [this, path, count = types.size()](const QStringList &names, const QString &title)
         {
             auto terms = get(m_document, path).toArray();
             const auto first = terms.size();
             for (const auto &type : names)
             {
-                terms.append(updaterItem(family, type, count));
+                terms.append(toQt(model::term(type.toStdString(), count)));
             }
             commit(put(m_document, path, terms), title, child(path, QString::number(first)));
         };
-        QStringList missing;
-        if (key == "constraints" && !material && typeName(part) == "OffsetBoundaryPart")
+        const auto config = get(m_document, path.section('/', 0, -2)).toObject();
+        const auto options = strings(model::term_options(fromQt(m_document), fromQt(config), family.toStdString()));
+        const auto offset = strings(model::offset_penalties);
+        if (std::ranges::all_of(offset, [&](const QString &type) { return options.contains(type); }))
         {
-            missing = missingOffsetPenalties(get(m_document, path).toArray());
-            if (missing == offsetPenalties)
-            {
-                const auto caption = t("Add both offset constraints", "补齐两项偏置约束");
-                menu->addAction(caption, this, [append, caption] { append(offsetPenalties, caption); });
-                menu->addSeparator();
-            }
+            const auto caption = t("Add both offset constraints", "补齐两项偏置约束");
+            menu->addAction(caption, this, [append, caption, offset] { append(offset, caption); });
+            menu->addSeparator();
         }
-        for (const QJsonValue name : spec("ordered", family)["keys"].toArray())
+        for (const auto &type : options)
         {
-            const auto type = name.toString();
             const auto meta = spec(family, type);
-            const bool density =
-                QStringList{"Sensitivity", "QuadraticSensitivity", "DensityFieldMinimize", "MinValue", "MaxValue",
-                            "VolFrac"}
-                    .contains(type);
-            if ((offsetPenalties.contains(type) && !missing.contains(type)) || (!rules && density != material))
-            {
-                continue;
-            }
             const auto title = label(meta["label"]) + " [" + meta["class"].toString(type) + "]";
             menu->addAction(title, this,
                             [=, this]
@@ -230,15 +189,14 @@ namespace morphopt::gui
                         if (index >= 0)
                         {
                             const auto name = choose->itemData(index).toString();
-                            auto next = get(m_document, path).toObject();
-                            next[fieldName] = name;
-                            if (!material)
+                            if (material)
                             {
-                                next["constraints"] =
-                                    retargetPenalties(next.value("constraints").toArray(),
-                                                      targetPart(m_document, current), targetPart(m_document, name));
+                                change(path + "/material_name", name, true);
+                                return;
                             }
-                            change(path, next, true);
+                            auto next = fromQt(get(m_document, path).toObject());
+                            model::retarget(fromQt(m_document), next, name.toStdString());
+                            change(path, toQt(next), true);
                         }
                     });
             form->addRow(material ? t("Target material", "目标材料") : t("target Part", "目标 Part"), choose);
@@ -254,13 +212,9 @@ namespace morphopt::gui
             stack->setContentsMargins(0, 0, 0, 0);
             auto *chooser = new QComboBox;
             chooser->setObjectName("update_strategy");
-            for (const QJsonValue entry : spec("ordered", "strategy")["keys"].toArray())
+            for (const auto &id : strings(model::term_options(fromQt(m_document), fromQt(config.toObject()), "strategy")))
             {
-                const auto id = entry.toString();
-                if (!material || id == "FixedUpdate")
-                {
-                    chooser->addItem(label(spec("strategy", id)["label"]), id);
-                }
+                chooser->addItem(label(spec("strategy", id)["label"]), id);
             }
             auto strategy =
                 config["update_strategy"]["type"].toString(material ? "FixedUpdate" : "AdaptiveShapeUpdate");
@@ -295,7 +249,7 @@ namespace morphopt::gui
                                    : key == "constraints" ? t("Penalty constraints", "罚函数约束")
                                                           : t("Objective functions", "目标函数"),
                                    list);
-        updaterOptions(options, target, material);
+        updaterOptions(options, target);
         const auto terms = config[key].toArray();
         const auto part = targetPart(m_document, config["part_name"].toString());
         const auto types = surfaceTypes(part);

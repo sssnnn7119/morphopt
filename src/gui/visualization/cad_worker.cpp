@@ -1,3 +1,4 @@
+#include "model/assets.h"
 #include "cad.h"
 
 #include "inp.h"
@@ -140,8 +141,7 @@ namespace morphopt::gui
                     }
                     const auto bytes = p.contains("file")
                                            ? readFile(p["file"].toString())
-                                           : QByteArray::fromBase64(p["data"].toString().toLatin1(),
-                                                                    QByteArray::AbortOnBase64DecodingErrors);
+                                           : QByteArray::fromStdString(model::decode_step(p["data"].toString().toStdString()));
                     QTemporaryFile step(QDir::temp().filePath("morphopt-XXXXXX.step"));
                     if (bytes.isEmpty() || !step.open() || step.write(bytes) != bytes.size() || !step.flush())
                     {

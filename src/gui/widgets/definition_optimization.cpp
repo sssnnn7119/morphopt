@@ -1,5 +1,7 @@
 #include "definition_editor.h"
-#include "../model/definition.h"
+#include "model/run_devices.h"
+#include "application/editor_bindings.h"
+#include "application/definitions.h"
 
 #include <QAction>
 #include <QCheckBox>
@@ -117,7 +119,7 @@ namespace morphopt::gui
             workers.append(m_device);
         }
         count->setText(QString::number(workers.size()));
-        constexpr int maxWorkers = 4096;
+        constexpr int maxWorkers = model::RunDevices::max_workers;
         count->setAccessibleName(t("Worker count (1–%1)", "工作线程数（1–%1）").arg(maxWorkers));
         count->setToolTip(count->accessibleName());
         form->addRow(t("Worker count", "工作线程数"), count);
@@ -150,7 +152,7 @@ namespace morphopt::gui
                 [this, count, devices](const QString &text)
                 {
                     const int size = text.toInt();
-                    const bool valid = size >= 1 && size <= maxWorkers;
+                    const bool valid = model::RunDevices::valid_count(size);
                     devices->setEnabled(valid);
                     setInputValid(count, valid);
                 });
@@ -601,28 +603,8 @@ namespace morphopt::gui
                                 [=, this]
                                 {
                                     auto terms = get(m_document, termPath).toArray();
-                                    QJsonObject term{{"reference_point_name", points.value(0)},
-                                                     {"type", "displacement"},
-                                                     {"step_name", cases.value(0)},
-                                                     {"component", "ux"}};
-                                    if (kind == "workspace")
-                                    {
-                                        term = {{"type", "workspace"},       {"weight", 1.},
-                                                {"kind", "workspace_plane"}, {"reference_point_name", points.value(0)},
-                                                {"gauss_order", 2},          {"normalization", 1.},
-                                                {"inputs", QJsonArray{}},    {"case_names", QJsonArray{}}};
-                                    }
-                                    else if (kind == "metric")
-                                    {
-                                        term["name"] = "";
-                                    }
-                                    else
-                                    {
-                                        term["weight"] = 1.;
-                                        term["direction"] = "target";
-                                        term["target"] = 0.;
-                                    }
-                                    terms.append(term);
+                                    terms.append(definition::toQt(model::response(
+                                        kind.toStdString(), points.value(0).toStdString(), cases.value(0).toStdString())));
                                     auto doc = put(m_document, termPath, terms);
                                     const auto id = QString::number(terms.size() - 1);
                                     if (!metric)

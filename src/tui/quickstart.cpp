@@ -1,21 +1,12 @@
 #include "editor.h"
-#include "utils/platform.h"
-#include "job.h"
-#include <thread>
+#include "model/quickstart.h"
+
 #include <map>
-#include <chrono>
 
 namespace morphopt::tui
 {
-    namespace fs = std::filesystem;
     namespace
     {
-        fs::path wizard_program()
-        {
-            const auto self = detail::executable();
-            return self.parent_path() / fs::path("morphopt-ui").replace_extension(self.extension());
-        }
-
         Json layer()
         {
             return {
@@ -60,12 +51,6 @@ namespace morphopt::tui
         }
 
     }
-    bool Editor::has_quickstart()
-    {
-        static const bool available = fs::is_regular_file(wizard_program());
-        return available;
-    }
-
     void Editor::quickstart()
     {
         choosing = true;
@@ -85,27 +70,9 @@ namespace morphopt::tui
         return key == "layers" ? layer() : goal(doc.at("quickstart").at("method") == "simp");
     }
 
-    // The desktop worker owns the parametric generator. It runs with QCoreApplication
-    // and returns an ordinary task, without creating a window or initializing VTK.
     void Editor::generate()
     {
-        const auto &options = doc.at("quickstart");
-        Job builder({"--worker", "quickstart", zh ? "zh" : "en", options.dump(-1, ' ', true)}, wizard_program());
-        std::string output;
-        for (;;)
-        {
-            if (const auto status = builder.poll(output))
-            {
-                if (*status)
-                {
-                    throw std::runtime_error(output.empty() ? tr("生成任务失败", "Task generation failed") : output);
-                }
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        auto result = Json::parse(output);
-        task::module(result, "geometry");
+        auto result = model::quick_document(doc.at("quickstart"), zh);
         change(
             [&]
             {
@@ -113,34 +80,6 @@ namespace morphopt::tui
                 select(0);
             });
         message = tr("已生成任务 · U 返回快速开始", "Task generated · U returns to quick start");
-    }
-
-    // Shared channels represent one actuator input, even across different layers.
-    void Editor::sync_pressures()
-    {
-        auto &options = doc.at("quickstart");
-        if (options.at("method") == "simp")
-        {
-            return;
-        }
-        for (auto &objective : options.at("objectives"))
-        {
-            auto &current = objective.at("pressures_kpa");
-            Json pressures = Json::object();
-            for (const auto &row : options.at("layers"))
-            {
-                for (const auto &value : row.at("pressure_channels"))
-                {
-                    if (!value.is_number_integer() || value < 1)
-                    {
-                        throw std::invalid_argument("Pressure channels must be positive integers");
-                    }
-                    auto key = value.dump();
-                    pressures[key] = current.value(key, 0.);
-                }
-            }
-            current = std::move(pressures);
-        }
     }
 
     void Editor::set_option(const Path &path, const Json &next)

@@ -1,3 +1,4 @@
+#include "model/task_io.h"
 #include "monitor.h"
 #include "utils/platform.h"
 
@@ -16,25 +17,19 @@ namespace morphopt::tui
     {
         constexpr std::size_t log_limit = 128 * 1024;
 
-        bool archive(const fs::path &root)
-        {
-            return fs::is_regular_file(root / "log/history_record.csv") ||
-                   fs::is_regular_file(root / "log/morphopt.log") ||
-                   fs::is_regular_file(root / "scripts/MAIN_SCRIPT_FOR_RESTART.morph");
-        }
     }
 
-    Monitor::Monitor(Options options) : m_options(std::move(options))
+    Monitor::Monitor(Options options) : m_options(std::move(options)), m_devices(m_options.run_devices())
     {
         const auto path = m_options.path.empty() ? fs::current_path() : fs::absolute(m_options.path);
-        if (m_options.attach && !archive(path))
+        if (m_options.attach && !model::is_archive(path))
         {
             throw std::invalid_argument("Expected a MorphOpt result directory: " + utf8(path));
         }
         if (m_options.create)
         {
             browse(path);
-            m_editor = std::make_unique<Editor>(m_options.chinese, m_directory);
+            m_editor = std::make_unique<Editor>(m_options.chinese, m_devices, m_directory);
             return;
         }
         open(path);
@@ -44,7 +39,7 @@ namespace morphopt::tui
             {
                 throw std::invalid_argument("Select a task file to edit");
             }
-            m_editor = std::make_unique<Editor>(m_options.chinese, m_directory, m_task, !m_result.empty());
+            m_editor = std::make_unique<Editor>(m_options.chinese, m_devices, m_directory, m_task, !m_result.empty());
         }
         if (m_options.page)
         {
@@ -73,22 +68,24 @@ namespace morphopt::tui
     void Monitor::open(const fs::path &path)
     {
         const bool result = fs::is_directory(path);
-        if (result && !archive(path))
+        if (result && !model::is_archive(path))
         {
             return browse(path);
         }
-        const fs::path task = result ? path / "scripts/MAIN_SCRIPT_FOR_RESTART.morph" : path;
+        const fs::path task = result ? model::archived_task(path) : path;
         std::vector<TaskSection> sections;
         bool hasCad = false;
+        std::string output;
         if (fs::is_regular_file(task) && task.extension() == ".morph")
         {
             try
             {
-                const auto doc = Json::parse(std::ifstream(task));
+                const auto doc = model::read(task);
                 sections = describe_task(doc);
-                hasCad = !task::cad_parts(doc).empty();
+                output = doc.value("result_folder", "");
+                hasCad = !model::cad_parts(doc).empty();
             }
-            catch (const Json::exception &error)
+            catch (const std::exception &error)
             {
                 if (!result)
                 {
@@ -107,6 +104,18 @@ namespace morphopt::tui
         m_directory = path.parent_path();
         m_task = sections.empty() ? fs::path{} : task;
         m_sections = std::move(sections);
+        m_task_output = m_options.output.empty() ? std::move(output) : utf8(m_options.output);
+        if (result && !m_options.attach && m_options.device.empty())
+        {
+            if (auto previous = model::RunDevices::from_log(path))
+            {
+                if (!m_options.workers.empty())
+                {
+                    previous->workers = m_devices.workers;
+                }
+                m_devices = std::move(*previous);
+            }
+        }
         m_has_cad = hasCad;
         m_section = 0;
         m_result = result ? path : fs::path{};
@@ -126,52 +135,6 @@ namespace morphopt::tui
     bool Monitor::can_run() const
     {
         return !m_options.attach && !m_job && !m_task.empty() && (m_result.empty() || last() >= 0);
-    }
-
-    void Monitor::start(bool check)
-    {
-        std::vector<std::string> args;
-        if (check)
-        {
-            args = {"check", utf8(m_task)};
-        }
-        else
-        {
-            args = m_result.empty() ? std::vector<std::string>{"run", utf8(m_task)}
-                                    : std::vector<std::string>{"resume", utf8(m_result)};
-            args.insert(args.end(), {"--device", m_options.device});
-            if (!m_options.workers.empty())
-            {
-                args.insert(args.end(), {"--solver-devices", m_options.workers});
-            }
-            if (m_options.iterations != "0")
-            {
-                args.insert(args.end(), {"--iterations", m_options.iterations});
-            }
-            if (!m_result.empty())
-            {
-                if (!m_run_path.empty())
-                {
-                    args.insert(args.end(), {"--start-step", m_run_path});
-                }
-                if (m_fork)
-                {
-                    args.push_back("--keep-original");
-                }
-            }
-            else if (!m_run_path.empty())
-            {
-                args.insert(args.end(), {"--output", m_run_path});
-            }
-        }
-        m_job = std::make_unique<Job>(args);
-        m_announced = false;
-        m_panel = Panel::none;
-        m_status = check ? Status::checking : Status::running;
-        m_console.clear();
-        m_follow = m_tail = true;
-        m_log_source = check ? 2 : 0;
-        select(check ? Page::logs : Page::overview);
     }
 
     void Monitor::read_history()
@@ -409,10 +372,10 @@ namespace morphopt::tui
         }
         if (!m_options.attach && !m_job)
         {
-            if ((key == "n" || (key == "w" && Editor::has_quickstart())) &&
+            if ((key == "n" || key == "w") &&
                 (m_panel == Panel::none || m_panel == Panel::files))
             {
-                m_editor = std::make_unique<Editor>(m_options.chinese, m_directory);
+                m_editor = std::make_unique<Editor>(m_options.chinese, m_devices, m_directory);
                 if (key == "w")
                 {
                     m_editor->quickstart();
@@ -421,9 +384,10 @@ namespace morphopt::tui
             }
             if ((key == "d" || (key == "x" && has_tools())) && m_panel == Panel::none && !m_task.empty())
             {
-                const auto archived = m_result / "scripts/MAIN_SCRIPT_FOR_RESTART.morph";
+                const auto archived = model::archived_task(m_result);
                 const auto &definition = !m_result.empty() && fs::is_regular_file(archived) ? archived : m_task;
-                auto editor = std::make_unique<Editor>(m_options.chinese, m_directory, definition, !m_result.empty());
+                auto editor =
+                    std::make_unique<Editor>(m_options.chinese, m_devices, m_directory, definition, !m_result.empty());
                 if (key == "x")
                 {
                     editor->tools(m_result, last() < 0 ? 0 : int(number(m_row, 0)));
@@ -467,57 +431,7 @@ namespace morphopt::tui
             }
             else if (m_panel == Panel::run)
             {
-                std::array fields{&m_options.iterations, &m_options.device, &m_options.workers, &m_run_path};
-                auto &value = *fields[m_edit];
-                if (e == Event::Tab || e == Event::ArrowUp || e == Event::ArrowDown || e == Event::TabReverse)
-                {
-                    m_edit = (m_edit + (delta < 0 || e == Event::TabReverse ? 3 : 1)) % 4;
-                    m_replace = true;
-                }
-                else if (key == "f" && !m_result.empty())
-                {
-                    m_fork = !m_fork;
-                }
-                else if (e == Event::Backspace && !value.empty())
-                {
-                    do
-                    {
-                        unsigned char c = value.back();
-                        value.pop_back();
-                        if ((c & 0xc0) != 0x80)
-                        {
-                            break;
-                        }
-                    } while (!value.empty());
-                    m_replace = false;
-                }
-                else if (e == Event::Return)
-                {
-                    if (m_options.iterations.empty() || m_options.device.empty())
-                    {
-                        m_error = tr("请填写步数和设备", "Enter steps and device");
-                    }
-                    else if (can_run())
-                    {
-                        start(false);
-                    }
-                }
-                else if (e.is_character() &&
-                         ((m_edit == 3 && m_result.empty()) ||
-                          (key.size() == 1 && (std::isdigit((unsigned char)key[0]) ||
-                                               ((m_edit == 1 || m_edit == 2) &&
-                                                (std::isalpha((unsigned char)key[0]) || key == ":" || key == ","))))))
-                {
-                    if (m_replace)
-                    {
-                        value.clear();
-                    }
-                    m_replace = false;
-                    if (m_edit == 3 || value.size() < (m_edit ? 40u : 9u))
-                    {
-                        value += e.character();
-                    }
-                }
+                edit_run(e);
             }
             else if (e == Event::Return || key == "y" || (m_panel == Panel::help && key == "?"))
             {
@@ -591,7 +505,8 @@ namespace morphopt::tui
         {
             m_edit = 0;
             m_replace = true;
-            m_run_path = m_result.empty() ? utf8(m_options.output) : "";
+            m_run = {m_devices, m_options.iterations, std::to_string(m_devices.count()),
+                     m_result.empty() ? m_task_output : ""};
             m_fork = false;
             m_panel = Panel::run;
         }

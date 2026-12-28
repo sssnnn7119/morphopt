@@ -44,19 +44,6 @@ namespace morphopt
         Json m_document;                   ///< Device-independent task definition.
         std::filesystem::path m_directory; ///< Base directory for task-relative files.
 
-        /// Runtime sections and the portable restart definition with its assets.
-        struct PreparedTask
-        {
-            Json m_nodes;      ///< Root sections indexed by kind, with resolved model paths and scripts.
-            History m_history; ///< Restart document and assets, empty for compiled objectives.
-        };
-
-        /// Resolve runtime paths and archive external and embedded resources in declaration order.
-        ///
-        /// @param[in] p_compiled Skip the task objective and restart document for a C++ objective.
-        /// @return Runtime sections and the archive for this parse.
-        [[nodiscard]] PreparedTask prepare_assets(bool p_compiled) const;
-
         /// Read the embedded bytes or external file of a CAD import.
         /// @param[in] p_params StepImport parameters with a resolved file or base64 data.
         /// @return Raw STEP bytes.

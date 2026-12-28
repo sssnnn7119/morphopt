@@ -330,9 +330,10 @@ namespace morphopt::tui
         {
             sections.push_back(separator());
             sections.push_back(label(tr(" 下次运行", " Next run"), blue));
-            sections.push_back(label(" " + m_options.device));
+            sections.push_back(label(" " + m_devices.main + " · " + std::to_string(m_devices.count()) +
+                                     tr(" 个求解线程", m_devices.count() == 1 ? " worker" : " workers")));
             const auto &steps = m_options.iterations;
-            sections.push_back(label(" " + (steps == "0" ? tr("不限步数", "Unlimited")
+            sections.push_back(label(" " + (steps == "0" ? tr("持续计算", "Continuous")
                                                          : steps + tr(" 步", steps == "1" ? " step" : " steps"))));
         }
         auto nav = panel(title, vbox(std::move(sections)));
@@ -395,7 +396,7 @@ namespace morphopt::tui
                                scrolling(std::move(lines), m_file), separator(),
                                hbox({shortcut("↑↓", tr("选择", "Select")), shortcut("Enter", tr("打开", "Open")),
                                      m_options.attach ? text("") : shortcut("N", tr("新建", "New")),
-                                     !m_options.attach && Editor::has_quickstart()
+                                     !m_options.attach
                                          ? shortcut("W", tr("快速开始", "Quick start"))
                                          : text(""),
                                      shortcut("←", tr("上级目录", "Parent")),
@@ -408,25 +409,39 @@ namespace morphopt::tui
         {
             caption = m_result.empty() ? tr("开始优化", "Run optimization")
                                        : tr("从上次保存的迭代续算", "Resume last checkpoint");
-            const std::array names = {
-                tr("新增步数", "Additional steps"), tr("主设备", "Device"), tr("求解设备", "Solver devices"),
-                m_result.empty() ? tr("输出目录", "Output directory") : tr("起始步（空为最新）", "Step (blank=last)")};
-            const std::array values = {m_options.iterations, m_options.device, m_options.workers, m_run_path};
-            for (int i = 0; i < 4; ++i)
+            Elements fields;
+            auto row = [&](const std::string &title, const std::string &value)
             {
-                lines.push_back(hbox({label(" " + names[i], muted) | size(WIDTH, EQUAL, 20),
-                                      label(" " + values[i] + (i == m_edit ? "▏" : "")) | flex |
-                                          bgcolor(i == m_edit ? line : background)}));
+                const bool active = int(fields.size()) == m_edit;
+                Element content = label(" " + value);
+                if (active)
+                {
+                    content = hbox({content, label("▏", teal) | focus}) | xframe;
+                }
+                fields.push_back(hbox({label(" " + title, active ? teal : muted) | size(WIDTH, EQUAL, 21),
+                                       content | flex | bgcolor(active ? line : background)}));
+            };
+            row(tr("新增步数", "Additional steps"),
+                m_run.steps == "0" ? tr("0 · 持续计算", "0 · Continuous") : m_run.steps);
+            row(tr("主设备", "Main device"), m_run.devices.main);
+            row(tr("工作线程数", "Worker count"), m_run.threads);
+            for (int i = 0; i < m_run.devices.count(); ++i)
+            {
+                row(tr("求解设备 · 线程 ", "Solver worker ") + std::to_string(i + 1), m_run.devices.worker(i));
             }
+            row(m_result.empty() ? tr("输出目录", "Output directory") : tr("起始步（空为最新）", "Step (blank=last)"),
+                m_run.path);
+            const int visible = std::min(int(fields.size()), 9);
+            lines.push_back(scrolling(std::move(fields), m_edit, false) | size(HEIGHT, EQUAL, visible));
             if (!m_result.empty())
             {
                 lines.push_back(shortcut("F", m_fork ? tr("保留原结果 · 新目录续算", "Keep original · branch run")
                                                      : tr("原目录续算", "Resume in place")));
             }
-            lines.push_back(label(tr(" 0 持续计算。求解设备可留空或用逗号分隔。",
-                                     " 0 runs continuously. Workers: empty or comma-separated."),
+            lines.push_back(label(tr(" 每个线程可选择 cpu、cuda 或 cuda:N。新增线程默认使用 CPU。",
+                                     " Devices: cpu, cuda or cuda:N. New workers use CPU."),
                                   muted));
-            lines.push_back(shortcut("Tab", tr("切换输入框，直接键入替换原值", "Next field. Type to replace.")));
+            lines.push_back(shortcut("Tab / ↑↓", tr("切换输入框，直接键入替换原值", "Next field. Type to replace.")));
         }
         else if (m_panel == Panel::help)
         {
@@ -443,7 +458,7 @@ namespace morphopt::tui
                      shortcut("S", tr("保存当前步后停止", "Stop after checkpoint")),
                      shortcut("E", tr("English", "中文")),
                      shortcut("Q", tr("退出，保留后台任务", "Quit and detach"))};
-            if (!m_options.attach && Editor::has_quickstart())
+            if (!m_options.attach)
             {
                 lines.push_back(shortcut("W", tr("快速开始向导", "Quick start wizard")));
             }
@@ -458,7 +473,8 @@ namespace morphopt::tui
         }
         lines.push_back(separator());
         lines.push_back(hbox({shortcut("Enter", tr("确定", "Confirm")), shortcut("Esc", tr("取消", "Cancel"))}));
-        return panel(caption, vbox(std::move(lines))) | size(WIDTH, EQUAL, std::min(width - 4, 64)) | center;
+        return panel(caption, vbox(std::move(lines))) |
+               size(WIDTH, EQUAL, std::min(width - 4, m_panel == Panel::run ? 82 : 64)) | center;
     }
 
     Element Monitor::render(int width, int height) const
@@ -502,7 +518,7 @@ namespace morphopt::tui
             if (!m_options.attach)
             {
                 actions.push_back(shortcut("N", tr("新建", "New")));
-                if (Editor::has_quickstart() && (m_task.empty() || width >= 110))
+                if (m_task.empty() || width >= 110)
                 {
                     actions.push_back(shortcut("W", tr("快速开始", "Quick start")));
                 }

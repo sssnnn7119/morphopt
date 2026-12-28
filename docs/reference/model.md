@@ -1,6 +1,6 @@
 # 任务结构与模型参数
 
-[接口参考](README.md) · [模型与工况](../guide/model.md) · [TaskParser](../../src/kernel/optcore/task_parser.cpp) · [桌面字段定义](../../src/gui/model/definitions.json)
+[接口参考](README.md) · [模型与工况](../guide/model.md) · [TaskParser](../../src/kernel/optcore/task_parser.cpp) · [任务字段定义](../../src/model/definitions.json)
 
 ## 任务文档
 

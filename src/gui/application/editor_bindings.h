@@ -16,14 +16,9 @@ namespace morphopt::gui::definition
     QJsonObject spec(const QString &family, const QString &type);
     QJsonObject defaults(const QString &family, const QString &type, const QString &model = {}, bool fromFile = false);
     QString typeName(const QJsonObject &node);
+    QStringList targetPaths(const QJsonObject &document, bool material, const QString &current = {});
     QStringList surfaceTypes(const QJsonObject &part);
     QJsonValue distanceMatrix(const QJsonValue &value, int count);
-    QJsonObject updaterItem(const QString &family, const QString &type, int count = 0);
-    QJsonObject updaterDefaults(bool material, const QJsonObject &part);
-    inline const QStringList offsetPenalties{"InwardCurvatureRadius", "OffsetSurfaceMinThickness"};
-    QStringList missingOffsetPenalties(const QJsonArray &terms);
-    /// Adapt surface-indexed and offset-specific penalties to a new geometry target.
-    QJsonArray retargetPenalties(QJsonArray terms, const QJsonObject &from, const QJsonObject &to);
     QJsonObject node(const QString &kind, const QString &name, const QString &type = {});
     QStringList names(const QJsonObject &document, const QString &family);
     inline const QStringList displacementComponents{"ux", "uy", "uz", "rx", "ry", "rz"};
@@ -31,8 +26,6 @@ namespace morphopt::gui::definition
     QStringList objectiveNames(const QJsonValue &params);
     /// Preview automatic metrics from variable references in the editor's text.
     QStringList objectiveMetrics(const QString &expression, const QStringList &names);
-    /// Rename or clear only variable references, leaving function calls and numbers intact.
-    void replaceObjectiveReference(QString &expression, const QString &before, const QString &after);
     struct BoundarySurface
     {
         QJsonObject params;
@@ -62,13 +55,6 @@ namespace morphopt::gui::definition
         QString argument;
         QString indentation;
         int line = 0;
-        struct Literal
-        {
-            QString value;
-            qsizetype start;
-            qsizetype end;
-        };
-        QList<Literal> literals;
     };
     /// Inspect a Python objective without importing it. Line numbers start at one.
     Callback inspectCallback(const QString &source, const QString &function, int cursor = 0);
@@ -77,24 +63,11 @@ namespace morphopt::gui::definition
     QJsonArray loadDefaults(const QString &type, QJsonArray values = {});
     QJsonObject amplitudes(const QJsonObject &document);
     /// Reconcile loads with the sets registered by a boundary part after a geometry edit.
-    QJsonObject syncBoundarySets(QJsonObject document, const QString &partPath, const QList<int> &oldToNew = {},
-                                 const QString &base = {});
-    /// Update indexed symmetry rules, distance matrices and set references after a surface edit.
-    QJsonObject remapSurfaces(QJsonObject document, const QString &partPath, int from = -1, int to = -1,
-                              const QString &base = {});
-    QJsonObject removeComponentReferences(QJsonObject document, const QJsonObject &item);
+    QJsonObject syncBoundarySets(QJsonObject document, const QString &partPath, const QString &base);
+    QJsonObject bindEditorState(const QJsonObject &document, QStringList &order);
     QJsonObject rename(const QJsonObject &document, const QString &family, const QString &before, const QString &after);
-    struct CaseReferences
-    {
-        QStringList affected;
-        QSet<QString> retained;
-        QSet<QString> candidates;
-        QSet<QString> owners;
-    };
-    /// Separate references of the edited terms from cases still used by other terms or solver groups.
-    CaseReferences caseReferences(const QJsonObject &document, const QString &termPath, const QString &name = {});
     /// Return a localized error for the workspace panel, model tree and launch checks.
     QString workspaceIssue(const QJsonObject &document, const QJsonValue &term, bool chinese);
-    /// Update workspace-owned load cases in the same boundary order as the kernel.
-    QJsonObject generateCases(QJsonObject document, const QString &termPath);
+    /// Keep the registration order of surviving cases and append new cases in model order.
+    void syncStepOrder(QStringList &order, const QStringList &cases);
 }

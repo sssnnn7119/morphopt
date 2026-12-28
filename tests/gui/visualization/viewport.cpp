@@ -1,4 +1,4 @@
-#include "model/definition.h"
+#include "application/editor_bindings.h"
 #include "visualization/scene.h"
 #include "visualization/settings.h"
 #include "visualization/viewport.h"

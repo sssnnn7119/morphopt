@@ -1,6 +1,6 @@
 #include "definition_editor.h"
-#include "../model/initial_design.h"
-#include "../application/definitions.h"
+#include "visualization/initial_design.h"
+#include "application/definitions.h"
 #include "../visualization/viewport.h"
 
 #include <QHeaderView>

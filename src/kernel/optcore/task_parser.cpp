@@ -1,4 +1,5 @@
 #include "optcore/task_parser.h"
+#include "model/task_io.h"
 
 #include "codesign/constraints.h"
 #include "codesign/offset_boundary_part.h"
@@ -40,7 +41,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <fstream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -57,17 +57,13 @@ namespace morphopt
     TaskParser::TaskParser(const std::filesystem::path &p_path)
         : m_directory(std::filesystem::absolute(p_path).parent_path())
     {
-        std::ifstream stream(p_path);
-        if (!stream)
-        {
-            throw std::runtime_error("Cannot open task: " + p_path.string());
-        }
-        m_document = Json::parse(stream);
+        m_document = model::read(p_path);
     }
 
     Controller TaskParser::parse(std::unique_ptr<ObjectiveFunction> p_objective) const
     {
-        auto [nodes, history] = prepare_assets(p_objective != nullptr);
+        model::Bundle archive;
+        auto nodes = model::prepare_task(m_document, m_directory, p_objective ? nullptr : &archive);
         auto params = parse_params(nodes);
         auto solver = std::make_unique<Solver>(
             nodes.at("solver").at("params").value("task_step_list", std::vector<std::vector<std::string>>{}));
@@ -79,25 +75,8 @@ namespace morphopt
         }
         Controller task(text(m_document, "label"), text(m_document, "result_folder"), std::move(params),
                         std::move(solver), std::move(updater), std::move(p_objective));
-        task.m_history = std::move(history);
+        task.m_history.m_task = std::move(archive);
         return task;
-    }
-
-    namespace
-    {
-        /// Read a script or STEP model without modifying line endings.
-        /// @param[in] p_path Resolved input path.
-        /// @param[in] p_kind File type for diagnostics.
-        /// @return Original file bytes.
-        std::string read_asset(const fs::path &p_path, const std::string &p_kind)
-        {
-            require(fs::is_regular_file(p_path), "Missing " + p_kind + " file: " + p_path.string());
-            std::ifstream stream(p_path, std::ios::binary);
-            require(stream.is_open(), "Cannot open " + p_kind + " file: " + p_path.string());
-            std::string content(std::istreambuf_iterator<char>(stream), {});
-            require(!content.empty(), "Empty " + p_kind + " file: " + p_path.string());
-            return content;
-        }
     }
 
     std::string TaskParser::read_step(const Json &p_params)
@@ -106,162 +85,9 @@ namespace morphopt
                 "StepImport requires exactly one of file or data");
         if (p_params.contains("file"))
         {
-            return read_asset(text(p_params, "file"), "STEP");
+            return model::read_asset(text(p_params, "file"), "STEP file");
         }
-        std::string_view data = p_params.at("data").get_ref<const std::string &>();
-        constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        require(!data.empty() && data.size() % 4 == 0, "Invalid embedded STEP size");
-        data.remove_suffix(data.ends_with("==") ? 2 : data.ends_with("=") ? 1 : 0);
-        std::string result;
-        result.reserve(data.size() * 3 / 4);
-        unsigned int bits = 0, pending = 0;
-        for (const char c : data)
-        {
-            const auto index = alphabet.find(c);
-            if (index == std::string_view::npos)
-            {
-                throw std::invalid_argument("Invalid embedded STEP character");
-            }
-            bits = (bits << 6) | static_cast<unsigned int>(index);
-            pending += 6;
-            if (pending >= 8)
-            {
-                pending -= 8;
-                result.push_back(static_cast<char>((bits >> pending) & 255));
-            }
-        }
-        return result;
-    }
-
-    TaskParser::PreparedTask TaskParser::prepare_assets(bool p_compiled) const
-    {
-        auto document = m_document;
-        auto &root = document.at("root");
-        require(text(root, "kind") == "problem", "Expected problem root");
-        auto &children = root.at("children");
-        std::set<std::string> kinds{"geometry", "loads", "steps", "materials", "solver", "updater", "objective"};
-        auto nodes = Json::object();
-        History history;
-        const auto resolve = [&](Json &params, Json &saved, const char *key)
-        {
-            const auto path = (m_directory / text(params, key)).lexically_normal();
-            require(fs::is_regular_file(path), "Missing asset: " + path.string());
-            params[key] = path.string();
-            saved[key] = history.add_asset(path, path);
-        };
-        for (auto &archive : children)
-        {
-            const auto kind = text(archive, "kind");
-            require(kinds.erase(kind) == 1, "Unknown or duplicate component: " + kind);
-            if (!p_compiled && kind == "objective" && archive.at("params").contains("objective_function") &&
-                archive.at("params").at("objective_function").contains("variables"))
-            {
-                auto &runtime = nodes[kind] = archive;
-                auto &variables = runtime.at("params").at("objective_function").at("variables");
-                auto &archived = archive.at("params").at("objective_function").at("variables");
-                for (auto &[name, variable] : variables.items())
-                {
-                    if (variable.at("type") != "python")
-                    {
-                        continue;
-                    }
-                    require(variable.contains("file") != variable.contains("source"),
-                            "Python variable " + name + " requires exactly one of file or source");
-                    fs::path filename = name + ".py";
-                    if (variable.contains("file"))
-                    {
-                        filename = m_directory / text(variable, "file");
-                        variable.erase("file");
-                        variable["source"] = read_asset(filename, "Python");
-                    }
-                    auto &saved = archived.at(name);
-                    saved.erase("source");
-                    saved["file"] = history.add_asset(filename, text(variable, "source"));
-                }
-            }
-            if (kind == "materials")
-            {
-                auto &runtime = nodes[kind] = archive;
-                auto &materials = runtime.at("children");
-                for (std::size_t i = 0; i < materials.size(); ++i)
-                {
-                    auto &params = materials.at(i).at("params");
-                    if (params.contains("file"))
-                    {
-                        resolve(params, archive.at("children").at(i).at("params"), "file");
-                    }
-                }
-            }
-            if (kind != "geometry")
-            {
-                continue;
-            }
-            auto &runtime = nodes[kind] = archive;
-            auto &parts = runtime.at("children");
-            for (std::size_t i = 0; i < parts.size(); ++i)
-            {
-                auto &part = parts.at(i);
-                auto &copy = archive.at("children").at(i);
-                if (part.at("params").at("type") == "INPPart")
-                {
-                    resolve(part.at("params"), copy.at("params"), "mesh_file");
-                }
-                auto &features = part.at("children");
-                for (std::size_t j = 0; j < features.size(); ++j)
-                {
-                    auto &child = features.at(j);
-                    auto &params = child.at("params");
-                    auto &saved = copy.at("children").at(j).at("params");
-                    if (child.at("kind") == "surface")
-                    {
-                        if (params.at("type") == "mesh_surface")
-                        {
-                            resolve(params, saved, "path_stl");
-                        }
-                        else if (params.at("type") == "bsp_file" || params.at("type") == "cpgeo_file")
-                        {
-                            resolve(params, saved, "file");
-                        }
-                    }
-                    else if (child.at("kind") == "cad_operation" && params.at("operation_type") == "StepImport")
-                    {
-                        saved.erase("filename");
-                        if (params.contains("file"))
-                        {
-                            resolve(params, saved, "file");
-                        }
-                        else
-                        {
-                            auto name = params.value("filename", "");
-                            if (name.empty())
-                            {
-                                name = text(params, "operation_id") + ".step";
-                            }
-                            saved.erase("data");
-                            saved["file"] = history.add_asset(name, read_step(params));
-                        }
-                    }
-                }
-            }
-        }
-        if (!p_compiled)
-        {
-            if (fs::path(text(document, "result_folder")).is_absolute())
-            {
-                document["result_folder"] = "outputs/" + text(document, "label");
-            }
-            history.m_definition = document.dump(2) + "\n";
-        }
-        // Once the archive is serialized, untouched sections can be moved without copying their subtrees.
-        for (auto &node : children)
-        {
-            const auto kind = text(node, "kind");
-            if (!nodes.contains(kind))
-            {
-                nodes[kind] = std::move(node);
-            }
-        }
-        return {std::move(nodes), p_compiled ? History{} : std::move(history)};
+        return model::decode_step(p_params.at("data").get_ref<const std::string &>());
     }
 
     std::unique_ptr<Params> TaskParser::parse_params(const Json &p_nodes)

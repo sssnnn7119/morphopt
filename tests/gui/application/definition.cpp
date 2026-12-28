@@ -1,6 +1,5 @@
 #include "application/definitions.h"
-#include "model/definition.h"
-#include "model/loaders.h"
+#include "application/editor_bindings.h"
 #include "model/quickstart.h"
 #include "widgets/definition_quickstart.h"
 #include "widgets/definition_editor.h"
@@ -289,9 +288,6 @@ int main(int argc, char **argv) try
             QString formula = "sin(sin) + 1.e-3 * e + sin";
             check(objectiveMetrics(formula, {"sin", "e"}) == QStringList{"sin", "e", "sin"},
                   "Function calls and exponents are not metrics");
-            replaceObjectiveReference(formula, "sin", "angle");
-            replaceObjectiveReference(formula, "e", "value");
-            check(formula == "sin(angle) + 1.e-3 * value + angle", "Rename changed a function or an exponent");
             expression->setText("sqrt(objective + term_0");
             check(!editor.issues().isEmpty() && labels->text().isEmpty(), "Missing parenthesis accepted");
             auto *sum = scroll->widget()->findChild<QPushButton *>("sumObjectives");
@@ -341,7 +337,8 @@ int main(int argc, char **argv) try
             check(!editor.issues().isEmpty(), "Duplicate automatic metric name accepted");
             auto invalid = put(document, variable + "/loads", QJsonArray{QJsonValue(QJsonArray{"pressure_1", 1})});
             editor.setDocument(invalid, directory.absolutePath());
-            check(!editor.issues().isEmpty(), "Invalid Jacobian column");
+            check(!editor.diagnostics().isEmpty() && editor.diagnostics().first().first == variable,
+                  "Invalid Jacobian column must identify its Python variable");
         }
         if (name == "03_bending_actuator.morph")
         {
@@ -429,6 +426,12 @@ int main(int argc, char **argv) try
             check(editor.orderedSteps().size() == 54, "Workspace order did not regenerate");
             editor.undo();
             check(editor.orderedSteps().size() == 24, "Workspace order undo");
+            const auto generateCases = [](const QJsonObject &document, const QString &term)
+            {
+                auto task = fromQt(document);
+                morphopt::model::workspace_cases(task, morphopt::model::Path(term.toStdString()));
+                return toQt(task);
+            };
             auto generated = generateCases(document, term);
             const auto expected = get(document, section(document, "steps") + "/params/step_values").toObject();
             const auto actual = get(generated, section(document, "steps") + "/params/step_values").toObject();
@@ -796,21 +799,28 @@ int main(int argc, char **argv) try
         contact = put(contact, "/params/surface_name2", "surface_xmin");
         model = put(model, loads, QJsonArray{pressure, fixed, contact});
 
-        const auto detached = removeComponentReferences(put(model, entries + "/0", QJsonValue::Undefined), instance);
+        using morphopt::model::rearrange;
+        const morphopt::model::Path list(entries.toStdString());
+        auto task = fromQt(model);
+        rearrange(task, list, 0, -1);
+        const auto detached = toQt(task);
         check(get(detached, loads + "/0/params/surface_name") == "" &&
                   get(detached, loads + "/1/params/set_nodes_name") == "" &&
                   get(detached, loads + "/2/params/surface_name1") == "" &&
                   get(detached, loads + "/2/params/surface_name2") == "surface_xmin",
               "Removing an instance must clear the sets belonging to that instance");
 
-        const auto reordered = QJsonArray{instance, cavity, outer};
-        const auto swapped = remapSurfaces(put(model, entries, reordered), partPath, 0, 1);
+        task = fromQt(model);
+        rearrange(task, list, 1, 2);
+        const auto swapped = toQt(task);
         check(get(swapped, loads + "/0/params/surface_name") == "" &&
                   get(swapped, loads + "/1/params/set_nodes_name") == "surface_1_Bottom",
               "Moved surfaces must keep valid end sets and lose unavailable offsets");
 
-        const auto removed = remapSurfaces(put(model, entries + "/1", QJsonValue::Undefined), partPath, 0);
-        const auto added = remapSurfaces(put(removed, entries, reordered), partPath);
+        task = fromQt(model);
+        rearrange(task, list, 1, -1);
+        morphopt::model::insert(task, list.parent_pointer(), fromQt(outer));
+        const auto added = toQt(task);
         check(get(added, loads + "/0/params/surface_name") == "" &&
                   get(added, loads + "/1/params/set_nodes_name") == "",
               "A replacement surface must not inherit the old pressure or boundary condition");
@@ -874,13 +884,13 @@ int main(int argc, char **argv) try
                              {"gauss_order", 3},
                              {"weight", 1.}};
             options["objectives"] = QJsonArray{goal};
-            auto workspace = quickDocument(options, false);
+            auto workspace = toQt(morphopt::model::quick_document(fromQt(options), false));
             check(names(workspace, "case").size() == 12, "Planar workspace");
             auto goals = options.value("objectives").toArray();
             goals.append(QJsonObject{
                 {"kind", "contact"}, {"weight", 1.}, {"target", 5.}, {"pressures_kpa", QJsonObject{{"1", 60.}}}});
             options["objectives"] = goals;
-            auto contact = quickDocument(options, false);
+            auto contact = toQt(morphopt::model::quick_document(fromQt(options), false));
             const auto variables = get(contact, section(contact, "objective") + "/params/objective_function/variables");
             check(variables["loss_0"]["loads"].toArray().size() == 2 &&
                       variables["loss_1"]["source"].toString().contains("assemble_rgc_force"),

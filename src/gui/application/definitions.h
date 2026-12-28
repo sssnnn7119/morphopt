@@ -1,7 +1,52 @@
 #pragma once
-#include <QJsonObject>
-#include <QString>
+#include "model/task_io.h"
+#include <QJsonDocument>
+#include <QJsonArray>
 #include <QStringList>
+#include <QJsonObject>
+
+namespace morphopt::gui::definition
+{
+    /// Convert at the Qt boundary. Preserve registration order on save with taskSource.
+    inline Json fromQt(const auto &value)
+    {
+        const auto bytes = QJsonDocument(value).toJson(QJsonDocument::Compact);
+        return Json::parse(bytes.begin(), bytes.end());
+    }
+
+    inline QStringList strings(const std::vector<std::string> &values)
+    {
+        QStringList items;
+        for (const auto &value : values)
+        {
+            items.append(QString::fromStdString(value));
+        }
+        return items;
+    }
+
+    inline std::vector<std::string> toStrings(const QStringList &values)
+    {
+        std::vector<std::string> result;
+        result.reserve(values.size());
+        for (const auto &value : values)
+        {
+            result.push_back(value.toStdString());
+        }
+        return result;
+    }
+
+    inline QJsonObject toQt(const Json &value)
+    {
+        return QJsonDocument::fromJson(QByteArray::fromStdString(value.dump())).object();
+    }
+    inline QJsonArray toQtArray(const Json &value)
+    {
+        return QJsonDocument::fromJson(QByteArray::fromStdString(value.dump())).array();
+    }
+
+    /// Project an imported task onto the editable model schema.
+    std::pair<QJsonObject, QStringList> importDocument(const QJsonObject &document, bool chinese);
+}
 
 namespace morphopt::gui
 {
@@ -31,11 +76,7 @@ namespace morphopt::gui
         QList<DefinitionAsset> assets;
     };
 
-    enum class AssetScope
-    {
-        InitialDesign,
-        All
-    };
+    using model::AssetScope;
 
     /// Collect linked files for the asset browser, normal saves or portable exports.
     TaskBundle collectAssets(const QJsonObject &document, const QString &base, const QString &destination = {},

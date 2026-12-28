@@ -1,18 +1,16 @@
-#include "model/definition.h"
+#include "application/editor_bindings.h"
+#include "model/run_devices.h"
 #include "application/run_dialog.h"
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFile>
+#include <QDir>
 #include <QFormLayout>
-#include <QJsonArray>
-#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QRegularExpression>
 #include <QSpinBox>
 
 namespace morphopt::gui
@@ -46,30 +44,10 @@ namespace morphopt::gui
         m_device->addItems(definition::devices());
         m_workers = new QLineEdit;
         m_workers->setPlaceholderText("cuda:0,cuda:1");
-        QFile log(directory + "/log/morphopt.log");
-        if (log.open(QIODevice::ReadOnly))
+        if (auto previous = model::RunDevices::from_log(QDir(directory).filesystemAbsolutePath()))
         {
-            static const QRegularExpression pattern(R"(Start step: \d+, device: ([^,]+), solver devices: (\[.*\]))");
-            while (!log.atEnd())
-            {
-                const auto line = log.readLine();
-                if (!line.contains("Start step:"))
-                {
-                    continue;
-                }
-                const auto match = pattern.match(QString::fromUtf8(line));
-                if (!match.hasMatch())
-                {
-                    continue;
-                }
-                m_device->setCurrentText(match.captured(1));
-                QStringList workers;
-                for (auto name : QJsonDocument::fromJson(match.captured(2).toUtf8()).array())
-                {
-                    workers << name.toString();
-                }
-                m_workers->setText(workers.join(","));
-            }
+            m_device->setCurrentText(QString::fromStdString(previous->main));
+            m_workers->setText(QString::fromStdString(previous->worker_list()));
         }
         m_count = new QSpinBox;
         m_count->setRange(0, 2147483647);
@@ -96,12 +74,11 @@ namespace morphopt::gui
         connect(ok, &QPushButton::clicked, this,
                 [this, t, last]
                 {
-                    const QRegularExpression device(R"(^(cpu|cuda(?::\d+)?)$)");
                     auto devices = m_workers->text().split(',', Qt::SkipEmptyParts);
                     devices.append(m_device->currentText());
                     for (const auto &name : devices)
                     {
-                        if (!device.match(name.trimmed()).hasMatch())
+                        if (!model::RunDevices::valid(name.trimmed().toStdString()))
                         {
                             QMessageBox::warning(this, windowTitle(),
                                                  t("Use cpu, cuda or cuda:N.", "请填写 cpu、cuda 或 cuda:N。"));

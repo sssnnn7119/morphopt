@@ -30,10 +30,10 @@ namespace
   --new                  Create a blank task
   --edit TASK.morph      Open the task editor
   --attach RUN           Read-only run monitor
-  --iterations N         Initial step budget (default 1; 0 runs until stopped)
-  --device DEVICE        Main device (default cpu)
-  --solver-devices LIST  Comma-separated worker devices
-  --output DIR           Parent directory for new runs
+  --iterations N         Step budget (default 0, run until stopped)
+  --device DEVICE        Override the main device
+  --solver-devices LIST  One device per worker, e.g. cpu,cpu
+  --output DIR           Override the task result folder
   --lang zh|en           Interface language (default zh)
   --snapshot             Print a single 120 x 36 frame without starting a job
 
@@ -95,6 +95,7 @@ namespace
                 {
                     throw std::invalid_argument("Expected a nonnegative iteration count");
                 }
+                options.iterations = std::to_string(n);
             }
             else if (arg == "--lang")
             {

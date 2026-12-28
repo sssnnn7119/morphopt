@@ -1,5 +1,6 @@
 #include "definition_editor.h"
-#include "../model/definition.h"
+#include "application/editor_bindings.h"
+#include "model/document.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -519,6 +520,7 @@ namespace morphopt::gui
                 paths << path + "/children/" + QString::number(i);
             }
         }
+        const auto available = parts || materials ? targetPaths(m_document, materials) : QStringList{};
         for (int i = 0; i < paths.size(); ++i)
         {
             const auto &target = paths.at(i);
@@ -533,7 +535,7 @@ namespace morphopt::gui
             auto *column = new QVBoxLayout(card);
             if (parts || materials)
             {
-                const bool updatable = type.endsWith("BoundaryPart") || type == "SIMP_BSPFieldMaterials";
+                const bool updatable = model::is_updatable(type.toStdString());
                 auto *row = new QHBoxLayout;
                 auto *label = new QLabel(
                     parts
@@ -554,18 +556,10 @@ namespace morphopt::gui
                 row->addWidget(label, 1);
                 if (updatable)
                 {
-                    bool used = false;
-                    for (const QJsonValue config :
-                         get(m_document, section(m_document, "updater") + "/params/" + mode).toArray())
-                    {
-                        if (config[parts ? "part_name" : "material_name"] == id)
-                        {
-                            used = true;
-                        }
-                    }
+                    const bool used = !available.contains(target);
                     auto *create = action(used ? t("Updater created", "已创建优化器")
                                                : t("Create updater for this component", "为此组件创建优化器"),
-                                          [=, this] { addUpdater(id, materials); });
+                                          [this, target] { addUpdater(target); });
                     create->setEnabled(!used);
                     row->addWidget(create);
                 }

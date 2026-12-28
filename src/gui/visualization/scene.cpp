@@ -1,6 +1,6 @@
 #include "scene.h"
-#include "../model/definition.h"
-#include "../model/initial_design.h"
+#include "application/editor_bindings.h"
+#include "visualization/initial_design.h"
 
 #include <QDir>
 #include <QFile>
@@ -815,25 +815,11 @@ namespace morphopt::gui
 
     QJsonArray partBounds(const QJsonObject &part, const QString &baseDirectory, const QMap<QString, Layer> &previews)
     {
-        const auto params = part["params"].toObject();
         const auto surfaces = children(part, "surface");
         Mesh mesh;
-        if (params["type"] == "BoxPart")
-        {
-            return {0., params["length"], 0., params["height"], 0., params["depth"]};
-        }
         if (!surfaces.empty())
         {
-            // Use only the outer boundary, in part coordinates before instance placement.
             const auto outer = surfaces.first().value("params").toObject();
-            const auto center = outer["init_location"].toArray();
-            const auto r = outer["r0"].toDouble();
-            if (r > 0 && center.size() == 3)
-            {
-                const auto x = center.at(0).toDouble(), y = center.at(1).toDouble(), z = center.at(2).toDouble();
-                const bool sphere = outer["type"] == "cpgeo_sphere";
-                return {x - r, x + r, y - r, y + r, sphere ? z - r : z, z + (sphere ? r : outer["length"].toDouble())};
-            }
             mesh = boundarySurface(outer, baseDirectory, 0).mesh;
         }
         else

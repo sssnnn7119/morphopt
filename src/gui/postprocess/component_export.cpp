@@ -7,7 +7,6 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QSaveFile>
 #include <QTemporaryDir>
 
@@ -51,26 +50,15 @@ namespace morphopt::gui
         /// Read only the archived JSON task. User scripts must never be imported for export.
         QJsonObject componentSettings(const QString &directory, const QString &kind, const QString &name)
         {
-            QFile file(directory + "/scripts/MAIN_SCRIPT_FOR_RESTART.morph");
-            if (!file.exists())
+            const auto file = model::archived_task(QDir(directory).filesystemAbsolutePath());
+            if (!file.empty())
             {
-                file.setFileName(directory + "/MAIN_SCRIPT_FOR_RESTART.morph");
-            }
-            if (file.open(QIODevice::ReadOnly))
-            {
-                const auto root = QJsonDocument::fromJson(file.readAll()).object().value("root");
-                for (const QJsonValue section : root["children"].toArray())
+                const auto doc = model::read(file);
+                for (const auto &item : model::children(doc, kind.toStdString()))
                 {
-                    if (section["kind"].toString() != kind)
+                    if (model::text(item, "name") == name.toStdString())
                     {
-                        continue;
-                    }
-                    for (const QJsonValue item : section["children"].toArray())
-                    {
-                        if (item["name"].toString() == name)
-                        {
-                            return item.toObject();
-                        }
+                        return definition::toQt(item);
                     }
                 }
             }

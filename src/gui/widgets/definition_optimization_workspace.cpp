@@ -1,5 +1,7 @@
+#include "model/validation.h"
 #include "definition_editor.h"
-#include "../model/definition.h"
+#include "application/editor_bindings.h"
+#include "application/definitions.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -36,39 +38,13 @@ namespace morphopt::gui
         {
             return;
         }
-        auto doc = put(m_document, key, value);
+        auto task = fromQt(m_document);
+        model::edit_workspace(task, model::Path(path.toStdString()), field.toStdString(),
+                              fromQt(QJsonArray{value}).at(0));
+        // Capture new sample order before QJsonObject sorts the keys.
         auto order = m_order;
-        const auto term = get(doc, path);
-        // The reference point changes only the measured output. Keep registered cases,
-        // including hand-edited amplitudes, and respect deliberately cleared references.
-        const bool sampled =
-            !term["case_names"].toArray().isEmpty() || term["id"].isString() || !term["case_signature"].isUndefined();
-        const bool dimensionChanged =
-            field == "kind" && ((get(m_document, key) == "workspace_plane") != (value == "workspace_plane"));
-        const bool samplingChanged = field == "inputs" || field == "gauss_order" || dimensionChanged;
-        const bool firstSample =
-            !sampled &&
-            (samplingChanged || (field == "reference_point_name" && get(m_document, key).toString().isEmpty())) &&
-            names(doc, "ReferencePoint").contains(term["reference_point_name"].toString());
-        if ((samplingChanged && sampled) || firstSample)
-        {
-            try
-            {
-                doc = generateCases(doc, path);
-                for (const auto &id : get(doc, path + "/case_names").toArray())
-                {
-                    if (!order.contains(id.toString()))
-                    {
-                        order << id.toString();
-                    }
-                }
-            }
-            catch (const std::runtime_error &)
-            {
-                // An incomplete selection remains editable. workspaceStatus explains what is missing.
-            }
-        }
-        commit(doc, key, m_path, true, order);
+        syncStepOrder(order, strings(model::names(task, "step")));
+        commit(toQt(task), key, m_path, true, order);
     }
 
     QWidget *DefinitionEditor::workspace(const QString &path)
@@ -184,18 +160,20 @@ namespace morphopt::gui
         layout->addWidget(status);
         const auto validate = [this, path, status, rows]
         {
-            bool valid = true;
+            QString error;
             for (const auto &row : rows)
             {
-                bool ok = false;
-                const auto maximum = row.upper->text().toDouble(&ok);
-                const bool accepted = !row.check->isChecked() || (ok && maximum > 0 && std::isfinite(maximum));
-                setInputValid(row.upper, accepted);
-                valid = valid && accepted;
+                const auto issue = row.check->isChecked()
+                                       ? model::workspace_limit_issue(row.upper->text().toDouble(), m_chinese)
+                                       : std::string{};
+                setInputValid(row.upper, issue.empty());
+                if (!issue.empty())
+                {
+                    error = QString::fromStdString(issue);
+                }
             }
-            status->setText(valid ? workspaceStatus(path)
-                                  : t("Load limits must be positive finite numbers.", "载荷上限须为有限正数。"));
-            return valid;
+            status->setText(error.isEmpty() ? workspaceStatus(path) : error);
+            return error.isEmpty();
         };
         auto save = [this, path, rows, validate]
         {

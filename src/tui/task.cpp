@@ -97,7 +97,7 @@ namespace morphopt::tui
             const auto &settings = node.at("params");
             if (node.at("kind") == "objective")
             {
-                const task::Objectives objectives(settings);
+                const model::Objectives objectives(settings);
                 details.push_back({"expression", objectives.expression});
                 summary.push_back(details.back());
                 for (const auto &[name, path] : objectives.entries)

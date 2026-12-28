@@ -1,10 +1,10 @@
+#include "model/validation.h"
 #include "definition_editor.h"
-#include "utils/json.h"
 #include "application/definitions.h"
 #include "visualization/viewport.h"
 #include "visualization/scene.h"
-#include "../model/definition.h"
-#include "../model/initial_design.h"
+#include "application/editor_bindings.h"
+#include "visualization/initial_design.h"
 
 #include <QApplication>
 #include <limits>
@@ -47,36 +47,6 @@ namespace morphopt::gui
 
     namespace
     {
-        // A volume fraction is evaluated on the same samples as its SIMP material.
-        QJsonObject bindVolumeBlocks(QJsonObject document)
-        {
-            const auto path = section(document, "updater") + "/params/materials";
-            const auto updates = get(document, path).toArray();
-            if (updates.isEmpty())
-            {
-                return document;
-            }
-            QHash<QString, QString> blocks;
-            for (const QJsonValue item : get(document, section(document, "materials") + "/children").toArray())
-            {
-                blocks.insert(item["name"].toString(), item["params"]["elementname"].toString());
-            }
-            for (int i = 0; i < updates.size(); ++i)
-            {
-                const auto block = blocks.value(updates.at(i)["material_name"].toString());
-                const auto terms = updates.at(i)["constraints"].toArray();
-                for (int j = 0; j < terms.size(); ++j)
-                {
-                    if (terms.at(j)["type"] == "VolFrac" && terms.at(j)["params"]["elementname"] != block)
-                    {
-                        document =
-                            put(document, path + QString("/%1/constraints/%2/params/elementname").arg(i).arg(j), block);
-                    }
-                }
-            }
-            return document;
-        }
-
         class TreeDelegate final : public QStyledItemDelegate
         {
         public:
@@ -210,17 +180,7 @@ namespace morphopt::gui
 
     QJsonObject DefinitionEditor::blankDocument(const QString &label)
     {
-        auto root = node("problem", label);
-        auto cases = node("steps", "Load steps");
-        cases["params"] = QJsonObject{{"step_values", QJsonObject{{"load_case_1", QJsonObject{}}}}};
-        root["children"] = QJsonArray{node("geometry", "Geometry"),
-                                      node("loads", "Loads"),
-                                      cases,
-                                      node("materials", "Materials"),
-                                      node("objective", "Objective Function"),
-                                      node("solver", "Solver"),
-                                      node("updater", "Updater")};
-        return {{"root", root}, {"label", label}, {"result_folder", "outputs/" + label}};
+        return toQt(model::blank(label.toStdString()));
     }
 
     QPushButton *DefinitionEditor::button(const QString &title, std::function<void()> action)
@@ -329,7 +289,8 @@ namespace morphopt::gui
 
     void DefinitionEditor::setDocument(const QJsonObject &document, const QString &baseDirectory)
     {
-        m_document = m_saved = bindVolumeBlocks(document);
+        m_order = strings(model::step_order({m_sourceOrder.constData(), size_t(m_sourceOrder.size())}));
+        m_document = m_saved = bindEditorState(document, m_order);
         m_base = baseDirectory;
         m_path.clear();
         m_tree->clear();
@@ -337,39 +298,10 @@ namespace morphopt::gui
         m_history = {{m_document, m_path, {}}};
         m_faceCounts.clear();
         m_pendingBounds.clear();
-        m_order.clear();
-        if (!m_sourceOrder.isEmpty())
-        {
-            const auto original = Json::parse(m_sourceOrder.constData(), nullptr, false);
-            if (original.contains("root") && original["root"].contains("children"))
-            {
-                for (const auto &section : original["root"]["children"])
-                {
-                    if (section.contains("kind") && section["kind"] == "steps" && section.contains("params") &&
-                        section["params"].contains("step_values"))
-                    {
-                        for (const auto &step : section["params"]["step_values"].items())
-                        {
-                            m_order.append(QString::fromStdString(step.key()));
-                        }
-                    }
-                }
-            }
-        }
-        const auto namesList = names(m_document, "case");
-        m_order.removeIf([&](const auto &id) { return !namesList.contains(id); });
-        for (const auto &id : namesList)
-        {
-            if (!m_order.contains(id))
-            {
-                m_order << id;
-            }
-        }
         m_savedOrder = m_history[m_cursor].order = m_order;
         m_coalescing.clear();
         m_tabs->setCurrentIndex(0);
         refresh();
-        emit issuesChanged();
         emit historyChanged();
     }
 
@@ -383,7 +315,7 @@ namespace morphopt::gui
         auto document = put(m_document, path, part);
         if (typeName(part).endsWith("BoundaryPart"))
         {
-            document = syncBoundarySets(document, path, {}, m_base);
+            document = syncBoundarySets(document, path, m_base);
         }
         commit(document, t("Convert CAD part", "转换 CAD 部件"), path);
     }
@@ -409,7 +341,6 @@ namespace morphopt::gui
         }
         m_document = m_history.at(m_cursor).document;
         refresh();
-        emit issuesChanged();
     }
 
     void DefinitionEditor::attachPreview(Viewport *view)
@@ -442,7 +373,8 @@ namespace morphopt::gui
         m_chinese = chinese;
         m_historyTitle->setText(t("Edit history", "操作历史"));
         m_timeline->setToolTip(
-            t("Double-click a history node or press Enter to restore it. Editing an earlier state creates a branch and keeps existing "
+            t("Double-click a history node or press Enter to restore it. Editing an earlier state creates a branch and "
+              "keeps existing "
               "branches.",
               "双击历史节点或按回车键恢复状态。回退后编辑会创建新分支，原分支保留；重做沿最近访问的分支前进。"));
         m_undo->setText(t("Undo", "撤销"));
@@ -578,7 +510,6 @@ namespace morphopt::gui
         m_path = m_history.at(row).selection;
         refresh();
         emit documentChanged();
-        emit issuesChanged();
         emit historyChanged();
     }
 
@@ -614,7 +545,6 @@ namespace morphopt::gui
         }
         m_faceCounts.insert(name, count);
         updateIssues();
-        emit issuesChanged();
         const auto kind = get(m_document, m_path.section('/', 0, 3))["kind"];
         if (kind == "geometry" || kind == "loads" || m_path == "@fea")
         {
@@ -629,16 +559,7 @@ namespace morphopt::gui
         {
             order = m_order;
         }
-        const auto document = bindVolumeBlocks(source);
-        const auto cases = names(document, "case");
-        order.removeIf([&](const QString &id) { return !cases.contains(id); });
-        for (const auto &id : cases)
-        {
-            if (!order.contains(id))
-            {
-                order.append(id);
-            }
-        }
+        const auto document = bindEditorState(source, order);
         if (m_rendering || (m_document == document && order == m_order))
         {
             return;
@@ -676,7 +597,6 @@ namespace morphopt::gui
             updateIssues();
         }
         emit documentChanged();
-        emit issuesChanged();
         emit historyChanged();
     }
 
@@ -703,12 +623,12 @@ namespace morphopt::gui
         }
         document = put(document, path, value);
         // Keep existing references while the replacement file is missing or invalid.
-        const auto params = path.endsWith("/params/file") ? get(document, path.section('/', 0, -2)).toObject()
-                                                           : QJsonObject{};
+        const auto params =
+            path.endsWith("/params/file") ? get(document, path.section('/', 0, -2)).toObject() : QJsonObject{};
         if (path.endsWith("/params/fix_end_caps") ||
             (params["type"] == "cpgeo_file" && initialDesign(params, m_base).error.isEmpty()))
         {
-            document = syncBoundarySets(document, path.section('/', 0, -5), {}, m_base);
+            document = syncBoundarySets(document, path.section('/', 0, -5), m_base);
         }
         commit(document, path, m_path, redraw);
     }
@@ -798,11 +718,12 @@ namespace morphopt::gui
         }
         m_undo->setEnabled(canUndo());
         m_redo->setEnabled(canRedo());
-        const auto shortcut = [](QKeySequence::StandardKey key) { return QKeySequence(key).toString(QKeySequence::NativeText); };
+        const auto shortcut = [](QKeySequence::StandardKey key)
+        { return QKeySequence(key).toString(QKeySequence::NativeText); };
         m_undo->setToolTip(canUndo() ? t("Undo %1 (%2)", "撤销%1（%2）").arg(undoTitle, shortcut(QKeySequence::Undo))
-                                    : t("Nothing to undo", "没有可撤销的操作"));
+                                     : t("Nothing to undo", "没有可撤销的操作"));
         m_redo->setToolTip(canRedo() ? t("Redo %1 (%2)", "重做%1（%2）").arg(redoTitle, shortcut(QKeySequence::Redo))
-                                    : t("Nothing to redo", "没有可重做的操作"));
+                                     : t("Nothing to redo", "没有可重做的操作"));
     }
 
     void DefinitionEditor::selectName(const QString &name, const QString &part)
@@ -817,7 +738,8 @@ namespace morphopt::gui
         for (QTreeWidgetItemIterator it(m_tree); *it; ++it)
         {
             const auto id = (*it)->data(0, Qt::UserRole + 1).toString();
-            if (!part.isEmpty() && id == part && get(m_document, (*it)->data(0, Qt::UserRole).toString())["kind"] == "part")
+            if (!part.isEmpty() && id == part &&
+                get(m_document, (*it)->data(0, Qt::UserRole).toString())["kind"] == "part")
             {
                 owner = *it;
             }
@@ -1052,7 +974,6 @@ namespace morphopt::gui
             }
         };
         visit(visit, m_tree->invisibleRootItem(), m_document["root"], "/root", 0);
-        updateIssues();
         if (!chosen)
         {
             m_path.clear();
@@ -1062,6 +983,65 @@ namespace morphopt::gui
         editPage();
         refreshTab();
         m_rendering = false;
+        updateIssues();
+    }
+
+    void DefinitionEditor::updateIssues()
+    {
+        m_diagnostics = m_invalidInputs.values();
+        model::Inspection host;
+        for (auto it = m_faceCounts.cbegin(); it != m_faceCounts.cend(); ++it)
+        {
+            host.face_counts[it.key().toStdString()] = it.value();
+        }
+        host.read_caps = [&](const Json &p) { return hasEndCaps(toQt(p), m_base); };
+        host.initial_design = [&](const Json &p) { return initialDesign(toQt(p), m_base).error.toStdString(); };
+        host.python = [](const Json &v)
+        {
+            const auto p = toQt(v);
+            return inspectCallback(p["source"].toString(), p["function"].toString()).error.toStdString();
+        };
+        for (const auto &[path, message] :
+             model::issues(fromQt(m_document), QDir(m_base).filesystemAbsolutePath(), m_chinese, host))
+        {
+            m_diagnostics.append({QString::fromStdString(path.to_string()), QString::fromStdString(message)});
+        }
+
+        QHash<QString, QStringList> issues;
+        for (const auto &[path, text] : diagnostics())
+        {
+            issues[path] << text;
+        }
+        QHash<QTreeWidgetItem *, QStringList> messages;
+        for (QTreeWidgetItemIterator it(m_tree); *it; ++it)
+        {
+            const auto path = (*it)->data(0, Qt::UserRole).toString();
+            if (!issues.contains(path))
+            {
+                continue;
+            }
+            for (auto *entry = *it; entry; entry = entry->parent())
+            {
+                messages[entry] << issues.value(path);
+            }
+        }
+        for (QTreeWidgetItemIterator it(m_tree); *it; ++it)
+        {
+            const auto details = messages.value(*it);
+            (*it)->setData(0, Qt::UserRole + 2, !details.isEmpty());
+            (*it)->setToolTip(0, details.isEmpty() ? (*it)->text(0) : (*it)->text(0) + "\n" + details.join('\n'));
+        }
+        emit issuesChanged();
+    }
+
+    QStringList DefinitionEditor::issues() const
+    {
+        QStringList errors;
+        for (const auto &entry : diagnostics())
+        {
+            errors << entry.second;
+        }
+        return errors;
     }
 
     void DefinitionEditor::menu(QMenu &menu)
@@ -1120,7 +1100,7 @@ namespace morphopt::gui
             const auto caption = key == "constraints"           ? t("Add penalty constraint", "添加罚函数约束")
                                  : key == "objective_functions" ? t("Add objective", "添加目标项")
                                                                 : t("Add symmetry constraint", "添加对称约束");
-            updaterOptions(menu.addMenu(caption), m_path, material);
+            updaterOptions(menu.addMenu(caption), m_path);
             return;
         }
         const bool component = kind == "part" || kind == "surface" || kind == "material" || kind == "fea_component";
@@ -1144,46 +1124,26 @@ namespace morphopt::gui
                                                            : t("Delete", "删除");
             menu.addAction(caption, this, &DefinitionEditor::removeItem);
         }
-        if (type.endsWith("BoundaryPart") || type == "SIMP_BSPFieldMaterials")
+        if (model::is_updatable(type.toStdString()))
         {
-            const bool material = kind == "material";
             auto *create = menu.addAction(t("Create updater for this component", "为此组件创建优化器"), this,
-                                          [=, this] { addUpdater(name, material); });
-            for (const QJsonValue config :
-                 get(m_document, section(m_document, "updater") + (material ? "/params/materials" : "/params/geometry"))
-                     .toArray())
-            {
-                if (config[material ? "material_name" : "part_name"] == name)
-                {
-                    create->setEnabled(false);
-                }
-            }
+                                          [this, path = m_path] { addUpdater(path); });
+            create->setEnabled(targetPaths(m_document, kind == "material").contains(m_path));
         }
     }
 
     static QString uniqueName(const QStringList &used, const QString &prefix)
     {
-        int i = 1;
-        while (used.contains(prefix + QString::number(i)))
-        {
-            ++i;
-        }
-        return prefix + QString::number(i);
+        return QString::fromStdString(model::unique_name(toStrings(used), prefix.toStdString()));
     }
 
     QJsonObject DefinitionEditor::assignSimpPart(QJsonObject params, const QString &name, const QString &material)
     {
         m_pendingBounds.remove(material);
-        const bool changed = params.value("part_name") != name;
-        params["part_name"] = name;
-        if (changed)
-        {
-            params["elementname"] = "";
-            if (!params.contains("file"))
-            {
-                params["bounding_box"] = defaults("material", "SIMP_BSPFieldMaterials").value("bounding_box");
-            }
-        }
+        auto data = fromQt(params);
+        model::assign_part(fromQt(m_document), data, name.toStdString(), QDir(m_base).filesystemAbsolutePath());
+        params = toQt(data);
+        // File-backed bounds may only be available after the preview mesh arrives.
         for (const QJsonValue item : get(m_document, section(m_document, "geometry") + "/children").toArray())
         {
             if (item["name"] != name)
@@ -1191,12 +1151,8 @@ namespace morphopt::gui
                 continue;
             }
             const auto part = item.toObject();
-            const auto elements = partSets(part, m_base).elements;
-            if (elements.size() == 1)
-            {
-                params["elementname"] = elements.first();
-            }
-            if (params.contains("file"))
+            if (params.contains("file") ||
+                params["bounding_box"] != defaults("material", "SIMP_BSPFieldMaterials").value("bounding_box"))
             {
                 break;
             }
@@ -1218,36 +1174,14 @@ namespace morphopt::gui
     {
         const auto target = m_path + "/children";
         auto items = get(m_document, target).toArray();
-        QString prefix = spec(kind, type)["prefix"].toString(kind == "part" ? "part" : kind + "_");
-        if (kind == "instance")
+        auto task = fromQt(m_document);
+        const model::Path parent(m_path.toStdString());
+        auto next = toQt(model::new_child(task, parent, kind.toStdString(), type.toStdString()));
+        const auto name = next["name"].toString();
+        auto params = next["params"].toObject();
+        if (type == "SIMP_BSPFieldMaterials" && !params["part_name"].toString().isEmpty())
         {
-            prefix = get(m_document, m_path + "/name").toString() + "-";
-        }
-        if (kind == "cad_operation")
-        {
-            prefix = type + "-";
-        }
-        const QString name = kind == "surface" ? QString() : uniqueName(names(m_document, kind), prefix);
-        auto next = node(kind, name, type);
-        auto params = next.value("params").toObject();
-        if (type == "cpgeo_cylinder")
-        {
-            params["fix_end_caps"] = surfaceTypes(get(m_document, m_path).toObject()).isEmpty();
-        }
-        if (kind == "material")
-        {
-            const auto parts = names(m_document, "part");
-            if (parts.size() == 1)
-            {
-                if (type == "SIMP_BSPFieldMaterials")
-                {
-                    params = assignSimpPart(params, parts.first(), name);
-                }
-                else
-                {
-                    params["part_name"] = parts.first();
-                }
-            }
+            params = assignSimpPart(params, params["part_name"].toString(), name);
         }
         if (kind == "cad_operation")
         {
@@ -1300,26 +1234,9 @@ namespace morphopt::gui
             }
         }
         next["params"] = params;
-        items.append(next);
-        auto document = put(m_document, target, items);
-        if (kind == "surface")
-        {
-            document = remapSurfaces(document, m_path, -1, -1, m_base);
-        }
-        if (!spec(kind, type)["amplitudes"].toArray().empty())
-        {
-            const auto steps = section(document, "steps") + "/params/step_values";
-            auto values = get(document, steps).toObject();
-            for (const auto &id : values.keys())
-            {
-                auto row = values.value(id).toObject();
-                row[name] = loadDefaults(type);
-                values[id] = row;
-            }
-            document = put(document, steps, values);
-        }
-        commit(document, t("Add ", "添加 ") + (type.isEmpty() ? name : type),
-               child(target, QString::number(items.size() - 1)));
+        const auto added = model::insert(task, parent, fromQt(next));
+        commit(toQt(task), t("Add ", "添加 ") + (type.isEmpty() ? name : type),
+               QString::fromStdString(added.to_string()));
     }
 
     void DefinitionEditor::addCase()
@@ -1327,16 +1244,7 @@ namespace morphopt::gui
         const auto target = section(m_document, "steps") + "/params/step_values";
         auto cases = get(m_document, target).toObject();
         const QString name = uniqueName(cases.keys(), "load_case_");
-        QJsonObject values;
-        for (const QJsonValue load : get(m_document, section(m_document, "loads") + "/children").toArray())
-        {
-            const auto entries = loadDefaults(typeName(load.toObject()));
-            if (!entries.isEmpty())
-            {
-                values[load["name"].toString()] = entries;
-            }
-        }
-        cases.insert(name, values);
+        cases.insert(name, toQt(model::amplitudes(fromQt(m_document))));
         commit(put(m_document, target, cases), t("Add ", "添加 ") + name, child(target, name));
     }
 
@@ -1371,11 +1279,8 @@ namespace morphopt::gui
         {
             return;
         }
-        auto used = family == "variable" ? get(m_document, path.section('/', 0, -2)).toObject().keys()
-                                         : names(m_document, family);
-        if (used.contains(name, Qt::CaseInsensitive) ||
-            (family == "variable" &&
-             !QRegularExpression("^(?!term_[0-9]+$)[A-Za-z_][A-Za-z0-9_]*$").match(name).hasMatch()))
+        if (!model::available_name(fromQt(m_document), family == "case" ? "step" : family.toStdString(),
+                                   name.toStdString()))
         {
             QMessageBox::warning(this, t("Rename", "重命名"), t("Invalid or duplicate name.", "名称无效或重复。"));
             return;
@@ -1416,7 +1321,6 @@ namespace morphopt::gui
             return;
         }
         const auto node = get(m_document, m_path);
-        auto document = put(m_document, m_path, QJsonValue::Undefined);
         const QString name = node["name"].toString();
         const auto kind = node["kind"].toString();
         QStringList dependencies;
@@ -1439,7 +1343,6 @@ namespace morphopt::gui
                     }
                 }
             }
-            document = remapSurfaces(document, parent, surface, -1, m_base);
         }
         else if (kind == "part" || kind == "material" || kind == "instance" || kind == "fea_component")
         {
@@ -1456,7 +1359,6 @@ namespace morphopt::gui
                     }
                 }
             }
-            document = removeComponentReferences(document, node.toObject());
         }
         if (!dependencies.isEmpty() &&
             QMessageBox::question(this, t("Delete bound objects", "删除绑定对象"),
@@ -1466,7 +1368,10 @@ namespace morphopt::gui
         {
             return;
         }
-        commit(document, t("Delete item", "删除项目"),
+        auto task = fromQt(m_document);
+        const model::Path path(m_path.toStdString());
+        model::rearrange(task, path.parent_pointer(), std::stoi(path.back()), -1);
+        commit(toQt(task), t("Delete item", "删除项目"),
                m_tree->currentItem()->parent()->data(0, Qt::UserRole).toString());
     }
 
@@ -1507,26 +1412,10 @@ namespace morphopt::gui
             }
             data["children"] = children;
         }
-        auto entries = get(m_document, parent).toArray();
-        entries.append(data);
-        auto document = put(m_document, parent, entries);
-        if (kind == "surface")
-        {
-            document = remapSurfaces(document, parent.section('/', 0, -2), -1, -1, m_base);
-        }
-        if (kind == "fea_component")
-        {
-            const auto cases = section(document, "steps") + "/params/step_values";
-            for (const auto &id : m_order)
-            {
-                const auto values = get(document, child(child(cases, id), original));
-                if (values.isArray())
-                {
-                    document = put(document, child(child(cases, id), name), values);
-                }
-            }
-        }
-        commit(document, t("Duplicate ", "复制 ") + original, child(parent, QString::number(entries.size() - 1)));
+        auto task = fromQt(m_document);
+        const auto added = model::insert(task, model::Path(parent.toStdString()).parent_pointer(), fromQt(data),
+                                         original.toStdString());
+        commit(toQt(task), t("Duplicate ", "复制 ") + original, QString::fromStdString(added.to_string()));
     }
 
     void DefinitionEditor::moveItem(int delta)
@@ -1555,40 +1444,9 @@ namespace morphopt::gui
         {
             return;
         }
-        const auto value = siblings.takeAt(from);
-        siblings.insert(to, value);
-        auto document = put(m_document, parent, siblings);
-        if (parent.endsWith("/objective_terms"))
-        {
-            const auto path = parent.section('/', 0, -2) + "/objective_function/expression";
-            const auto text = get(document, path).toString();
-            // Keep a customized sign attached to its original objective after moving a card.
-            if (!text.isEmpty() && text != objectiveNames(get(document, parent.section('/', 0, -2))).join(" + "))
-            {
-                auto swapped = text;
-                static const QRegularExpression symbol(R"(\bterm_([0-9]+)\b)");
-                auto matches = symbol.globalMatch(text);
-                qsizetype offset = 0;
-                while (matches.hasNext())
-                {
-                    const auto match = matches.next();
-                    const int index = match.captured(1).toInt();
-                    if (index == from || index == to)
-                    {
-                        const auto replacement = QString::number(index == from ? to : from);
-                        swapped.replace(match.capturedStart(1) + offset, match.capturedLength(1), replacement);
-                        offset += replacement.size() - match.capturedLength(1);
-                    }
-                }
-                document = put(document, path, swapped);
-            }
-        }
-        if (value["kind"] == "surface")
-        {
-            const auto first = m_tree->currentItem()->data(0, Qt::UserRole + 1).toString().section('_', -1).toInt();
-            document = remapSurfaces(document, parent.section('/', 0, -2), first, first + delta, m_base);
-        }
-        commit(document, t("Reorder", "调整顺序"), child(parent, QString::number(to)));
+        auto task = fromQt(m_document);
+        model::rearrange(task, model::Path(parent.toStdString()), from, to);
+        commit(toQt(task), t("Reorder", "调整顺序"), child(parent, QString::number(to)));
     }
 
 }

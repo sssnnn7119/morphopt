@@ -1,5 +1,6 @@
 #include "definition_quickstart.h"
-#include "../model/quickstart.h"
+#include "model/quickstart.h"
+#include "application/definitions.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -52,7 +53,7 @@ namespace morphopt::gui
 
         public:
             QJsonObject options;
-            QList<definition::Cavity> cavities;
+            std::vector<model::Cavity> cavities;
             bool chinese = true;
 
             void paintEvent(QPaintEvent *) override
@@ -78,7 +79,7 @@ namespace morphopt::gui
                     const auto z = a + b + c;
                     faces.append({z.x() + z.y() + z.z(), QPolygonF{project(a), project(b), project(c)}, shade});
                 };
-                const auto cylinder = [&](const definition::Cavity &c, QColor color, bool exterior)
+                const auto cylinder = [&](const model::Cavity &c, QColor color, bool exterior)
                 {
                     const int n = exterior ? 32 : c.sphere ? 20 : 24;
                     const int m = c.sphere ? 15 : 1;
@@ -1044,7 +1045,8 @@ namespace morphopt::gui
                         options["length"] = total;
                         m_values["total_length"]->setValue(total);
                     }
-                    m_preview->cavities = simp() ? QList<definition::Cavity>{} : definition::layout(options, m_chinese);
+                    m_preview->cavities = simp() ? std::vector<model::Cavity>{}
+                                                 : model::cavity_layout(definition::fromQt(options), m_chinese);
                     m_preview->options = options;
                     m_preview->update();
                     QMap<int, QStringList> members;
@@ -1124,15 +1126,12 @@ namespace morphopt::gui
                         else
                         {
                             QStringList values;
-                            QJsonObject pressures;
                             for (int channel : members.keys())
                             {
                                 auto id = QString::number(channel);
                                 auto pressure = goal.value("pressures_kpa")[id].toDouble();
-                                pressures[id] = pressure;
                                 values << id + ":" + QString::number(pressure);
                             }
-                            goal["pressures_kpa"] = pressures;
                             detail = t("Pressure case (kPa): %1%2", "压力工况 (kPa)：%1%2")
                                          .arg(values.join(", "))
                                          .arg(t(" · Target ", " · 目标 ") + target);
@@ -1148,7 +1147,7 @@ namespace morphopt::gui
                     summary << t("Preview, save or run the generated model, or expand its tree for further editing.",
                                  "生成后可直接预览、保存或进入优化器，也可展开模型继续细调。");
                     m_summary->setText(summary.join("<br><br>"));
-                    task = definition::quickDocument(options, m_chinese);
+                    task = definition::toQt(model::quick_document(definition::fromQt(options), m_chinese));
                     m_create->setEnabled(!task.isEmpty());
                     m_error->clear();
                 }

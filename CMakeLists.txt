@@ -29,6 +29,7 @@ if(MSVC)
     target_compile_options(morphopt_records PUBLIC /utf-8 /bigobj /Zc:__cplusplus /Zc:preprocessor)
     target_compile_definitions(morphopt_records PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 endif()
+add_subdirectory(src/model)
 if(MORPHOPT_BUILD_TUI)
     add_subdirectory(src/tui)
     add_dependencies(morphopt_package morphopt-tui)
@@ -78,7 +79,7 @@ if(MORPHOPT_BUILD_KERNEL)
         target_link_libraries(morphopt_kernel PUBLIC stdc++)
     endif()
     target_link_libraries(morphopt_kernel PUBLIC morphopt_archive TorchFEA::cpp torch
-        Threads::Threads
+        Threads::Threads morphopt_model
         PRIVATE Gmsh::gmsh libzip::zip morphopt_zlib)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND IS_DIRECTORY "${TORCH_INSTALL_PREFIX}/../torch.libs")
         target_link_options(morphopt_kernel PUBLIC "LINKER:-rpath-link,${TORCH_INSTALL_PREFIX}/../torch.libs")
