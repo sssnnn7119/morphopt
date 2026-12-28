@@ -80,6 +80,12 @@ namespace morphopt
         void save(const std::filesystem::path &p_folder, int p_step) const override;
 
     private:
+        /// Propagate new control nets and boundary samples in dependency order.
+        void update_followers();
+
+        /// Mesh the current exterior and cavities together.
+        [[nodiscard]] torchfea::api::MeshData mesh_boundary();
+
         double m_mesh_size; ///< One sampled FE spacing shared by the BRep faces and volume.
     };
 }

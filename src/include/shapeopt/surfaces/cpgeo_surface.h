@@ -98,6 +98,9 @@ namespace morphopt
         /// @param[in] p_mesh_size Target FE spacing for surfaces meshed from a BRep.
         void reinitialize(const std::filesystem::path &p_checkpoint = {}, double p_mesh_size = 0.) override;
 
+        /// Rebuild the control net and resample the volume boundary.
+        void reconstruct();
+
         /// Copy a source surface into the follower frame after reconstruction.
         ///
         /// @param[in] p_source Initialized CPGEO surface with the current topology.
@@ -186,5 +189,9 @@ namespace morphopt
                      std::array<double, 3> p_location, double p_perturbation, bool p_fixed);
 
         [[nodiscard]] const char *checkpoint_extension() const override { return ".cpgeo"; }
+
+    private:
+        void refresh_control_mesh();
+        void sample_boundary();
     };
 }

@@ -40,7 +40,7 @@ int main()
 
     const auto mesh = part.build_part();
     const auto original = to_aten(mesh.get_nodes());
-    const auto &outer = *part.m_surfaceinterfaces[0];
+    auto &outer = *part.m_surfaceinterfaces[0];
     const auto &inner = *part.m_surfaceinterfaces[2];
     const auto controls = part.obtain_design_sensitivity_vars();
     if (!controls.equal(at::cat({outer.control_points(), inner.control_points()})))
@@ -93,5 +93,14 @@ int main()
         {
             throw std::runtime_error("A refreshed surface still refers to the previous volume mesh");
         }
+    }
+
+    // Collapse a sampled edge while leaving the underlying CPGEO model intact.
+    const auto face = outer.m_faces.front();
+    outer.m_nodes[face[0]] = outer.m_nodes[face[1]];
+    (void)part.build_part();
+    if (!outer.m_rebuilt || outer.m_volume_ids.size() != outer.m_nodes.size())
+    {
+        throw std::runtime_error("Expected a reconstructed boundary with fresh volume node indices");
     }
 }

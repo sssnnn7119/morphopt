@@ -304,14 +304,9 @@ namespace morphopt
             this->m_initial = {};
             this->m_fixed = {};
         }
-        auto refresh = [&]
-        {
-            this->m_snapshot = this->m_model->snapshot();
-            this->m_evaluated = this->evaluate(this->reference_nodes());
-        };
         if (!this->m_rebuilt)
         {
-            refresh();
+            this->refresh_control_mesh();
         }
         if (!initial)
         {
@@ -357,10 +352,32 @@ namespace morphopt
         }
         if (this->m_rebuilt)
         {
-            this->m_model->reconstruct({{this->m_init_size, 4}, true, 0.1});
-            refresh();
+            this->reconstruct();
         }
+        else
+        {
+            this->sample_boundary();
+        }
+    }
+
+    void CPGEOSurface::refresh_control_mesh()
+    {
+        this->m_snapshot = this->m_model->snapshot();
+        this->m_evaluated = this->evaluate(this->reference_nodes());
+    }
+
+    void CPGEOSurface::reconstruct()
+    {
+        this->m_model->reconstruct({{this->m_init_size, 4}, true, 0.1});
+        this->m_rebuilt = true;
+        this->refresh_control_mesh();
+        this->sample_boundary();
+    }
+
+    void CPGEOSurface::sample_boundary()
+    {
         const auto mesh = this->m_model->sample_reference_mesh({this->m_init_size, 2});
+        this->m_volume_ids.clear();
         this->m_reference.resize(mesh->m_vertex_count);
         this->m_faces.resize(mesh->m_triangle_count);
         std::memcpy(this->m_reference.data(), mesh->m_vertices, this->m_reference.size() * sizeof(Point));
@@ -632,9 +649,8 @@ namespace morphopt
         auto direction = at::from_blob(group.m_primary_direction.data(), {3}, at::kDouble);
         direction.copy_(rotation.mv(direction));
         this->m_model.emplace(mesh, options, source.reference_nodes(), map);
-        this->m_snapshot = this->m_model->snapshot();
+        this->refresh_control_mesh();
         this->m_reference = source.m_reference;
-        this->m_evaluated = this->evaluate(this->reference_nodes());
         this->m_nodes = this->evaluate(cpgeo_data(this->m_reference));
         this->m_disks = source.m_disks;
         if (!this->m_disks.empty())
