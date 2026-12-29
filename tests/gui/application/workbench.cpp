@@ -33,6 +33,8 @@
 #include <QToolButton>
 #include <QTreeWidget>
 
+#include <filesystem>
+#include <iostream>
 #include <stdexcept>
 
 namespace
@@ -58,7 +60,7 @@ namespace
     }
 }
 
-int main(int argc, char **argv)
+int main(int argc, char **argv) try
 {
     using namespace morphopt::gui;
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -306,7 +308,8 @@ def objective(
               !definition::inspectCallback(callback, "missing").error.isEmpty(),
           "Offline snippet placement lost the callback signature or multiline expression");
     const auto task = root.filePath("offline.morph");
-    exportTask(task, editor->document(), QFileInfo(QString::fromLocal8Bit(argv[1])).absolutePath());
+    const auto directory = QFileInfo(QString::fromLocal8Bit(argv[1])).absoluteDir();
+    exportTask(task, editor->document(), directory.absolutePath());
     const auto portable = readTask(task);
     check(portable.source.contains("morphopt_assets/bending_objective.py") &&
               QFileInfo::exists(root.filePath("morphopt_assets/bending_objective.py")),
@@ -316,10 +319,14 @@ def objective(
     check(source && source->isReadOnly() && source->toPlainText().startsWith("{\n  \"label\":"),
           "Read-only source lost the task's order");
     check(source->toPlainText().contains("\"penalty_threshold_h\": 1.5") &&
-              source->toPlainText().contains("\"generated_by\": {}") && source->toPlainText().contains("\"E\": 1.0") &&
-              source->toPlainText().contains(QFileInfo(QString::fromLocal8Bit(argv[1])).absolutePath()),
-          "The read-only model must expose defaults and the resolved asset path");
+              source->toPlainText().contains("\"generated_by\": {}") && source->toPlainText().contains("\"E\": 1.0"),
+          "The read-only model must expose defaults");
     const auto expanded = QJsonDocument::fromJson(source->toPlainText().toUtf8()).object();
+    const auto functionPath = definition::section(expanded, "objective") + "/params/objective_function";
+    const QFileInfo asset(definition::get(expanded, functionPath + "/variables/objective/file").toString());
+    check(asset.isAbsolute() && std::filesystem::equivalent(asset.filesystemFilePath(),
+                                                            directory.filesystemAbsolutePath() / "bending_objective.py"),
+          "The read-only model must resolve the Python file to the original asset");
     const auto [restored, notices] = definition::importDocument(expanded, true);
     check(notices.isEmpty() && restored == expanded,
           "Archiving the full material model must preserve inactive coefficients without warnings");
@@ -345,7 +352,6 @@ def objective(
 
     // The tree uses cascaded CAD menus. The definition card opens a separate type picker.
     DefinitionEditor cad;
-    const auto directory = QFileInfo(QString::fromLocal8Bit(argv[1])).absoluteDir();
     const auto gripper = readTask(directory.filePath("05_gripper.morph"));
     cad.setDocument(gripper.document, directory.absolutePath());
     cad.resize(1120, 800);
@@ -551,4 +557,9 @@ def objective(
     check(history.issues().size() == before + 1 && count->text() == "0", "Invalid worker count was silently reset");
     count->setText("1");
     check(history.issues().size() == before, "Correcting worker count must re-enable assignment");
+}
+catch (const std::exception &error)
+{
+    std::cerr << "desktop/workbench: " << error.what() << '\n';
+    return 1;
 }

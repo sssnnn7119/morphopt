@@ -31,7 +31,8 @@ def interactive(root):
         if child["kind"] == "surface":
             child["params"]["seed_size"] = 2
     nodes["updater"]["params"]["geometry"][0]["max_step_iter"] = 3
-    task["result_folder"] = str(root / "result folders")
+    # Keep the output field visible even when the runner has a long TMPDIR.
+    task["result_folder"] = "result folders"
     source = root / "0 bending task.morph"
     source.write_text(json.dumps(task), encoding="utf-8")
 
@@ -39,19 +40,25 @@ def interactive(root):
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
     process = subprocess.Popen(
         [binary, source, "--lang", "en", "--device", "cpu"],
-        stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM="xterm-256color")
+        cwd=root, stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM="xterm-256color")
     )
     os.close(slave)
 
-    def wait_for(expected, budget=90):
-        screen = bytearray()
+    pending = b""
+
+    def wait_for(expected, budget=90, *, absent=None, end=b"\0"):
+        nonlocal pending
+        frame = b""
         deadline = time.monotonic() + budget
         while time.monotonic() < deadline:
-            if select.select([master], [], [], 0.25)[0]:
-                screen.extend(os.read(master, 65536))
-                if expected in screen:
-                    return bytes(screen)
-        text = re.sub(r"\033\[[0-9;?]*[a-zA-Z]", "", screen.decode(errors="replace"))
+            # FTXUI flushes each screen with NUL. A PTY read can split or combine frames.
+            if end in pending:
+                frame, _, pending = pending.partition(end)
+                if expected in frame and (absent is None or absent not in frame):
+                    return frame
+            elif select.select([master], [], [], 0.25)[0]:
+                pending += os.read(master, 65536)
+        text = re.sub(r"\033\[[0-9;?]*[a-zA-Z]", "", frame.decode(errors="replace"))
         raise AssertionError((expected, re.sub(" +", " ", text[-5500:])))
 
     try:
@@ -90,10 +97,14 @@ def interactive(root):
             subprocess.run([binary.with_name("morphopt"), "check", generated], check=True)
         # A new task starts empty even when another task is open.
         blank = root / "blank.morph"
+        os.write(master, b"N")
+        wait_for(b"Task name", 5)
+        os.write(master, b"M")
+        wait_for(b"Save and open overview", 5)
+        os.write(master, b"\x1b")
+        # The editor title stays visible behind the modal until Escape is processed.
+        wait_for(b"Task name", 5, absent=b"Save and open overview")
         for key, expected in [
-            (b"N", b"Task name"),
-            (b"M", b"Save and open overview"),
-            (b"\x1b", b"Task name"),
             (b"m", b"Save and open overview"),
             (os.fsencode(blank) + b"\r", b"No committed steps"),
             (b"1", b"Task definition"),
@@ -218,9 +229,7 @@ def interactive(root):
             if expected == b"Type to replace":
                 # A centered modal must leave the shortcut bar at the bottom of the 36-row PTY.
                 tail = frame.split(expected)[-1]
-                if b"Module" not in tail:
-                    tail += wait_for(b"Module", 5)
-                assert tail.split(b"Module")[0].count(b"\n") >= 12
+                assert b"Module" in tail and tail.split(b"Module")[0].count(b"\n") >= 12
         model = json.loads(created.read_text(encoding="utf-8"))
         sections = {child["kind"]: child for child in model["root"]["children"]}
         assert sections["steps"]["params"]["step_values"]["load_case_1"] == {"pressure_1": [0.05]}
@@ -249,7 +258,7 @@ def interactive(root):
         os.write(master, b"\t\t3\t")
         wait_for(b"Solver worker 3")
         os.write(master, b"\x1b")
-        wait_for(b"CHECKED", 5)
+        wait_for(b"CHECKED", 5, absent=b"Run optimization")
         os.write(master, b"r")
         frame = wait_for(b"result folders")
         assert b"Solver worker 2" in frame and b"Solver worker 3" not in frame
@@ -308,7 +317,8 @@ def interactive(root):
             wait_for(expected, 30)
         assert (tables / "fields.csv").is_file()
         os.write(master, b"q")
-        wait_for(b"Result:")
+        # The final summary is plain stdout after FTXUI has restored the terminal.
+        wait_for(b"Result:", 3, end=b"\n")
         assert process.wait(timeout=3) == 0
     finally:
         if process.poll() is None:
@@ -317,7 +327,7 @@ def interactive(root):
         os.close(master)
 
 
-binary, example = map(Path, sys.argv[1:])
+binary, example = (Path(arg).absolute() for arg in sys.argv[1:])
 new_task = snapshot("--new")
 assert "Task name" in new_task and "outputs/untitled" in new_task
 assert "03_bending_actuator" not in new_task and "Quick start" not in new_task
