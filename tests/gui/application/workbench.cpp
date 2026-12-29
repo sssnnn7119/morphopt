@@ -289,24 +289,28 @@ int main(int argc, char **argv) try
         window.loadDefinition(QString::fromLocal8Bit(argv[1]));
     }
 #endif
-    const auto callback = QString::fromLatin1(R"PY(
-"""def missing(x):
-    return x"""
-def objective(
-    responses: dict[str, object],
-) -> float:
-    """A multi-line
-    callback description."""
-    val = (
-        responses["load_case_1"]  # commented parenthesis )
-    )
-    return val
-)PY");
-    const auto location = definition::inspectCallback(callback, "objective", 10);
-    check(location.line == 9 && location.argument == "responses" && location.indentation == "    " &&
-              definition::inspectCallback(callback, "objective", 20).line == 12 &&
-              !definition::inspectCallback(callback, "missing").error.isEmpty(),
-          "Offline snippet placement lost the callback signature or multiline expression");
+    const QString callback = QStringLiteral("\n"
+                                            "\"\"\"def missing(x):\n"
+                                            "    return x\"\"\"\n"
+                                            "def objective(\n"
+                                            "    responses: dict[str, object],\n"
+                                            ") -> float:\n"
+                                            "    \"\"\"A multi-line\n"
+                                            "    callback description.\"\"\"\n"
+                                            "    val = (\n"
+                                            "        responses[\"load_case_1\"]  # commented parenthesis )\n"
+                                            "    )\n"
+                                            "    return val\n");
+    for (const auto &code : {callback, QString(callback).replace("\n", "\r\n")})
+    {
+        const auto location = definition::inspectCallback(code, "objective", 10);
+        check(location.error.isEmpty(), "Offline callback definition not found");
+        check(location.argument == "responses", "Offline callback lost the first parameter");
+        check(location.indentation == "    ", "Offline callback lost the body indentation");
+        check(location.line == 9, "Insert before the multiline statement at line 9");
+        check(definition::inspectCallback(code, "objective", 20).line == 12, "Insert before the return at line 12");
+        check(!definition::inspectCallback(code, "missing").error.isEmpty(), "A docstring cannot define a callback");
+    }
     const auto task = root.filePath("offline.morph");
     const auto directory = QFileInfo(QString::fromLocal8Bit(argv[1])).absoluteDir();
     exportTask(task, editor->document(), directory.absolutePath());

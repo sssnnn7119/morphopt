@@ -1,4 +1,5 @@
 #include "model/validation.h"
+#include "model/python.h"
 #include "model/quickstart.h"
 #include "model/task_io.h"
 #include <algorithm>
@@ -219,6 +220,12 @@ namespace
         check(std::ranges::none_of(model::issues(doc, {}, false),
                                    [&](const auto &issue) { return issue.path == variable; }),
               "A multiline Python signature must be recognized offline");
+        const auto signature = model::python_signature(
+            "def evaluate_extra(x): pass\n"
+            "def evaluate(\n    states: dict[str, object], options=(1, 2),\n) -> float:\n    return 0",
+            "evaluate");
+        check(signature && signature->argument == "states" && signature->body_line == 4,
+              "Offline signatures must retain the first argument across nested defaults");
 
         const auto loads = model::module(doc, "loads");
         auto add = [&](const std::string &type)

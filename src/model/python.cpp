@@ -2,7 +2,6 @@
 #include "utils/json.h"
 #include <algorithm>
 #include <cctype>
-#include <regex>
 
 namespace morphopt::model
 {
@@ -105,18 +104,55 @@ namespace morphopt::model
                             }
                         }
                     });
-        static const std::regex def(
-            R"((?:^|\n)def[ \t]+([a-zA-Z_]\w*)\s*\(\s*([a-zA-Z_]\w*)?[^)]*\)[ \t]*(?:->[^\n:]+)?:[ \t]*\r?)");
-        for (std::sregex_iterator it(source.cbegin(), source.cend(), def), end; it != end; ++it)
+        // Only top-level definitions are visible to the objective loader.
+        constexpr auto npos = std::string::npos;
+        for (auto pos = source.find("def"); pos != npos; pos = source.find("def", pos + 3))
         {
-            if ((*it)[1] == function)
+            if ((pos && source[pos - 1] != '\n') || (source[pos + 3] != ' ' && source[pos + 3] != '\t'))
             {
-                const auto start = (*it)[0].second;
-                const int line =
-                    start != source.cend() && *start == '\n' ? int(std::count(source.cbegin(), start, '\n')) + 1 : -1;
-                const auto arg = (*it)[2].str();
-                return PythonSignature{std::move(source), arg, line};
+                continue;
             }
+            const auto name = source.find_first_not_of(" \t", pos + 3);
+            if (name == npos || source.compare(name, function.size(), function) != 0)
+            {
+                continue;
+            }
+            const auto open = source.find_first_not_of(" \t", name + function.size());
+            if (open == npos || source[open] != '(')
+            {
+                continue;
+            }
+
+            // Annotations and defaults can span lines and contain nested parentheses.
+            size_t after = open + 1;
+            int depth = 1;
+            while (depth && after < source.size())
+            {
+                const char c = source[after++];
+                depth += (c == '(') - (c == ')');
+            }
+            auto colon = source.find_first_not_of(" \t", after);
+            if (colon != npos && source.compare(colon, 2, "->") == 0)
+            {
+                colon = source.find_first_of(":\n", colon + 2);
+            }
+            if (colon == npos || source[colon] != ':')
+            {
+                return std::nullopt;
+            }
+
+            const auto first = source.find_first_not_of(" \t\r\n", open + 1);
+            auto end = first;
+            while (std::isalnum(static_cast<unsigned char>(source[end])) || source[end] == '_')
+            {
+                ++end;
+            }
+            auto argument = source.substr(first, end - first);
+            const auto body = source.find_first_not_of(" \t\r", colon + 1);
+            const int line = body != npos && source[body] == '\n'
+                                 ? int(std::count(source.begin(), source.begin() + body, '\n')) + 1
+                                 : -1;
+            return PythonSignature{std::move(source), std::move(argument), line};
         }
         return std::nullopt;
     }
