@@ -153,8 +153,8 @@ namespace
 
         model::Bundle bundle;
         const auto nodes = model::prepare_task(task, saved.parent_path(), &bundle);
-        check(nodes.at("geometry").at("children").at(0).at("params").at("mesh_file") ==
-                  (saved.parent_path() / "morphopt_assets/source.inp").generic_string(),
+        const auto mesh = nodes.at("geometry").at("children").at(0).at("params").at("mesh_file").get<fs::path>();
+        check(mesh.is_absolute() && fs::equivalent(mesh, saved.parent_path() / "morphopt_assets/source.inp"),
               "Resolve runtime mesh file");
         const auto result = root / "result";
         model::publish(bundle, result / model::restart_file);
@@ -214,7 +214,8 @@ namespace
                   missing, [&](const auto &issue)
                   { return issue.path == variable && issue.message.find("evaluate") != std::string::npos; }),
               "Text in comments or strings cannot define a callback");
-        doc[variable / "source"] = "def evaluate(\n    states: dict,\n) -> float:\n    return 0";
+        doc[variable / "source"] =
+            "import math\r\n\r\ndef evaluate(\r\n    states: dict,\r\n) -> float:\r\n    return 0";
         check(std::ranges::none_of(model::issues(doc, {}, false),
                                    [&](const auto &issue) { return issue.path == variable; }),
               "A multiline Python signature must be recognized offline");

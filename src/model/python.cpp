@@ -106,8 +106,7 @@ namespace morphopt::model
                         }
                     });
         static const std::regex def(
-            R"(^def[ \t]+([a-zA-Z_]\w*)\s*\(\s*([a-zA-Z_]\w*)?[^)]*\)[ \t]*(?:->[^\n:]+)?:[ \t]*\r?)",
-            std::regex::ECMAScript | std::regex::multiline);
+            R"((?:^|\n)def[ \t]+([a-zA-Z_]\w*)\s*\(\s*([a-zA-Z_]\w*)?[^)]*\)[ \t]*(?:->[^\n:]+)?:[ \t]*\r?)");
         for (std::sregex_iterator it(source.cbegin(), source.cend(), def), end; it != end; ++it)
         {
             if ((*it)[1] == function)
