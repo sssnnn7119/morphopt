@@ -20,14 +20,19 @@ namespace morphopt
                                                                  const std::filesystem::path &p_path,
                                                                  double p_seed_size)
     {
+        return std::unique_ptr<BspSurface>(new BspSurface(p_name, p_updatable, p_path, p_seed_size));
+    }
+
+    BspSurface::BspSurface(const std::string &p_name, bool p_updatable, const std::filesystem::path &p_path,
+                           double p_seed_size)
+        : ControlPointSurface(p_name, p_updatable, p_seed_size)
+    {
         detail::require(p_seed_size > 0, "BSP sampling spacing must be positive");
         const auto net = detail::read_bsp_archive(p_path);
-        auto surface = std::unique_ptr<BspSurface>(new BspSurface(p_name, p_updatable, p_seed_size));
-        surface->m_rows = net.m_rows;
-        surface->m_columns = net.m_columns;
-        surface->m_degree = net.m_degree;
-        surface->m_controls = at::tensor(net.m_controls, at::kDouble).view({-1, 3});
-        return surface;
+        this->m_rows = net.m_rows;
+        this->m_columns = net.m_columns;
+        this->m_degree = net.m_degree;
+        this->m_controls = at::tensor(net.m_controls, at::kDouble).view({-1, 3});
     }
 
     std::unique_ptr<BspSurface> BspSurface::initialize_cylinder(const std::string &p_name, bool p_updatable,
@@ -36,47 +41,60 @@ namespace morphopt
                                                                 std::array<double, 3> p_init_location,
                                                                 double p_perturbation_l)
     {
+        return std::unique_ptr<BspSurface>(new BspSurface(p_name, p_updatable, p_r0, p_length, p_seed_size,
+                                                          p_num_u_ratio, p_num_v_ratio, p_degree, p_init_location,
+                                                          p_perturbation_l));
+    }
+
+    BspSurface::BspSurface(const std::string &p_name, bool p_updatable, double p_r0, double p_length,
+                           double p_seed_size, int p_num_u_ratio, int p_num_v_ratio, int p_degree,
+                           std::array<double, 3> p_init_location, double p_perturbation_l)
+        : ControlPointSurface(p_name, p_updatable, p_seed_size)
+    {
         detail::require(p_r0 > 0 && p_length > 0 && p_seed_size > 0 && p_num_u_ratio > 0 && p_num_v_ratio > 0 &&
                             p_degree > 0,
                         "Invalid B-spline cylinder dimensions");
-        auto surface = std::unique_ptr<BspSurface>(new BspSurface(p_name, p_updatable, p_seed_size));
         constexpr double tau = 2 * std::numbers::pi;
         // Python rounds half-integers to even when aligning the control counts.
         const auto rounded = [](double value) { return static_cast<int>(std::nearbyint(value)); };
         const auto circumferential = rounded(tau * p_r0 / p_seed_size);
         const int segment = std::lcm(12, p_num_u_ratio);
-        surface->m_columns = std::max(1, rounded(double(circumferential) / segment)) * segment;
-        surface->m_rows = rounded(p_length / p_seed_size);
+        this->m_columns = std::max(1, rounded(double(circumferential) / segment)) * segment;
+        this->m_rows = rounded(p_length / p_seed_size);
         if (p_num_v_ratio > 1)
         {
             const int reserved = 2 * m_guard + p_degree;
             const int unit = std::lcm(2, p_num_v_ratio);
             const int minimum = (p_num_v_ratio * (p_degree + 1) + unit - 1) / unit;
-            surface->m_rows = reserved + unit * std::max(minimum, rounded(double(surface->m_rows - reserved) / unit));
+            this->m_rows = reserved + unit * std::max(minimum, rounded(double(this->m_rows - reserved) / unit));
         }
-        else if (surface->m_rows % 2 == 0)
+        else if (this->m_rows % 2 == 0)
         {
-            ++surface->m_rows;
+            ++this->m_rows;
         }
-        detail::require(surface->m_rows > p_degree && surface->m_columns > p_degree,
+        detail::require(this->m_rows > p_degree && this->m_columns > p_degree,
                         "Too few cylinder controls for the requested B-spline degree");
-        surface->m_degree = p_degree;
-        surface->m_controls = at::empty({int64_t(surface->m_rows) * surface->m_columns, 3}, at::kDouble);
-        auto points = surface->m_controls.accessor<double, 2>();
-        for (int i = 0; i < surface->m_rows; ++i)
+        this->m_degree = p_degree;
+        this->m_controls = at::empty({int64_t(this->m_rows) * this->m_columns, 3}, at::kDouble);
+        auto points = this->m_controls.accessor<double, 2>();
+        for (int i = 0; i < this->m_rows; ++i)
         {
-            const auto z = p_length * i / (surface->m_rows - 1);
+            const auto z = p_length * i / (this->m_rows - 1);
             const auto r = p_perturbation_l > 0 ? p_r0 * (1 + .04 * std::cos(tau * z / p_perturbation_l)) : p_r0;
-            for (int j = 0; j < surface->m_columns; ++j)
+            for (int j = 0; j < this->m_columns; ++j)
             {
-                const auto angle = tau * (surface->m_columns - 1 - j) / surface->m_columns;
-                auto point = points[i * surface->m_columns + j];
+                const auto angle = tau * (this->m_columns - 1 - j) / this->m_columns;
+                auto point = points[i * this->m_columns + j];
                 point[0] = p_init_location[0] + r * std::cos(angle);
                 point[1] = p_init_location[1] + r * std::sin(angle);
                 point[2] = p_init_location[2] + z;
             }
         }
-        return surface;
+    }
+
+    void BspSurface::project_volume_nodes(at::Tensor &p_coordinates) const
+    {
+        p_coordinates.index_copy_(0, at::tensor(m_volume_ids, at::kLong), map_design_nodes(m_controls));
     }
 
     BspSurface::Caps BspSurface::cap_nodes() const

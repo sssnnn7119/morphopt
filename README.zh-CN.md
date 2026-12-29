@@ -32,11 +32,11 @@ MorphOpt 使用 [TorchFEA](https://github.com/sssnnn7119/torchfea) 求解非线�
 
 导出迭代历史时，MP4（H.264）使用实色背景，GIF 可选透明背景。GIF 每帧的整幅画面共用 256 个色位，启用透明背景时其中一个色位用于透明。可以单独设置色条字体和字号，分别显示或隐藏色条和坐标系。
 
-优化、续算和重新求解有限元需要已配置好运行环境的内核。桌面程序在同目录或 `MORPHOPT_EXECUTABLE` 指定的位置找到 `morphopt` 后会启用计算功能。标准 Python 安装包仍包含两个程序。
+优化、续算和重新求解有限元需要已配置好运行环境的内核。桌面程序在同目录或 `MORPHOPT_EXECUTABLE` 指定的位置找到 `morphopt` 后会启用计算功能。标准 Python 安装包同时提供计算内核、桌面界面和终端界面。
 
 ### Python 启动器
 
-安装 MorphOpt 后会得到两个独立的 C++ 程序。桌面程序 `morphopt-ui` 使用 Qt 6 和 VTK，优化内核 `morphopt` 负责检查、计算和续算。桌面程序通过子进程调用内核。Python 启动器负责定位程序和动态库，可以在终端或 Jupyter 中直接打开窗口。
+安装 MorphOpt 后可使用三个独立的 C++ 程序。终端程序 `morphopt-tui` 支持 SSH 会话。桌面程序 `morphopt-ui` 使用 Qt 6 和 VTK，优化内核 `morphopt` 负责检查、计算和续算。桌面程序通过子进程调用内核。Python 启动器负责定位程序和动态库，可以在终端或 Jupyter 中直接打开窗口。
 
 请使用 Python 3.12 及以上版本和 PyTorch 2.9.1。pip 自动安装 `torchfea`、`cpgeo` 和 `gmsh`。优化器和桌面程序默认使用随附的 Gmsh 4.15.2 动态库。三个平台都支持 CPU，Windows 和 Linux 使用 CUDA 时需要相应的 PyTorch 和驱动。默认安装包含原生桌面程序，可用于编辑任务、查看结果和导出数据。
 
@@ -47,7 +47,25 @@ python -m pip install -e .
 morphopt-ui example/03_bending_actuator.morph
 ```
 
+### 终端界面
+
+在本地终端或 SSH 会话中运行 `morphopt-tui`，用方向键选择任务文件或结果目录。也可直接指定路径。
+
+```sh
+morphopt-tui --new
+morphopt-tui --edit example/03_bending_actuator.morph
+morphopt-tui --attach /path/to/run
+```
+
+按 `N` 直接新建空白任务，按 `D` 编辑已打开的任务。按 `W` 可单独打开快速开始向导。编辑器按模块组织几何、载荷、工况、材料、目标、求解器和更新器。按 `S` 保存修改，按 `A` 另存为新文件，按 `Q` 返回监视页。在编辑器中按 `M` 直接进入总览，新任务会先提示保存。监视页中按 `1` 查看任务，按 `2` 查看总览，按 `R` 设置计算参数并启动。保存和另存为均将外部资产复制到 `.morph` 文件旁的 `morphopt_assets/`，并以相对路径引用。选定迭代步后按 `X` 打开有限元复算与结果导出工具。
+
+按 `C` 检查任务，按 `R` 核对输出目录、主设备和各求解线程的设备。按回车后默认持续计算，输入正整数可限定新增步数。优化进程随当前终端会话结束。按 `S` 立即中断当前迭代。状态变为“已停止”后，按 `D` 返回优化定义，按 `Q` 退出。按 `R` 从最近一次完整保存的迭代续算。若首步尚未保存，按 `R` 重新开始。`--attach` 以只读方式跟踪结果，续算时直接传入结果目录。
+
+[终端预览](docs/guide/terminal.png) · [快捷键与独立构建](docs/reference/cli.md#终端界面) · [终端源码](src/tui/)
+
 ### 桌面界面
+
+使用 `morphopt-ui` 打开桌面编辑器、任务文件或优化结果。
 
 ```sh
 morphopt-ui
@@ -183,6 +201,8 @@ Python 版工作空间目标使用 24 个工况和三路压力的雅可比列。
 
 用 `examples` 一次构建全部五个程序，也可以单独构建表中的任一目标，例如 `bending_cpp`。
 
+每个 [C++ 算例](example/03_bending_actuator.cpp) 都用 `ThisController` 派生类定义任务。嵌套类分别声明模型、工况、求解器、目标和设计更新。`objective_function` 定义物理目标，局部更新器的 `define_objective` 注册子优化目标和约束。类的注册顺序及生命周期见[内核扩展接口](docs/reference/core.md)。
+
 ```sh
 cmake --build build --target examples -j 4
 ./build/bending_cpp check
@@ -192,8 +212,8 @@ cmake --build build --target examples -j 4
 直接无参数启动时，前四个程序使用两张 GPU，夹爪程序使用一张 GPU。以下是 `bending_cpp` 的默认启动方式。
 
 ```cpp
-auto controller = define_task();
-controller.m_solver.set_devices({"cuda:0", "cuda:1"});
+ThisController controller;
+controller.m_solver->set_devices({"cuda:0", "cuda:1"});
 controller.optimize("cuda:0", 100);
 ```
 
@@ -296,7 +316,7 @@ cmake --install build --config Release --component morphopt --prefix "$INSTALL_P
 
 ### 构建原生桌面程序
 
-需要 Ninja 和平台图形开发库。Linux 需要 X11、XCB、XKB、字体和 OpenGL 开发包，完整列表见[发布工作流](.github/workflows/release.yml)。首次静态配置会下载并校验 Qt Base、Qt SVG 和 VTK 源码，再进行编译。建议为中间文件预留约 10 GB 空间。
+需要 Ninja 和平台图形开发库。Linux 需要 Wayland、X11、XCB、XKB、ICU、字体和 OpenGL 开发包，完整列表见[发布工作流](.github/workflows/release.yml)。首次静态配置会下载并校验 Qt Base、Qt SVG 和 VTK 源码，再进行编译。建议为中间文件预留约 10 GB 空间。
 
 要生成独立桌面压缩包，在已安装 CPGEO、Gmsh 和 NumPy 的 Python 环境中运行以下命令。
 
@@ -330,7 +350,7 @@ cmake --build build-desktop --target morphopt_package -j 4
 ./build-desktop/morphopt-ui example/03_bending_actuator.morph
 ```
 
-[桌面源码](src/ui/)和[构建脚本](cmake/BuildDesktopSDK.cmake)随源码包提供。重复构建时可用 `-DMORPHOPT_UI_SDK=/path/to/prefix` 指向已安装的静态 SDK。要用本地修改的 Qt 重新链接，在新的构建目录使用同一命令并指定该 SDK。也可以使用 `-DMORPHOPT_STATIC_UI=OFF`，通过 `CMAKE_PREFIX_PATH` 指定现有的 Qt 6 和启用了 Qt 支持的 VTK。直接启动两个程序时需要配置内核的运行时依赖。
+[桌面源码](src/gui/)和[构建脚本](cmake/BuildDesktopSDK.cmake)随源码包提供。重复构建时可用 `-DMORPHOPT_UI_SDK=/path/to/prefix` 指向已安装的静态 SDK。要用本地修改的 Qt 重新链接，在新的构建目录使用同一命令并指定该 SDK。也可以使用 `-DMORPHOPT_STATIC_UI=OFF`，通过 `CMAKE_PREFIX_PATH` 指定现有的 Qt 6 和启用了 Qt 支持的 VTK。直接启动两个程序时需要配置内核的运行时依赖。
 
 ### 从源码安装 Python 包
 
@@ -353,7 +373,7 @@ python -m pip install --no-build-isolation -e .
 
 ## 测试
 
-[单元测试](tests/unit/)的目录结构与 [src/kernel/](src/kernel/) 一致。[集成测试](tests/morphopt/)覆盖任务校验、梯度、优化和续算。[原生界面测试](tests/ui/)覆盖编辑、渲染、结果浏览和进程控制。如需独立校验已保存的 VTK 文件，请用 `python -m pip install "pyvista>=0.47.1"` 安装测试依赖。
+[单元测试](tests/unit/)的目录结构与 [src/kernel/](src/kernel/) 一致。[集成测试](tests/morphopt/)覆盖任务校验、梯度、优化和续算。[原生界面测试](tests/gui/)覆盖编辑、渲染、结果浏览和进程控制。如需独立校验已保存的 VTK 文件，请用 `python -m pip install "pyvista>=0.47.1"` 安装测试依赖。
 
 ```sh
 cmake --build build -j 4

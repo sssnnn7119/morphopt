@@ -1,4 +1,5 @@
 #include "optcore/task_parser.h"
+#include "model/task_io.h"
 
 #include "codesign/constraints.h"
 #include "codesign/offset_boundary_part.h"
@@ -40,7 +41,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <fstream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -57,46 +57,26 @@ namespace morphopt
     TaskParser::TaskParser(const std::filesystem::path &p_path)
         : m_directory(std::filesystem::absolute(p_path).parent_path())
     {
-        std::ifstream stream(p_path);
-        if (!stream)
-        {
-            throw std::runtime_error("Cannot open task: " + p_path.string());
-        }
-        m_document = Json::parse(stream);
+        m_document = model::read(p_path);
     }
 
-    Controller TaskParser::parse(std::optional<ObjectiveFunction> p_objective) const
+    Controller TaskParser::parse(std::unique_ptr<ObjectiveFunction> p_objective) const
     {
-        auto [nodes, history] = prepare_assets(p_objective.has_value());
+        model::Bundle archive;
+        auto nodes = model::prepare_task(m_document, m_directory, p_objective ? nullptr : &archive);
         auto params = parse_params(nodes);
-        Solver solver(nodes.at("solver").at("params").value("task_step_list", std::vector<std::vector<std::string>>{}));
-        auto updater = parse_updaters(nodes.at("updater").at("params"), params);
+        auto solver = std::make_unique<Solver>(
+            nodes.at("solver").at("params").value("task_step_list", std::vector<std::vector<std::string>>{}));
+        auto updater = parse_updaters(nodes.at("updater").at("params"), *params);
         if (!p_objective)
         {
             const auto &settings = nodes.at("objective").at("params");
-            p_objective.emplace(parse_objective(settings, params.m_feamodel));
+            p_objective = parse_objective(settings, *params->m_feamodel);
         }
         Controller task(text(m_document, "label"), text(m_document, "result_folder"), std::move(params),
-                        std::move(solver), std::move(updater), std::move(*p_objective));
-        task.m_history = std::move(history);
+                        std::move(solver), std::move(updater), std::move(p_objective));
+        task.m_history.m_task = std::move(archive);
         return task;
-    }
-
-    namespace
-    {
-        /// Read a script or STEP model without modifying line endings.
-        /// @param[in] p_path Resolved input path.
-        /// @param[in] p_kind File type for diagnostics.
-        /// @return Original file bytes.
-        std::string read_asset(const fs::path &p_path, const std::string &p_kind)
-        {
-            require(fs::is_regular_file(p_path), "Missing " + p_kind + " file: " + p_path.string());
-            std::ifstream stream(p_path, std::ios::binary);
-            require(stream.is_open(), "Cannot open " + p_kind + " file: " + p_path.string());
-            std::string content(std::istreambuf_iterator<char>(stream), {});
-            require(!content.empty(), "Empty " + p_kind + " file: " + p_path.string());
-            return content;
-        }
     }
 
     std::string TaskParser::read_step(const Json &p_params)
@@ -105,174 +85,21 @@ namespace morphopt
                 "StepImport requires exactly one of file or data");
         if (p_params.contains("file"))
         {
-            return read_asset(text(p_params, "file"), "STEP");
+            return model::read_asset(text(p_params, "file"), "STEP file");
         }
-        std::string_view data = p_params.at("data").get_ref<const std::string &>();
-        constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        require(!data.empty() && data.size() % 4 == 0, "Invalid embedded STEP size");
-        data.remove_suffix(data.ends_with("==") ? 2 : data.ends_with("=") ? 1 : 0);
-        std::string result;
-        result.reserve(data.size() * 3 / 4);
-        unsigned int bits = 0, pending = 0;
-        for (const char c : data)
-        {
-            const auto index = alphabet.find(c);
-            if (index == std::string_view::npos)
-            {
-                throw std::invalid_argument("Invalid embedded STEP character");
-            }
-            bits = (bits << 6) | static_cast<unsigned int>(index);
-            pending += 6;
-            if (pending >= 8)
-            {
-                pending -= 8;
-                result.push_back(static_cast<char>((bits >> pending) & 255));
-            }
-        }
-        return result;
+        return model::decode_step(p_params.at("data").get_ref<const std::string &>());
     }
 
-    TaskParser::PreparedTask TaskParser::prepare_assets(bool p_compiled) const
+    std::unique_ptr<Params> TaskParser::parse_params(const Json &p_nodes)
     {
-        auto document = m_document;
-        auto &root = document.at("root");
-        require(text(root, "kind") == "problem", "Expected problem root");
-        auto &children = root.at("children");
-        std::set<std::string> kinds{"geometry", "loads", "steps", "materials", "solver", "updater", "objective"};
-        auto nodes = Json::object();
-        History history;
-        const auto resolve = [&](Json &params, Json &saved, const char *key)
-        {
-            const auto path = (m_directory / text(params, key)).lexically_normal();
-            require(fs::is_regular_file(path), "Missing asset: " + path.string());
-            params[key] = path.string();
-            saved[key] = history.add_asset(path, path);
-        };
-        for (auto &archive : children)
-        {
-            const auto kind = text(archive, "kind");
-            require(kinds.erase(kind) == 1, "Unknown or duplicate component: " + kind);
-            if (!p_compiled && kind == "objective" && archive.at("params").contains("objective_function") &&
-                archive.at("params").at("objective_function").contains("variables"))
-            {
-                auto &runtime = nodes[kind] = archive;
-                auto &variables = runtime.at("params").at("objective_function").at("variables");
-                auto &archived = archive.at("params").at("objective_function").at("variables");
-                for (auto &[name, variable] : variables.items())
-                {
-                    if (variable.at("type") != "python")
-                    {
-                        continue;
-                    }
-                    require(variable.contains("file") != variable.contains("source"),
-                            "Python variable " + name + " requires exactly one of file or source");
-                    fs::path filename = name + ".py";
-                    if (variable.contains("file"))
-                    {
-                        filename = m_directory / text(variable, "file");
-                        variable.erase("file");
-                        variable["source"] = read_asset(filename, "Python");
-                    }
-                    auto &saved = archived.at(name);
-                    saved.erase("source");
-                    saved["file"] = history.add_asset(filename, text(variable, "source"));
-                }
-            }
-            if (kind == "materials")
-            {
-                auto &runtime = nodes[kind] = archive;
-                auto &materials = runtime.at("children");
-                for (std::size_t i = 0; i < materials.size(); ++i)
-                {
-                    auto &params = materials.at(i).at("params");
-                    if (params.contains("file"))
-                    {
-                        resolve(params, archive.at("children").at(i).at("params"), "file");
-                    }
-                }
-            }
-            if (kind != "geometry")
-            {
-                continue;
-            }
-            auto &runtime = nodes[kind] = archive;
-            auto &parts = runtime.at("children");
-            for (std::size_t i = 0; i < parts.size(); ++i)
-            {
-                auto &part = parts.at(i);
-                auto &copy = archive.at("children").at(i);
-                if (part.at("params").at("type") == "INPPart")
-                {
-                    resolve(part.at("params"), copy.at("params"), "mesh_file");
-                }
-                auto &features = part.at("children");
-                for (std::size_t j = 0; j < features.size(); ++j)
-                {
-                    auto &child = features.at(j);
-                    auto &params = child.at("params");
-                    auto &saved = copy.at("children").at(j).at("params");
-                    if (child.at("kind") == "surface")
-                    {
-                        if (params.at("type") == "mesh_surface")
-                        {
-                            resolve(params, saved, "path_stl");
-                        }
-                        else if (params.at("type") == "bsp_file" || params.at("type") == "cpgeo_file")
-                        {
-                            resolve(params, saved, "file");
-                        }
-                    }
-                    else if (child.at("kind") == "cad_operation" && params.at("operation_type") == "StepImport")
-                    {
-                        saved.erase("filename");
-                        if (params.contains("file"))
-                        {
-                            resolve(params, saved, "file");
-                        }
-                        else
-                        {
-                            auto name = params.value("filename", "");
-                            if (name.empty())
-                            {
-                                name = text(params, "operation_id") + ".step";
-                            }
-                            saved.erase("data");
-                            saved["file"] = history.add_asset(name, read_step(params));
-                        }
-                    }
-                }
-            }
-        }
-        if (!p_compiled)
-        {
-            if (fs::path(text(document, "result_folder")).is_absolute())
-            {
-                document["result_folder"] = "outputs/" + text(document, "label");
-            }
-            history.m_definition = document.dump(2) + "\n";
-        }
-        // Once the archive is serialized, untouched sections can be moved without copying their subtrees.
-        for (auto &node : children)
-        {
-            const auto kind = text(node, "kind");
-            if (!nodes.contains(kind))
-            {
-                nodes[kind] = std::move(node);
-            }
-        }
-        return {std::move(nodes), p_compiled ? History{} : std::move(history)};
-    }
-
-    Params TaskParser::parse_params(const Json &p_nodes)
-    {
-        Params params;
+        auto params = std::make_unique<Params>();
         for (const auto &node : p_nodes.at("geometry").at("children"))
         {
-            params.m_geometry.add_part(parse_part(node, p_nodes.at("updater").at("params").at("geometry")));
+            params->m_geometry->add_part(parse_part(node, p_nodes.at("updater").at("params").at("geometry")));
         }
         for (const auto &node : p_nodes.at("loads").at("children"))
         {
-            params.m_feamodel.add_component(parse_component(node));
+            params->m_feamodel->add_component(parse_component(node));
         }
         const auto &steps = p_nodes.at("steps").at("params").at("step_values");
         require(steps.is_object() && !steps.empty(), "No load cases");
@@ -282,15 +109,15 @@ namespace morphopt
             torchfea::api::WorkCondition step(name);
             for (const auto &[load, fields] : values.items())
             {
-                require(params.m_feamodel.has_interface(load), "Unknown load: " + load);
-                const auto &component = params.m_feamodel.interface(load);
+                require(params->m_feamodel->has_interface(load), "Unknown load: " + load);
+                const auto &component = params->m_feamodel->interface(load);
                 const auto amplitudes = fields.get<std::vector<double>>();
                 if (component.m_parameter_count != 0 || !amplitudes.empty())
                 {
                     step.set_load_parameters(load, component.load_parameters(amplitudes));
                 }
             }
-            params.m_feamodel.add_step(std::move(step));
+            params->m_feamodel->add_step(std::move(step));
         }
         for (const auto &node : p_nodes.at("materials").at("children"))
         {
@@ -302,7 +129,7 @@ namespace morphopt
             const auto density = positive(settings, "density");
             if (type == "HomogeneousMaterial")
             {
-                params.m_materials.add_material(std::make_shared<HomogeneousMaterial>(
+                params->m_materials->add_material(std::make_shared<HomogeneousMaterial>(
                     name, part, parse_material(settings), density, settings.value("sensitivity", false),
                     settings.value("elementname", "")));
             }
@@ -310,7 +137,7 @@ namespace morphopt
             {
                 const auto add_field = [&](const auto &...initial)
                 {
-                    params.m_materials.add_material(std::make_shared<SIMP_BSPFieldMaterials>(
+                    params->m_materials->add_material(std::make_shared<SIMP_BSPFieldMaterials>(
                         name, part, parse_material(settings), density, positive(settings, "simp_ratio_min"), initial...,
                         settings.value("voidpenalfactor", 0.), settings.at("materialpenalty").get<int>(),
                         text(settings, "elementname")));
@@ -756,22 +583,20 @@ namespace morphopt
         throw std::invalid_argument("Unsupported material model: " + model);
     }
 
-    Updaters TaskParser::parse_updaters(const Json &p_settings, const Params &p_params)
+    std::unique_ptr<Updaters> TaskParser::parse_updaters(const Json &p_settings, const Params &p_params)
     {
-        Updaters updates;
+        auto updates = std::make_unique<Updaters>();
         for (const auto &update : p_settings.at("geometry"))
         {
             const auto name = text(update, "part_name");
-            require(p_params.m_geometry.has_interface(name), "Unknown updater part: " + name);
-            auto part = std::dynamic_pointer_cast<BoundaryPart>(p_params.m_geometry.interface_ptr(name));
-            require(part != nullptr, "Expected BoundaryPart for updater: " + name);
-            updates.add_geometry(parse_boundary_update(update, part));
+            require(p_params.m_geometry->has_interface(name), "Unknown updater part: " + name);
+            auto part = p_params.m_geometry->shared_interface<BoundaryPart>(name);
+            updates->add_geometry(parse_boundary_update(update, part));
         }
         for (const auto &update : p_settings.at("materials"))
         {
             const auto name = text(update, "material_name");
-            auto material = std::dynamic_pointer_cast<SIMP_BSPFieldMaterials>(p_params.m_materials.interface_ptr(name));
-            require(material != nullptr, "Expected SIMP material for updater: " + name);
+            auto material = p_params.m_materials->shared_interface<SIMP_BSPFieldMaterials>(name);
             const auto &strategy = update.at("update_strategy");
             require(text(strategy, "type") == "FixedUpdate", "Unsupported material update strategy");
             const auto &terms = update.at("objective_functions");
@@ -828,7 +653,7 @@ namespace morphopt
                     throw std::invalid_argument("Unsupported material constraint: " + type);
                 }
             }
-            updates.add_material(std::move(updater));
+            updates->add_material(std::move(updater));
         }
         return updates;
     }
@@ -962,7 +787,7 @@ namespace morphopt
         return update;
     }
 
-    ObjectiveFunction TaskParser::parse_objective(const Json &p_settings, const FEAParams &p_fea)
+    std::unique_ptr<ObjectiveFunction> TaskParser::parse_objective(const Json &p_settings, const FEAParams &p_fea)
     {
         const auto definition = p_settings.value("objective_function", Json::object());
         const auto variables = definition.value("variables", Json::object());
@@ -1154,14 +979,15 @@ namespace morphopt
         {
             steps = p_fea.m_steps;
         }
-        ObjectiveFunction objective(std::move(steps), std::move(responses), definition.value("expression", sum));
-        for (std::size_t i = 0; i < objective.m_expression.m_references.size(); ++i)
+        auto objective = std::make_unique<ObjectiveFunction>(std::move(steps), std::move(responses),
+                                                             definition.value("expression", sum));
+        for (std::size_t i = 0; i < objective->m_expression.m_references.size(); ++i)
         {
             const auto key = "objective_" + std::to_string(i);
             require(!names.contains(key), "Duplicate metric: " + key);
         }
-        objective.m_loads = std::move(loads);
-        objective.m_observations = std::move(observations);
+        objective->m_loads = std::move(loads);
+        objective->m_observations = std::move(observations);
         return objective;
     }
 

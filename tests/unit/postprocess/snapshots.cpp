@@ -23,7 +23,7 @@ int main(int p_argc, char **p_argv)
         std::array<double, 6>{0., 4., 0., 2., 0., 1.}, .5, 1, 0., 0., 8, "C3D4");
     // Distinct control values along every axis expose transposed point order.
     material->set_parameters(at::arange(9 * 5 * 3, at::kDouble) * .01);
-    params.m_materials.add_material(material);
+    params.m_materials->add_material(material);
     ObjectiveFunction objective({}, [](const auto &, const auto &) { return at::Tensor{}; });
     const auto log = p_argc == 2
                          ? fs::path(p_argv[1])

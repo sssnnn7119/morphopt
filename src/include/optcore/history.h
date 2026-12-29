@@ -1,30 +1,15 @@
 #pragma once
 
-#include "utils/json.h"
-
-#include <filesystem>
-#include <map>
-#include <string>
-#include <variant>
+#include "model/assets.h"
 
 namespace morphopt
 {
     /// History rows are committed only after all per-step artifacts are durable.
     struct History
     {
-        static constexpr auto task_file = "scripts/MAIN_SCRIPT_FOR_RESTART.morph";
-        int m_iteration = 0;      ///< Last committed step.
-        std::string m_definition; ///< Effective .morph document, empty for compiled tasks.
-
-        /// External meshes are copied from disk. Scripts and embedded models use the parsed bytes.
-        using Asset = std::variant<std::filesystem::path, std::string>;
-        std::map<std::filesystem::path, Asset> m_assets; ///< Paths relative to the archived task.
-
-        /// Register one resource without writing files during task validation.
-        /// @param[in] p_name Preferred basename, including extension.
-        /// @param[in] p_asset Source file or literal contents.
-        /// @return Relative path for the restart definition, disambiguated on collision.
-        std::string add_asset(const std::filesystem::path &p_name, Asset p_asset);
+        static constexpr auto task_file = model::restart_file;
+        int m_iteration = 0;  ///< Last committed step.
+        model::Bundle m_task; ///< Portable task and inputs, empty for compiled tasks.
 
         /// Create a new archive or prepare an existing one for the selected step.
         ///

@@ -32,11 +32,11 @@ On a touchscreen, drag one finger to orbit the model. Use two fingers to pan, pi
 
 When exporting iteration history, choose MP4 (H.264) for a solid background or GIF for optional transparency. The complete GIF frame shares 256 palette entries, including one reserved for transparency when enabled. You can choose the color bar font and size and toggle the color bar and axes independently.
 
-The desktop enables optimization, resume and new finite element solves when it finds the `morphopt` engine beside the desktop executable or at `MORPHOPT_EXECUTABLE`. These operations require a configured solver environment. The standard Python installation includes both programs.
+The desktop enables optimization, resume and new finite element solves when it finds the `morphopt` engine beside the desktop executable or at `MORPHOPT_EXECUTABLE`. These operations require a configured solver environment. The standard Python installation includes the engine, desktop and terminal applications.
 
 ### Python launcher
 
-MorphOpt installs two independent C++ applications. The Qt 6 and VTK desktop (`morphopt-ui`) launches the optimization engine (`morphopt`) as a child process for validation, computation and restart. The Python launcher locates the applications and their native dependencies. You can open a window from a terminal or a notebook.
+MorphOpt installs three C++ applications. The terminal application (`morphopt-tui`) works over SSH. The Qt 6 and VTK desktop (`morphopt-ui`) launches the optimization engine (`morphopt`) as a child process for validation, computation and restart. The Python launcher locates the applications and their native dependencies. You can open a window from a terminal or a notebook.
 
 Use Python 3.12 or newer and PyTorch 2.9.1. pip installs `torchfea`, `cpgeo` and `gmsh` automatically. The desktop and optimizer use the bundled Gmsh 4.15.2 runtime by default. CPU execution is available on all three targets. CUDA requires a compatible PyTorch build and driver on Windows or Linux. The standard install includes the native desktop for editing tasks, viewing results and exporting data.
 
@@ -47,7 +47,25 @@ python -m pip install -e .
 morphopt-ui example/03_bending_actuator.morph
 ```
 
+### Terminal monitor
+
+Open `morphopt-tui` in a local or SSH terminal to browse tasks and results. To open a specific task or follow a run in read-only mode, supply the path directly.
+
+```sh
+morphopt-tui --new
+morphopt-tui --edit example/03_bending_actuator.morph
+morphopt-tui --attach /path/to/run
+```
+
+Press `N` to create a blank task or `D` to edit the open task. Press `W` for the quick start wizard. The editor groups geometry, loads, load cases, materials, objectives, solver settings and updaters into separate forms. Use `S` to save, `A` to save as a new file and `Q` to return to the monitor. Press `M` to open the overview directly from the editor. New tasks prompt for a file name first. In the monitor, press `1` for the task, `2` for the overview and `R` to configure a run. Both save commands copy external inputs into `morphopt_assets/` beside the `.morph` file and store relative paths. From the monitor, press `X` for the selected iteration's analysis and export tools.
+
+Press `C` to check the task. Press `R` to review the output directory, main device, and device for each solver thread. Enter starts continuous computation by default. Set a positive step count to limit the run. The optimization process runs for the lifetime of the terminal session. Press `S` to interrupt the current iteration immediately. Once the status reads `STOPPED`, press `D` to edit the task or `Q` to quit. Press `R` to resume from the last saved iteration or start again if the first iteration was interrupted. To resume in a new session, open the run directory as a positional argument. Press `E` to switch languages and `?` for shortcuts.
+
+[Terminal preview](docs/guide/terminal.png) · [Terminal sources](src/tui/)
+
 ### Desktop app
+
+Use `morphopt-ui` to edit a task or inspect an optimization run.
 
 ```sh
 morphopt-ui
@@ -183,6 +201,8 @@ The Python workspace objective uses 24 load cases and Jacobian columns for three
 
 Build all five programs with `examples`, or replace it with an individual target such as `bending_cpp`.
 
+Each [C++ example](example/03_bending_actuator.cpp) defines a `ThisController` subclass. Its nested classes define the model, load cases, solver, objective and design updates. Override `objective_function` to change the physical objective or `define_objective` to change a local subproblem. The [extension reference](docs/reference/core.md) describes the registration order and object lifetimes.
+
 ```sh
 cmake --build build --target examples -j 4
 ./build/bending_cpp check
@@ -192,8 +212,8 @@ cmake --build build --target examples -j 4
 With no arguments, the first four programs use two GPUs and the gripper uses one. The default entry point in `bending_cpp` runs the following code.
 
 ```cpp
-auto controller = define_task();
-controller.m_solver.set_devices({"cuda:0", "cuda:1"});
+ThisController controller;
+controller.m_solver->set_devices({"cuda:0", "cuda:1"});
 controller.optimize("cuda:0", 100);
 ```
 
@@ -296,7 +316,7 @@ When running an installed or archived binary directly, expose TorchFEA, CPGEO, G
 
 ### Build the native desktop
 
-Install Ninja and your platform’s graphics development libraries. Linux needs X11, XCB, XKB, font and OpenGL development packages. See the [release workflow](.github/workflows/release.yml) for the package list. The first static configure downloads, verifies and builds Qt Base, Qt SVG and VTK. Allow about 10 GB for intermediate files.
+Install Ninja and your platform’s graphics development libraries. Linux needs Wayland, X11, XCB, XKB, ICU, font and OpenGL development packages. See the [release workflow](.github/workflows/release.yml) for the package list. The first static configure downloads, verifies and builds Qt Base, Qt SVG and VTK. Allow about 10 GB for intermediate files.
 
 To create a standalone desktop archive, run the following commands in a Python environment with CPGEO, Gmsh and NumPy installed.
 
@@ -320,7 +340,7 @@ cmake --install build-ui --prefix ./MorphOpt
 ./MorphOpt/bin/morphopt-ui
 ```
 
-If the Gmsh runtime is outside the SDK prefix, set `MORPHOPT_GMSH_LIBRARY` to its full file path during configuration. To build both applications with the engine dependencies above, use a separate build directory.
+If the Gmsh runtime is outside the SDK prefix, set `MORPHOPT_GMSH_LIBRARY` to its full file path during configuration. To build all three applications with the engine dependencies above, use a separate build directory.
 
 ```sh
 cmake -G Ninja -S . -B build-desktop -DCMAKE_BUILD_TYPE=Release \
@@ -330,7 +350,7 @@ cmake --build build-desktop --target morphopt_package -j 4
 ./build-desktop/morphopt-ui example/03_bending_actuator.morph
 ```
 
-The source distribution includes the [desktop sources](src/ui/) and [SDK build script](cmake/BuildDesktopSDK.cmake). Reuse a static SDK with `-DMORPHOPT_UI_SDK=/path/to/prefix`. To relink with a modified Qt build, point this option to your rebuilt SDK in a fresh build directory. For development with an existing Qt 6 and Qt-enabled VTK installation, set `-DMORPHOPT_STATIC_UI=OFF` and add their prefixes to `CMAKE_PREFIX_PATH`. Configure the engine's runtime libraries when launching both programs directly.
+The source distribution includes the [desktop sources](src/gui/) and [SDK build script](cmake/BuildDesktopSDK.cmake). Reuse a static SDK with `-DMORPHOPT_UI_SDK=/path/to/prefix`. To relink with a modified Qt build, point this option to your rebuilt SDK in a fresh build directory. For development with an existing Qt 6 and Qt-enabled VTK installation, set `-DMORPHOPT_STATIC_UI=OFF` and add their prefixes to `CMAKE_PREFIX_PATH`. Configure the engine's runtime libraries when launching both programs directly.
 
 ### Install the Python package from source
 
@@ -353,7 +373,7 @@ python -m pip install --no-build-isolation -e .
 
 ## Tests
 
-[Unit tests](tests/unit/) mirror [src/kernel/](src/kernel/). [Integration tests](tests/morphopt/) cover task validation, gradients, optimization and restart. The [native desktop tests](tests/ui/) cover editing, rendering, archive browsing and process control. For independent checks of saved VTK files, install the test dependency with `python -m pip install "pyvista>=0.47.1"`.
+[Unit tests](tests/unit/) mirror [src/kernel/](src/kernel/). [Integration tests](tests/morphopt/) cover task validation, gradients, optimization and restart. The [native desktop tests](tests/gui/) cover editing, rendering, archive browsing and process control. For independent checks of saved VTK files, install the test dependency with `python -m pip install "pyvista>=0.47.1"`.
 
 ```sh
 cmake --build build -j 4

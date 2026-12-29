@@ -49,7 +49,15 @@ namespace morphopt
 
     CADPart::CADPart(std::string p_name, const torchfea::api::CADHistory &p_history, int p_order,
                      std::vector<Instance> p_instances, std::string p_exterior)
-        : FixedPart(std::move(p_name), std::move(p_exterior), std::move(p_instances), mesh_geometry(p_history, p_order))
+        : FixedPart(std::move(p_name), std::move(p_exterior), std::move(p_instances))
     {
+        set_history(p_history, p_order);
+    }
+
+    void CADPart::set_history(const torchfea::api::CADHistory &p_history, int p_order)
+    {
+        auto mesh = mesh_geometry(p_history, p_order);
+        define_mesh_sets(mesh);
+        set_mesh(std::move(mesh));
     }
 }

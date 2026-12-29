@@ -12,11 +12,120 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <unordered_map>
+#include <iomanip>
 
 namespace morphopt
 {
     using detail::require;
     namespace fs = std::filesystem;
+
+    namespace
+    {
+        /// Emit only exposed voxel faces. Adjacent faces share the same indexed grid vertices.
+        void write_voxels(const fs::path &path, const std::vector<bool> &occupied, const int32_t *n,
+                          const std::array<double, 6> &bounds)
+        {
+            require(std::ranges::find(occupied, true) != occupied.end(), "No voxel exceeds the density threshold");
+            std::ofstream out;
+            out.exceptions(std::ios::badbit | std::ios::failbit);
+            out.open(path);
+            out << std::setprecision(17);
+            std::unordered_map<int64_t, size_t> ids;
+            const auto vertex = [&](const std::array<int, 3> &p)
+            {
+                const auto key = (int64_t(p[2]) * (n[1] + 1) + p[1]) * (n[0] + 1) + p[0];
+                const auto [it, fresh] = ids.emplace(key, ids.size() + 1);
+                if (fresh)
+                {
+                    out << "v";
+                    for (int d = 0; d < 3; ++d)
+                    {
+                        out << ' ' << std::lerp(bounds[2 * d], bounds[2 * d + 1], double(p[d]) / n[d]);
+                    }
+                    out << '\n';
+                }
+                return it->second;
+            };
+            const std::array stride = {1, n[0], n[0] * n[1]};
+            for (int idx = 0; idx < int(occupied.size()); ++idx)
+            {
+                if (!occupied[idx])
+                {
+                    continue;
+                }
+                std::array cell = {idx % n[0], idx / n[0] % n[1], idx / stride[2]};
+                for (int d = 0; d < 3; ++d)
+                {
+                    for (int sign : {-1, 1})
+                    {
+                        if (cell[d] + sign >= 0 && cell[d] + sign < n[d] && occupied[idx + sign * stride[d]])
+                        {
+                            continue;
+                        }
+                        auto p = cell;
+                        if (sign > 0)
+                        {
+                            ++p[d];
+                        }
+                        auto u = (d + 1) % 3, v = (d + 2) % 3;
+                        if (sign < 0)
+                        {
+                            std::swap(u, v);
+                        }
+                        auto a = vertex(p);
+                        ++p[u];
+                        auto b = vertex(p);
+                        ++p[v];
+                        auto c = vertex(p);
+                        --p[u];
+                        auto e = vertex(p);
+                        out << "f " << a << ' ' << b << ' ' << c << ' ' << e << '\n';
+                    }
+                }
+            }
+            out.close();
+        }
+
+        void write_stl(const fs::path &path, const ContourMesh &mesh)
+        {
+            std::ofstream out;
+            out.exceptions(std::ios::badbit | std::ios::failbit);
+            out.open(path, std::ios::binary);
+            const auto write = [&](const auto &value)
+            { out.write(reinterpret_cast<const char *>(&value), sizeof(value)); };
+            write(std::array<char, 80>{});
+            write(uint32_t(mesh.m_triangles.size() / 3));
+            for (size_t j = 0; j < mesh.m_triangles.size(); j += 3)
+            {
+                float t[3][3];
+                for (int v = 0; v < 3; ++v)
+                {
+                    for (int d = 0; d < 3; ++d)
+                    {
+                        t[v][d] = float(mesh.m_points[3 * mesh.m_triangles[j + v] + d]);
+                    }
+                }
+                std::array<float, 3> normal;
+                for (int d = 0; d < 3; ++d)
+                {
+                    const int u = (d + 1) % 3, v = (d + 2) % 3;
+                    normal[d] = (t[1][u] - t[0][u]) * (t[2][v] - t[0][v]) - (t[1][v] - t[0][v]) * (t[2][u] - t[0][u]);
+                }
+                if (auto length = std::hypot(normal[0], normal[1], normal[2]); length > 0)
+                {
+                    for (auto &x : normal)
+                    {
+                        x /= length;
+                    }
+                }
+                write(normal);
+                write(t);
+                write(uint16_t{0});
+            }
+            out.close();
+        }
+    }
 
     void sample(const Json &p_request, const std::filesystem::path &p_output)
     {
@@ -30,7 +139,14 @@ namespace morphopt
             output.m_points.assign(mesh->m_vertices, mesh->m_vertices + 3 * mesh->m_vertex_count);
             output.m_displacements.resize(output.m_points.size());
             output.m_triangles.assign(mesh->m_triangles, mesh->m_triangles + 3 * mesh->m_triangle_count);
-            output.save(p_output);
+            if (p_output.extension() == ".stl")
+            {
+                write_stl(p_output, output);
+            }
+            else
+            {
+                output.save(p_output);
+            }
             return;
         }
 
@@ -68,11 +184,22 @@ namespace morphopt
             }
         }
 
+        const bool obj = voxels && p_output.extension() == ".obj";
+        const double threshold = p_request.value("threshold", .5);
+        require(threshold >= 0 && threshold <= 1, "Threshold must lie between 0 and 1");
+        std::vector<bool> occupied;
+        if (obj)
+        {
+            occupied.reserve(total);
+        }
         std::ofstream output;
-        output.exceptions(std::ios::badbit | std::ios::failbit);
-        output.open(p_output, std::ios::binary);
-        output.write(reinterpret_cast<const char *>(dimensions), sizeof(dimensions));
-        output.write(reinterpret_cast<const char *>(bounds.data()), 6 * sizeof(double));
+        if (!obj)
+        {
+            output.exceptions(std::ios::badbit | std::ios::failbit);
+            output.open(p_output, std::ios::binary);
+            output.write(reinterpret_cast<const char *>(dimensions), sizeof(dimensions));
+            output.write(reinterpret_cast<const char *>(bounds.data()), 6 * sizeof(double));
+        }
         std::vector<double> row(dimensions[0]);
         for (const auto &z : axes[2])
         {
@@ -98,9 +225,26 @@ namespace morphopt
                     const auto ratio = 1. / (1. + std::exp(-field));
                     row[ix] = voxels ? ratio : full * (minimum + (1 - minimum) * ratio / (1 + penalty * (1 - ratio)));
                 }
-                output.write(reinterpret_cast<const char *>(row.data()), row.size() * sizeof(double));
+                if (obj)
+                {
+                    for (auto x : row)
+                    {
+                        occupied.push_back(x > threshold);
+                    }
+                }
+                else
+                {
+                    output.write(reinterpret_cast<const char *>(row.data()), row.size() * sizeof(double));
+                }
             }
         }
-        output.close();
+        if (obj)
+        {
+            write_voxels(p_output, occupied, dimensions, bounds);
+        }
+        else
+        {
+            output.close();
+        }
     }
 }

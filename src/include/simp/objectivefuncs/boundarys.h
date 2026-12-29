@@ -33,7 +33,7 @@ namespace morphopt
     };
 
     /// Lower barrier for field controls.
-    struct MinValue final : MaterialBound
+    struct MinValue : MaterialBound
     {
         /// Set the minimum control value.
         ///
@@ -47,7 +47,7 @@ namespace morphopt
     };
 
     /// Upper barrier for field controls.
-    struct MaxValue final : MaterialBound
+    struct MaxValue : MaterialBound
     {
         /// Set the maximum control value.
         ///

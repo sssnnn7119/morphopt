@@ -6,6 +6,11 @@ namespace morphopt
                          torchfea::api::PartDefinition p_mesh)
         : Part(std::move(p_name), std::move(p_exterior), std::move(p_instances))
     {
+        set_mesh(std::move(p_mesh));
+    }
+
+    void FixedPart::set_mesh(torchfea::api::PartDefinition p_mesh)
+    {
         this->m_source.set_part(this->m_name, p_mesh);
         for (std::size_t i = 0; i < p_mesh.get_node_set_count(); ++i)
         {

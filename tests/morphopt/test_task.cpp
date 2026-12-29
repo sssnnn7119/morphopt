@@ -23,7 +23,7 @@
 int main(int, char **p_argv)
 {
     const auto task = morphopt::TaskParser(p_argv[1]).parse();
-    const auto &geometry = task.m_params.m_geometry;
+    const auto &geometry = *task.m_params->m_geometry;
     const morphopt::Part &part = geometry.interface("actuator");
     const std::array<double, 3> zero{};
     if (&part != &geometry.part_for_instance("actuator-1") || part.instances().size() != 1 ||
@@ -74,9 +74,9 @@ int main(int, char **p_argv)
         std::cerr << "Unexpected boundary configuration\n";
         return 1;
     }
-    const auto &fea = task.m_params.m_feamodel;
+    const auto &fea = *task.m_params->m_feamodel;
     const auto &material =
-        dynamic_cast<const morphopt::HomogeneousMaterial &>(task.m_params.m_materials.interface("material_1"));
+        dynamic_cast<const morphopt::HomogeneousMaterial &>(task.m_params->m_materials->interface("material_1"));
     const std::vector<std::vector<std::string>> groups{{"load_case_1"}, {"load_case_2"}};
     if (fea.interfaces().at(0)->m_name != "pressure_1" || !fea.has_interface<morphopt::Pressure>("pressure_1") ||
         !fea.has_interface<morphopt::SelfContact>("self_contact_surface_0") ||
@@ -87,18 +87,20 @@ int main(int, char **p_argv)
         material.m_part_name != part.m_name ||
         std::get<morphopt::MaterialModels::NeoHookeanLnJParams>(material.m_material_parameters).m_mu != 0.482 ||
         std::get<morphopt::MaterialModels::NeoHookeanLnJParams>(material.m_material_parameters).m_kappa != 4.8 ||
-        task.m_solver.m_task_step_list != groups)
+        task.m_solver->m_task_step_list != groups)
     {
         std::cerr << "Unexpected FEA or material configuration\n";
         return 1;
     }
-    const auto &update = dynamic_cast<const morphopt::UpdaterBoundaryPart &>(*task.m_updater.m_updaters.at("actuator"));
+    const auto &update =
+        dynamic_cast<const morphopt::UpdaterBoundaryPart &>(*task.m_updater->m_updaters.at("actuator"));
     const auto &strategy = dynamic_cast<const morphopt::AdaptiveShapeUpdate &>(*update.m_update_strategy);
     if (update.m_constraints_funcs.size() != 3 || update.m_obj_funcs.size() != 1 || strategy.m_max_solves != 3 ||
-        task.m_objfun.m_steps.size() != 2 || task.m_objfun.m_variables.size() != 2 || !task.m_objfun.m_loads.empty() ||
-        !dynamic_cast<const morphopt::Displacement *>(task.m_objfun.m_variables.at("positive_ry").get()) ||
-        !dynamic_cast<const morphopt::Displacement *>(task.m_objfun.m_variables.at("negative_ry").get()) ||
-        task.m_objfun.m_expression.m_text != "-positive_ry + negative_ry")
+        task.m_objfun->m_steps.size() != 2 || task.m_objfun->m_variables.size() != 2 ||
+        !task.m_objfun->m_loads.empty() ||
+        !dynamic_cast<const morphopt::Displacement *>(task.m_objfun->m_variables.at("positive_ry").get()) ||
+        !dynamic_cast<const morphopt::Displacement *>(task.m_objfun->m_variables.at("negative_ry").get()) ||
+        task.m_objfun->m_expression.m_text != "-positive_ry + negative_ry")
     {
         std::cerr << "Unexpected updater or objective configuration\n";
         return 1;

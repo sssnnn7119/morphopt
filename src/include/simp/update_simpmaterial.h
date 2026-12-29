@@ -7,7 +7,7 @@
 namespace morphopt
 {
     /// Bounded logit update for a spatially varying material field.
-    class UpdaterSIMPMaterial final : public BaseUpdater
+    class UpdaterSIMPMaterial : public BaseUpdater
     {
     public:
         /// Bind the update to a material retained by the model.
@@ -31,7 +31,7 @@ namespace morphopt
         /// Append an unweighted objective in task order.
         ///
         /// @param[in] p_objective Owned material objective.
-        void add_objective(std::unique_ptr<MaterialObjective> p_objective)
+        virtual void add_objective(std::unique_ptr<MaterialObjective> p_objective)
         {
             this->m_objectives.push_back(this->register_objective(this->m_objectives, std::move(p_objective)));
         }
@@ -39,7 +39,7 @@ namespace morphopt
         /// Append a penalty in task order.
         ///
         /// @param[in] p_constraint Owned material penalty.
-        void add_constraint(std::unique_ptr<MaterialConstraint> p_constraint);
+        virtual void add_constraint(std::unique_ptr<MaterialConstraint> p_constraint);
 
         /// Freeze the current design, gradient and integration rule.
         ///
@@ -77,7 +77,7 @@ namespace morphopt
         /// @param[in] p_step Completed outer step.
         void save(const std::filesystem::path &p_folder, int p_step) const override;
 
-    private:
+    protected:
         const double m_max_step_length;                                 ///< Absolute movement limit for each control.
         std::vector<std::unique_ptr<MaterialObjective>> m_objectives;   ///< Physical model and regularizers.
         std::vector<std::unique_ptr<MaterialConstraint>> m_constraints; ///< Penalties in task order.

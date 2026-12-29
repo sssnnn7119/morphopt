@@ -139,7 +139,7 @@ namespace morphopt
         };
         const auto block = [](int i, const std::string &name, const std::string &children)
         { return std::format(R"(<Block index="{}" name="{}">{}</Block>)", i, escape(name), children); };
-        for (const auto &component : p_params.m_geometry.interfaces())
+        for (const auto &component : p_params.m_geometry->interfaces())
         {
             if (const auto *part = dynamic_cast<const BoundaryPart *>(component.get()))
             {
@@ -172,7 +172,7 @@ namespace morphopt
 
                 DataSet data_file;
                 std::string fields;
-                for (const auto &name : p_params.m_feamodel.m_steps)
+                for (const auto &name : p_params.m_feamodel->m_steps)
                 {
                     const auto &result = p_objective.m_fe->get_solver().get_result(name);
                     assembly.apply(nullptr, result.get_work_condition(), 1.);
@@ -192,7 +192,7 @@ namespace morphopt
                 displacements += entry;
             }
         }
-        for (const auto &component : p_params.m_materials.interfaces())
+        for (const auto &component : p_params.m_materials->interfaces())
         {
             if (const auto *material = dynamic_cast<const SIMP_BSPFieldMaterials *>(component.get()))
             {

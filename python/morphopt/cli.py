@@ -192,8 +192,18 @@ def main(*, desktop: bool = False) -> NoReturn:
     Returns:
         Never returns. The launcher forwards the native exit status.
     """
+    _launch(_executable(desktop=desktop))
+
+
+def run_tui() -> NoReturn:
+    """Start the terminal monitor and pass the engine runtime to any child processes."""
+    path = os.environ.get("MORPHOPT_TUI_EXECUTABLE")
+    program = "morphopt-tui.exe" if sys.platform == "win32" else "morphopt-tui"
+    _launch(Path(path).expanduser().absolute() if path else Path(__file__).parent / "bin" / program)
+
+
+def _launch(binary: Path) -> NoReturn:
     args = sys.argv[1:]
-    binary = _executable(desktop=desktop)
     env = _environment(binary)
     if sys.platform == "win32":
         # Let subprocess quote Windows arguments and wait for the native program.

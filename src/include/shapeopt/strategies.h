@@ -15,13 +15,16 @@ namespace morphopt
     struct ShapeSamples;
 
     /// Integrate local penalties against the nearest control sensitivity.
-    struct SensitivityShapeUpdate final : FixedUpdate
+    struct SensitivityShapeUpdate : FixedUpdate
     {
+        /// Scale the boundary quadrature by the local physical sensitivities.
+        void prepare_constraints(BaseUpdater &p_updater) const override;
+
         /// Freeze the local factors before constraints cache their integration weights.
         ///
         /// @param[in] p_blocks Current surfaces, controls and physical derivatives.
         /// @return Samples with weighted integration areas and quadrature.
-        [[nodiscard]] std::vector<ShapeSamples> weight_samples(std::vector<ShapeSamples> p_blocks) const;
+        [[nodiscard]] virtual std::vector<ShapeSamples> weight_samples(std::vector<ShapeSamples> p_blocks) const;
     };
 
     /// Tolerance schedule and penalty limits for the shape subproblem.
@@ -81,13 +84,13 @@ namespace morphopt
         /// @param[in] p_step Completed iteration.
         void save(const std::filesystem::path &p_folder, int p_step) const override;
 
-    private:
+    protected:
         std::vector<std::pair<std::string, double>> m_peaks; ///< Initial violations in registration order.
 
         /// Calibrate new constraints against the projected physical derivative.
         ///
         /// @param[in,out] p_updater Subproblem used to evaluate calibration probes.
         /// @param[in] p_physical Design gradient in control coordinates.
-        void calibrate_constraints(UpdaterBoundaryPart &p_updater, const at::Tensor &p_physical);
+        virtual void calibrate_constraints(UpdaterBoundaryPart &p_updater, const at::Tensor &p_physical);
     };
 }

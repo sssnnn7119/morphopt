@@ -1,8 +1,6 @@
 #include "shapeopt/update_boundary_part.h"
 
 #include "shapeopt/objectivefuncs/boundarys.h"
-#include "shapeopt/objectivefuncs/distancesurface.h"
-#include "shapeopt/strategies.h"
 #include "shapeopt/surfaces/shape_samples.h"
 #include "utils/npz.h"
 #include "utils/validation.h"
@@ -26,11 +24,7 @@ namespace morphopt
     void UpdaterBoundaryPart::add_constraint(std::unique_ptr<BaseConstraints> p_constraint)
     {
         detail::require(p_constraint && !p_constraint->m_barrier.m_name.empty(), "Missing shape constraint");
-        if (const auto *distance = dynamic_cast<const Distance *>(p_constraint.get()))
-        {
-            detail::require(distance->m_min_distance.size() == this->part()->m_surfaceinterfaces.size(),
-                            "Invalid min_distance row count");
-        }
+        p_constraint->validate(*part());
         p_constraint->m_barrier.m_name = register_constraint(p_constraint->m_barrier.m_name);
         m_constraints_funcs.push_back(std::move(p_constraint));
     }
@@ -75,10 +69,9 @@ namespace morphopt
         {
             objective->initialize(m_blocks);
         }
-        if (auto *strategy = dynamic_cast<const SensitivityShapeUpdate *>(m_update_strategy.get());
-            strategy && !m_constraints_funcs.empty())
+        if (!m_constraints_funcs.empty())
         {
-            this->m_blocks = strategy->weight_samples(std::move(this->m_blocks));
+            m_update_strategy->prepare_constraints(*this);
         }
         for (const auto &constraint : this->m_constraints_funcs)
         {

@@ -68,6 +68,12 @@ if(WIN32)
         install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION "${desktop_libdir}" COMPONENT morphopt)
     endif()
 elseif(MORPHOPT_STATIC_UI)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_file(icu_license NAMES doc/libicu-dev/copyright licenses/icu/LICENSE PATHS /usr/share)
+        if(icu_license)
+            install(FILES "${icu_license}" DESTINATION licenses RENAME ICU.txt COMPONENT morphopt)
+        endif()
+    endif()
     # Scan the desktop without the optimization engine or its dependencies.
     install(CODE "
         set(desktop \"$<TARGET_FILE:morphopt-ui>\")

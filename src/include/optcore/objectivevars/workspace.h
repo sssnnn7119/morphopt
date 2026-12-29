@@ -8,7 +8,7 @@
 namespace morphopt
 {
     /// Boundary integral of the task-space image of a two- or three-input actuation box.
-    class Workspace final : public ScalarVariable
+    class Workspace : public ScalarVariable
     {
     public:
         /// Reference point coordinates included in the integral.

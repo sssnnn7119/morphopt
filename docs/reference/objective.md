@@ -60,23 +60,26 @@ morphopt::ObjectiveFunction objective(
 
 自定义 C++ 标量变量继承 `ScalarVariable`，在 `evaluate(states, design)` 中根据工况状态和设计变量返回保留计算图的标量张量。`validate` 可用于检查模型依赖。同一变量在表达式中出现多次时，每次求值仅计算一次。示例见[自定义设计代价与位移组合测试](../../tests/morphopt/test_objective.cpp)中的 `DesignCost`。
 
-### 表达式与 C++ 回调
+### C++ 目标类与表达式
 
-[`Expression::bind`](../../src/include/optcore/expression.h) 将表达式中的名称绑定到可微标量函数，返回 `ObjectiveFunction::Function`。手写 C++ 目标和表达式目标共用 `function(states, design)` 接口。Python 回调提供变量值及其对输入的一阶偏导数。C++ 计算完整表达式，TorchFEA 对最终标量执行一次伴随求导。仅用于观测的指标单独写入历史记录。
-
-下例将参考点绕 Y 轴的转角 `ry` 绑定到表达式 `(ry - 0.5)^2`。历史指标 `objective_0` 记录转角原值，目标值记录转角与 0.5 弧度之差的平方。
+[自定义任务](core.md#自定义-c-任务)继承 `ObjectiveFunction`，在构造函数中给出所需工况和可选的载荷雅可比矩阵。下例将参考点绕 Y 轴的转角 `ry` 与 0.5 弧度之差的平方作为目标，`objective_0` 记录转角原值。
 
 ```cpp
-auto ry = [](const morphopt::ObjectiveFunction::States &states, const morphopt::DesignVariables &)
+struct RotationLoss : morphopt::ObjectiveFunction
 {
-    return morphopt::Displacement("load_case_1", "RP_1", 4)(states);
+    RotationLoss() : ObjectiveFunction({"load_case_1"}) {}
+
+    Result objective_function(const States &states, const morphopt::DesignVariables &) const override
+    {
+        auto ry = morphopt::Displacement("load_case_1", "RP_1", 4)(states);
+        return Result((ry - 0.5).square(), {ry.item<double>()});
+    }
 };
-morphopt::ObjectiveFunction::Function function =
-    morphopt::Expression("(ry - 0.5)^2", {"ry"}).bind({{"ry", ry}});
-morphopt::ObjectiveFunction objective({"load_case_1"}, std::move(function));
 ```
 
-返回的函数持有已解析的表达式和标量回调。标量回调按引用捕获的对象须在每次调用期间有效。
+`Result` 的首个参数保留计算图，第二个参数只用于历史记录。直接返回标量张量时，`objective_0` 记录目标值。`get_metrics(const Result &) const` 返回额外的命名指标，内核随后追加各个 `objective_i`。示例见[伸长驱动器](../../example/01_extension_actuator.cpp)。
+
+文件任务通过 [`Expression::bind`](../../src/include/optcore/expression.h) 将变量和表达式绑定为 `ObjectiveFunction::Function`。原生目标类与表达式共用 `function(states, design)` 接口。Python 回调提供变量值及其对输入的一阶偏导数。C++ 计算完整表达式，TorchFEA 对最终标量执行一次伴随求导。
 
 ## Python 回调
 

@@ -10,7 +10,7 @@
 namespace morphopt
 {
     /// Fixed triangular boundary with shared vertices and preserved facet winding.
-    class MeshSurface final : public BaseSurface
+    class MeshSurface : public BaseSurface
     {
     public:
         /// Store a discrete boundary without registering shape variables.
@@ -44,6 +44,8 @@ namespace morphopt
         /// @param[in] p_controls Fixed vertices on the requested device.
         /// @return Unit cavity normals on the same device.
         [[nodiscard]] at::Tensor node_normals(const at::Tensor &p_controls) const override;
+
+        void prepare_samples(ShapeSamples &p_samples, const at::Device &p_device, bool p_fairness) const override;
 
         /// Accumulate triangle area and inward normal at each fixed vertex.
         ///

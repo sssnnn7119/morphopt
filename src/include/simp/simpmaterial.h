@@ -8,7 +8,7 @@
 namespace morphopt
 {
     /// Spatially varying material parameterized by a clamped B-spline field of density logits.
-    class SIMP_BSPFieldMaterials final : public BaseMaterial
+    class SIMP_BSPFieldMaterials : public BaseMaterial
     {
     public:
         /// Local B-spline support and integration weights on a fixed mesh.

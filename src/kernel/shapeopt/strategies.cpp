@@ -39,6 +39,12 @@ namespace morphopt
 
     }
 
+    void SensitivityShapeUpdate::prepare_constraints(BaseUpdater &p_updater) const
+    {
+        auto &problem = dynamic_cast<UpdaterBoundaryPart &>(p_updater);
+        problem.m_blocks = weight_samples(std::move(problem.m_blocks));
+    }
+
     std::vector<ShapeSamples> SensitivityShapeUpdate::weight_samples(std::vector<ShapeSamples> p_blocks) const
     {
         std::vector<Tensor> controls, gradients;

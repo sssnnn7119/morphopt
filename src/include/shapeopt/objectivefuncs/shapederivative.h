@@ -19,7 +19,7 @@ namespace morphopt
     };
 
     /// Limited-memory signed SR1 model on the active controls.
-    struct QuadraticShapeDerivative final : ShapeDerivative
+    struct QuadraticShapeDerivative : ShapeDerivative
     {
         QuadraticHistory m_history; ///< Secants across consecutive designs with identical layouts.
 

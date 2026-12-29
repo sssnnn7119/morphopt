@@ -21,6 +21,8 @@ namespace morphopt
         std::vector<std::unique_ptr<BaseObjective>> m_obj_funcs;           ///< Local objective terms.
         std::vector<std::unique_ptr<BaseConstraints>> m_constraints_funcs; ///< Penalties in declaration order.
 
+        std::vector<ShapeSamples> m_blocks; ///< Integration data prepared by the surfaces and update policy.
+
         /// Bind a shape subproblem to one registered part.
         ///
         /// @param[in] p_part Target owned by the model.
@@ -41,7 +43,7 @@ namespace morphopt
         /// Append a physical objective in registration order.
         ///
         /// @param[in] p_objective Owned model of the design change.
-        void add_objective(std::unique_ptr<BaseObjective> p_objective)
+        virtual void add_objective(std::unique_ptr<BaseObjective> p_objective)
         {
             this->m_obj_funcs.push_back(this->register_objective(this->m_obj_funcs, std::move(p_objective)));
         }
@@ -55,7 +57,7 @@ namespace morphopt
         /// Append one geometric penalty in evaluation order.
         ///
         /// @param[in] p_constraint Owned penalty definition.
-        void add_constraint(std::unique_ptr<BaseConstraints> p_constraint);
+        virtual void add_constraint(std::unique_ptr<BaseConstraints> p_constraint);
 
         /// Release frozen sampling data if a solve was interrupted.
         ~UpdaterBoundaryPart() override;
@@ -90,13 +92,11 @@ namespace morphopt
         /// @param[in] p_step One-based completed step.
         void save(const std::filesystem::path &p_folder, int p_step) const override;
 
-    private:
-        std::vector<ShapeSamples> m_blocks; ///< Frozen from reinitialize through update_variables.
-
+    protected:
         /// Project trial increments onto fixed and mirrored controls.
         ///
         /// @param[in] p_x Unbounded increments in control order.
         /// @return Updated control coordinates, one field per surface.
-        std::vector<at::Tensor> controls(const at::Tensor &p_x) const;
+        virtual std::vector<at::Tensor> controls(const at::Tensor &p_x) const;
     };
 }

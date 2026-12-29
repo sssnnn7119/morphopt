@@ -9,6 +9,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <memory>
 
 namespace morphopt
 {
@@ -21,9 +22,18 @@ namespace morphopt
     /// Model shared by the solver, updater and objective.
     struct Params
     {
-        GeometryParams m_geometry;   ///< Parts and their assembly placements.
-        FEAParams m_feamodel;        ///< FEA interfaces and load steps.
-        MaterialsParams m_materials; ///< Material assignments.
+        std::unique_ptr<GeometryParams> m_geometry;   ///< Parts and their assembly placements.
+        std::unique_ptr<FEAParams> m_feamodel;        ///< FEA interfaces and load steps.
+        std::unique_ptr<MaterialsParams> m_materials; ///< Material assignments.
+
+        /// Own the three model definitions. The controller initializes them after construction.
+        explicit Params(std::unique_ptr<GeometryParams> p_geometry = std::make_unique<GeometryParams>(),
+                        std::unique_ptr<FEAParams> p_feamodel = std::make_unique<FEAParams>(),
+                        std::unique_ptr<MaterialsParams> p_materials = std::make_unique<MaterialsParams>());
+        virtual ~Params() = default;
+
+        /// Register geometry, loads, load cases and materials once, before binding the updaters.
+        virtual void initialize();
 
         std::size_t m_num_elements = 0; ///< Total volume elements in the last assembly.
         std::size_t m_num_nodes = 0;    ///< Total volume nodes in the last assembly.
@@ -32,28 +42,28 @@ namespace morphopt
         ///
         /// @param[in] p_log Task log directory.
         /// @param[in] p_step One-based outer step.
-        void reinitialize(const std::filesystem::path &p_log, int p_step);
+        virtual void reinitialize(const std::filesystem::path &p_log, int p_step);
 
         /// Assemble the meshed geometry, materials and FEA components.
         ///
         /// @return Initialized TorchFEA controller for the current design.
-        torchfea::api::FEAController create_feamodel();
+        virtual torchfea::api::FEAController create_feamodel();
 
         /// Gather all active components at the current equilibrium.
         /// @return Shaped tensors keyed by collection/component.
-        DesignVariables obtain_design_sensitivity_vars() const;
+        virtual DesignVariables obtain_design_sensitivity_vars() const;
 
         /// Reconnect all component graphs to a local definition.
         /// @param[in] p_design Named design views on the TorchFEA leaf.
         /// @param[in] p_model Temporary model at the solved values.
         /// @return Assembly with the differentiable design applied.
-        [[nodiscard]] torchfea::api::AssemblyDefinition modify_assembly(
+        [[nodiscard]] virtual torchfea::api::AssemblyDefinition modify_assembly(
             const DesignVariables &p_design, torchfea::api::AssemblyDefinition p_model) const;
 
         /// Persist the updated geometry after a completed outer step.
         ///
         /// @param[in] p_log Task log directory.
         /// @param[in] p_step Completed one-based outer step.
-        void save(const std::filesystem::path &p_log, int p_step) const;
+        virtual void save(const std::filesystem::path &p_log, int p_step) const;
     };
 }

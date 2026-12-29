@@ -39,7 +39,7 @@ class NativePrograms(build_ext):
         folder = (root / "morphopt" / "bin").resolve()
         suffix = ".exe" if sys.platform == "win32" else ""
         return [
-            folder / (name + suffix) for name in ("morphopt", "morphopt-ui", "ffmpeg")
+            folder / (name + suffix) for name in ("morphopt", "morphopt-ui", "morphopt-tui", "ffmpeg")
         ]
 
     def run(self) -> None:
@@ -61,6 +61,7 @@ class NativePrograms(build_ext):
             "-DCMAKE_BUILD_TYPE=Release",
             "-DBUILD_TESTING=OFF",
             "-DMORPHOPT_BUILD_UI=ON",
+            "-DMORPHOPT_BUILD_TUI=ON",
             "-DMORPHOPT_STATIC_UI=ON",
             f"-DPython3_EXECUTABLE={sys.executable}",
             f"-DCMAKE_INSTALL_BINDIR={folder.name}",

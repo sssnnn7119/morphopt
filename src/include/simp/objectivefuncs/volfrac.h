@@ -6,7 +6,7 @@
 namespace morphopt
 {
     /// Bounds on volume-averaged density before stiffness penalization.
-    class VolFrac final : public MaterialConstraint
+    class VolFrac : public MaterialConstraint
     {
     public:
         /// Configure the allowable volume range.

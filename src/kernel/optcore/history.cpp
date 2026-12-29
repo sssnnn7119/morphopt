@@ -1,4 +1,5 @@
 #include "optcore/history.h"
+#include "model/task_io.h"
 
 #include "utils/platform.h"
 #include "utils/validation.h"
@@ -126,24 +127,6 @@ namespace morphopt
         }
     }
 
-    std::string History::add_asset(const fs::path &p_name, Asset p_asset)
-    {
-        const auto name = p_name.filename();
-        detail::require(!name.empty() && name != "." && name != ".." && name.string().find('\0') == std::string::npos,
-                        "Invalid asset name: " + p_name.string());
-        const fs::path folder = "morphopt_assets";
-        auto path = folder / name;
-        for (int suffix = 1;; ++suffix)
-        {
-            const auto [entry, inserted] = m_assets.try_emplace(path, std::move(p_asset));
-            if (inserted || entry->second == p_asset)
-            {
-                return path.generic_string();
-            }
-            path = folder / (name.stem().string() + "_" + std::to_string(suffix) + name.extension().string());
-        }
-    }
-
     fs::path History::open(const fs::path &p_parent, const std::string &p_label, const fs::path &p_resume,
                            int p_start_step, bool p_keep_original)
     {
@@ -153,7 +136,7 @@ namespace morphopt
         m_iteration = p_start_step ? p_start_step - 1 : last;
         if (!p_resume.empty())
         {
-            if (m_definition.empty())
+            if (m_task.document.empty())
             {
                 std::ifstream input(p_resume / native_settings);
                 std::string label;
@@ -189,29 +172,13 @@ namespace morphopt
 #else
         fs::copy_file(detail::executable(), root / "scripts/morphopt/morphopt");
 #endif
-        if (m_definition.empty())
+        if (m_task.document.empty())
         {
             detail::publish(root / native_settings, p_label + "\n");
         }
         else
         {
-            const auto definition = root / task_file;
-            for (auto &[relative, asset] : m_assets)
-            {
-                const auto target = definition.parent_path() / relative;
-                fs::create_directories(target.parent_path());
-                if (const auto *source = std::get_if<fs::path>(&asset))
-                {
-                    fs::copy_file(*source, target);
-                }
-                else
-                {
-                    detail::publish(target, std::get<std::string>(asset));
-                }
-                // A later fork on this controller must use the archived copy.
-                asset = target;
-            }
-            detail::publish(definition, m_definition);
+            model::publish(m_task, root / task_file);
         }
         if (!p_resume.empty())
         {

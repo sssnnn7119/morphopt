@@ -1,6 +1,7 @@
 #include "shapeopt/boundary_part.h"
+#include "shapeopt/surfaces/cpgeo_surface.h"
 
-#include "shapeopt/surfaces/bsp_surface.h"
+#include "utils/logging.h"
 #include "utils/tensor.h"
 #include "utils/validation.h"
 
@@ -9,7 +10,6 @@
 #include <random>
 #include <map>
 #include <span>
-#include <typeinfo>
 
 namespace morphopt
 {
@@ -40,8 +40,9 @@ namespace morphopt
     {
         const auto &source = *m_surfaceinterfaces.at(p_relation.m_source);
         auto &target = *m_surfaceinterfaces.at(p_relation.m_target);
-        detail::require(!target.m_is_follower && typeid(source) == typeid(target) &&
-                            dynamic_cast<const ControlPointSurface *>(&source),
+        const auto *leader = dynamic_cast<const ControlPointSurface *>(&source);
+        const auto *follower = dynamic_cast<const ControlPointSurface *>(&target);
+        detail::require(!target.m_is_follower && leader && follower && follower->can_follow(*leader),
                         "Invalid follower surface");
         // Every target has one parent. Emit a relation only after its source is available.
         auto pending = m_relations;
@@ -139,16 +140,21 @@ namespace morphopt
             }
             surface->reinitialize(checkpoint, m_mesh_size);
         }
+        this->update_followers();
+        if (p_step == 1)
+        {
+            this->save(p_folder, 0);
+        }
+    }
+
+    void BoundaryPart::update_followers()
+    {
         for (const auto &relation : this->m_relations)
         {
             const auto &source =
                 static_cast<const ControlPointSurface &>(*this->m_surfaceinterfaces[relation.m_source]);
             auto &target = static_cast<ControlPointSurface &>(*this->m_surfaceinterfaces[relation.m_target]);
             target.follow(source, relation);
-        }
-        if (p_step == 1)
-        {
-            this->save(p_folder, 0);
         }
     }
 
@@ -163,7 +169,7 @@ namespace morphopt
         }
     }
 
-    torchfea::api::PartDefinition BoundaryPart::build_part()
+    torchfea::api::MeshData BoundaryPart::mesh_boundary()
     {
         torchfea::api::CADBoundary boundary;
         for (std::size_t i = 0; i < this->m_surfaceinterfaces.size(); ++i)
@@ -183,7 +189,42 @@ namespace morphopt
                 (void)boundary.add_cavity(nodes, faces, set.c_str());
             }
         }
-        auto part = boundary.mesh_data(m_mesh_size).to_part(static_cast<uint8_t>(this->m_mesh_order));
+        return boundary.mesh_data(m_mesh_size);
+    }
+
+    torchfea::api::PartDefinition BoundaryPart::build_part()
+    {
+        torchfea::api::MeshData mesh;
+        try
+        {
+            mesh = this->mesh_boundary();
+        }
+        catch (const torchfea::api::Error &error)
+        {
+            if (error.status() != TORCHFEA_RUNTIME_ERROR)
+            {
+                throw;
+            }
+            bool rebuilt = false;
+            for (const auto &shell : this->m_surfaceinterfaces)
+            {
+                auto *surface = dynamic_cast<CPGEOSurface *>(shell.get());
+                if (surface && !surface->m_is_follower)
+                {
+                    surface->reconstruct();
+                    rebuilt = true;
+                }
+            }
+            if (!rebuilt)
+            {
+                throw;
+            }
+            this->update_followers();
+            log_message("shapeopt.boundary_part",
+                        "Retrying meshing after CPGEO reconstruction: " + std::string(error.what()), "WARNING");
+            mesh = this->mesh_boundary();
+        }
+        auto part = mesh.to_part(static_cast<uint8_t>(this->m_mesh_order));
         auto coordinates = to_aten(part.get_nodes());
         const auto nodes = coordinates.accessor<double, 2>();
         for (const auto &surface : this->m_surfaceinterfaces)
@@ -210,13 +251,10 @@ namespace morphopt
             }
             // TorchFEA retains every input triangle vertex. Transfer the matched side coordinates
             // in volume order before it constructs quadratic edge nodes from these corners.
-            if (const auto *bsp = dynamic_cast<const BspSurface *>(surface.get()))
-            {
-                coordinates.index_copy_(0, at::tensor(ids, at::kLong), bsp->map_design_nodes(bsp->m_controls));
-            }
+            surface->project_volume_nodes(coordinates);
             if (surface->has_caps())
             {
-                const auto caps = dynamic_cast<const ControlPointSurface &>(*surface).cap_nodes();
+                const auto caps = surface->cap_nodes();
                 part.set_node_set(surface->m_name + "_Bottom", caps[0]);
                 part.set_node_set(surface->m_name + "_Head", caps[1]);
             }

@@ -5,7 +5,7 @@
 namespace morphopt
 {
     /// Weak quadratic regularizer on the sum of raw material controls.
-    class DensityFieldMinimize final : public MaterialObjective
+    class DensityFieldMinimize : public MaterialObjective
     {
     public:
         /// Configure the magnitude of the field regularizer.

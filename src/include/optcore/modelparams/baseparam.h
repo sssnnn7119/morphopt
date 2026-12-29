@@ -4,6 +4,7 @@
 
 #include <ATen/core/Tensor.h>
 
+#include <concepts>
 #include <map>
 #include <memory>
 #include <string>
@@ -60,6 +61,11 @@ namespace morphopt
     template <typename Component, typename Owner = std::unique_ptr<Component>> class BaseParams
     {
     public:
+        virtual ~BaseParams() = default;
+
+        /// Declare the components of this collection in registration order.
+        virtual void define_interface() {}
+
         /// Access the collection in task order.
         ///
         /// @return Interfaces owned by this collection.
@@ -72,6 +78,18 @@ namespace morphopt
         [[nodiscard]] const Owner &interface_ptr(const std::string &p_name) const
         {
             return this->m_interfaces.at(this->m_indices.at(p_name));
+        }
+
+        /// Share a registered component with a typed updater, retaining its concrete implementation.
+        /// @param[in] p_name Component name in this collection.
+        /// @return The registered object, checked against the required component type.
+        template <typename Type>
+        [[nodiscard]] std::shared_ptr<Type> shared_interface(const std::string &p_name) const
+            requires std::same_as<Owner, std::shared_ptr<Component>>
+        {
+            auto target = std::dynamic_pointer_cast<Type>(interface_ptr(p_name));
+            detail::require(target != nullptr, "Unexpected component type: " + p_name);
+            return target;
         }
 
         /// Look up a registered interface.

@@ -8,7 +8,7 @@
 namespace morphopt
 {
     /// Component selected from the six rigid-body reference point degrees of freedom.
-    struct Displacement final : ScalarVariable
+    struct Displacement : ScalarVariable
     {
         std::string m_step;
         std::string m_reference_point;

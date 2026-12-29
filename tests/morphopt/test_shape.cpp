@@ -19,8 +19,8 @@ int main(int, char **p_argv)
     try
     {
         auto task = morphopt::TaskParser(p_argv[1]).parse();
-        auto &part = dynamic_cast<morphopt::BoundaryPart &>(task.m_params.m_geometry.interface("actuator"));
-        auto &update = dynamic_cast<morphopt::UpdaterBoundaryPart &>(*task.m_updater.m_updaters.at("actuator"));
+        auto &part = dynamic_cast<morphopt::BoundaryPart &>(task.m_params->m_geometry->interface("actuator"));
+        auto &update = dynamic_cast<morphopt::UpdaterBoundaryPart &>(*task.m_updater->m_updaters.at("actuator"));
         // Move the test envelope into the outer shell so its derivative is nonzero.
         dynamic_cast<morphopt::Cylinder &>(*update.m_constraints_funcs.at(2)).m_radius = 7.9;
         part.reinitialize(std::filesystem::temp_directory_path(), 0);
